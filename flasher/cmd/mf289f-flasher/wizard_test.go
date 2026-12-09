@@ -1,0 +1,544 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/backup"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/fit"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stage1"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stage2"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stockroot"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/transport"
+)
+
+type wizardFakeStock struct {
+	probeCalls int
+	runCalls   int
+}
+
+func (f *wizardFakeStock) Mode() string { return "mock-chksvr" }
+func (f *wizardFakeStock) Probe(ctx context.Context) (*stockroot.ProbeReport, error) {
+	f.probeCalls++
+	return &stockroot.ProbeReport{
+		RouterIP: "192.168.0.1", Firmware: stockroot.SupportedFirmware,
+		Identity: "uid=0(admin) gid=0(admin)", Root: true,
+	}, nil
+}
+func (f *wizardFakeStock) Run(ctx context.Context, cmd string) (*transport.ShellResult, error) {
+	f.runCalls++
+	return &transport.ShellResult{}, nil
+}
+func (f *wizardFakeStock) Stream(ctx context.Context, cmd string, dst io.Writer) (*transport.ShellResult, error) {
+	return &transport.ShellResult{}, nil
+}
+
+type wizardTestRun struct {
+	app           *wizardApp
+	stock         *wizardFakeStock
+	stdout        *bytes.Buffer
+	stderr        *bytes.Buffer
+	initPath      string
+	backupDirUsed string
+	stage1Mode    []string
+	reboots       int
+	waitInitramfs int
+	waitReboots   int
+	waitSSHCalls  int
+	backupRuns    int
+	verifyBackups int
+	inspect       int
+	flash         int
+	post          int
+	installIRQ    int
+	installWatch  int
+}
+
+func newWizardTestRun(t *testing.T, input string, existingBackup bool) *wizardTestRun {
+	t.Helper()
+	opts := wizardOptions{
+		workDir:        t.TempDir(),
+		fromStep:       "images",
+		lang:           "de",
+		initramfsPath:  "",
+		sysupgradePath: "sysupgrade.bin",
+		stock: &stockCLIFlags{
+			routerIP: "192.168.0.1",
+			chkPort:  3535,
+			timeout:  time.Minute,
+		},
+		sshHost: "192.168.1.1",
+		sshPort: 22,
+		sshUser: "root",
+	}
+	if existingBackup {
+		opts.backupDir = "existing-backup"
+		opts.initramfsPath = "initramfs.itb"
+	}
+	return newWizardTestRunWithOpts(t, opts, input)
+}
+
+func newWizardTestRunWithOpts(t *testing.T, opts wizardOptions, input string) *wizardTestRun {
+	t.Helper()
+	if opts.workDir == "" {
+		opts.workDir = t.TempDir()
+	}
+	if opts.lang == "" {
+		opts.lang = "de"
+	}
+	if opts.stock == nil {
+		opts.stock = &stockCLIFlags{
+			routerIP: "192.168.0.1",
+			chkPort:  3535,
+			timeout:  time.Minute,
+		}
+	}
+	if opts.sshHost == "" {
+		opts.sshHost = "192.168.1.1"
+	}
+	if opts.sshPort == 0 {
+		opts.sshPort = 22
+	}
+	if opts.sshUser == "" {
+		opts.sshUser = "root"
+	}
+	tr := &wizardTestRun{
+		stock:  &wizardFakeStock{},
+		stdout: &bytes.Buffer{},
+		stderr: &bytes.Buffer{},
+	}
+	tr.app = newWizardApp(opts, strings.NewReader(input), tr.stdout, tr.stderr)
+	tr.app.stockFactory = func(cfg stockroot.Config) stockroot.Executor { return tr.stock }
+	tr.app.hooks.verifyInitramfs = func(path string) (*fit.InitramfsReport, error) {
+		tr.initPath = path
+		return &fit.InitramfsReport{Path: path, MD5: strings.Repeat("1", 32)}, nil
+	}
+	tr.app.hooks.verifySysupgrade = func(path string) (*fit.SysupgradeReport, error) {
+		return &fit.SysupgradeReport{Path: path, MD5: strings.Repeat("2", 32)}, nil
+	}
+	tr.app.hooks.verifyBackup = func(dir string) (*backup.Manifest, error) {
+		tr.verifyBackups++
+		tr.backupDirUsed = dir
+		return &backup.Manifest{Verified: true, TotalBytes: backup.ExpectedTotalBytes}, nil
+	}
+	tr.app.hooks.runBackup = func(ctx context.Context, runner transport.Runner, localIP, routerIP, dir string) (*backup.Manifest, error) {
+		tr.backupRuns++
+		return &backup.Manifest{Verified: true, TotalBytes: backup.ExpectedTotalBytes}, nil
+	}
+	tr.app.hooks.runStage1 = func(ctx context.Context, runner transport.Runner, localIP, routerIP, mode, imagePath, imageMD5 string) (*stage1.Result, error) {
+		tr.stage1Mode = append(tr.stage1Mode, mode)
+		if mode == stage1.ModePreflight {
+			return &stage1.Result{Mode: mode, Status: stage1.StatusPreflightOK}, nil
+		}
+		return &stage1.Result{Mode: mode, Status: stage1.StatusStage1VerifiedOK}, nil
+	}
+	tr.app.hooks.triggerReboot = func(ctx context.Context, runner transport.Runner) error {
+		tr.reboots++
+		return nil
+	}
+	tr.app.hooks.waitInitramfs = func(ctx context.Context, host string, port int) error {
+		tr.waitInitramfs++
+		return nil
+	}
+	tr.app.hooks.inspectStage2 = func(ctx context.Context, runner transport.Runner) (*stage2.InitramfsInspectReport, error) {
+		tr.inspect++
+		return &stage2.InitramfsInspectReport{ReadyForStage2: true}, nil
+	}
+	tr.app.hooks.executeStage2 = func(ctx context.Context, exec stage2.SSHExecutor, path string) (*stage2.SysupgradeRunResult, error) {
+		tr.flash++
+		return &stage2.SysupgradeRunResult{FlashInitiated: true, Message: "sysupgrade gestartet"}, nil
+	}
+	tr.app.hooks.waitReboot = func(ctx context.Context, host string, port int) error {
+		tr.waitReboots++
+		return nil
+	}
+	tr.app.hooks.waitSSH = func(ctx context.Context, host string, port int) error {
+		tr.waitSSHCalls++
+		return nil
+	}
+	tr.app.hooks.verifyPost = func(ctx context.Context, runner transport.Runner) (*stage2.PostInstallReport, error) {
+		tr.post++
+		return &stage2.PostInstallReport{
+			AllHealthy: true, OpenWrtRelease: "25.12.6", MultiCoreTuningActive: true,
+		}, nil
+	}
+	tr.app.hooks.installIRQ = func(ctx context.Context, exec stage2.SSHExecutor) error {
+		tr.installIRQ++
+		return nil
+	}
+	tr.app.hooks.installWatchcat = func(ctx context.Context, exec stage2.SSHExecutor) error {
+		tr.installWatch++
+		return nil
+	}
+	tr.app.hooks.sleep = func(ctx context.Context, d time.Duration) error { return nil }
+	return tr
+}
+
+func TestWizardFullAutomaticRunWithBuildrootWiFiOption(t *testing.T) {
+	input := strings.Join([]string{
+		"2",        // local Buildroot Wi-Fi initramfs (no version prompt needed when local)
+		"wifi.itb", // image path
+		"",         // backup: create automatically
+		"",         // router IP: default
+		"",         // local IP: auto
+		"ja",       // Stage 1 write
+		"ja",       // Stage 1 reboot
+		"",         // Enter once rebooted and connected to temporary setup Wi-Fi
+		"ja",       // Stage 2 flash
+		"nein",     // Watchcat optional
+		"",
+	}, "\n")
+	tr := newWizardTestRun(t, input, false)
+	if err := tr.app.execute(context.Background()); err != nil {
+		t.Fatalf("wizard failed: %v\nstdout=%s\nstderr=%s", err, tr.stdout.String(), tr.stderr.String())
+	}
+	if tr.initPath != "wifi.itb" || !tr.app.usedBuildrootWiFi {
+		t.Fatalf("Buildroot Wi-Fi option not used, path=%q wifi=%v", tr.initPath, tr.app.usedBuildrootWiFi)
+	}
+	if tr.backupRuns != 1 || tr.stock.probeCalls != 2 || tr.reboots != 1 || tr.waitInitramfs != 1 || tr.waitReboots != 1 {
+		t.Fatalf("automatic backup/handoff mismatch: backup=%d probes=%d reboots=%d waitInit=%d waitReboot=%d",
+			tr.backupRuns, tr.stock.probeCalls, tr.reboots, tr.waitInitramfs, tr.waitReboots)
+	}
+	if strings.Join(tr.stage1Mode, ",") != "preflight,execute" || tr.inspect != 1 || tr.flash != 1 || tr.post != 1 {
+		t.Fatalf("unexpected wizard sequence: stage1=%v inspect=%d flash=%d post=%d", tr.stage1Mode, tr.inspect, tr.flash, tr.post)
+	}
+	if !strings.Contains(tr.stdout.String(), "temporären Setup-WLAN") ||
+		!strings.Contains(tr.stdout.String(), "--from stage2 --sysupgrade sysupgrade.bin") ||
+		!strings.Contains(tr.stdout.String(), "Fertig. Öffne https://192.168.1.1") {
+		t.Fatalf("missing expected handoff or final instructions:\n%s", tr.stdout.String())
+	}
+}
+
+func TestWizardAbortsBeforeStage1WriteWithoutConfirmation(t *testing.T) {
+	input := strings.Join([]string{
+		"",     // router IP
+		"",     // local IP
+		"nein", // reject Stage 1 write
+		"",
+	}, "\n")
+	tr := newWizardTestRun(t, input, true)
+	err := tr.app.execute(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "vor jedem Schreibzugriff") {
+		t.Fatalf("expected safe Stage 1 abort, got %v", err)
+	}
+	if strings.Join(tr.stage1Mode, ",") != "preflight" || tr.reboots != 0 || tr.flash != 0 {
+		t.Fatalf("write/reboot/flash ran without confirmation: stage1=%v reboots=%d flash=%d", tr.stage1Mode, tr.reboots, tr.flash)
+	}
+}
+
+func TestWizardStage1ToStage2RetryAndPostInstallSettle(t *testing.T) {
+	input := strings.Join([]string{
+		"",     // router IP
+		"",     // local IP
+		"ja",   // Stage 1 write
+		"ja",   // Stage 1 reboot
+		"",     // Enter after reboot
+		"",     // Retry waitInitramfs (default Ja)
+		"",     // Retry inspectStage2 (default Ja)
+		"ja",   // Stage 2 flash
+		"",     // Retry waitReboot via waitSSH (default Ja)
+		"ja",   // Install IRQ tuning
+		"nein", // Skip Watchcat
+		"",
+	}, "\n")
+	tr := newWizardTestRun(t, input, true)
+
+	tr.app.hooks.waitInitramfs = func(ctx context.Context, host string, port int) error {
+		tr.waitInitramfs++
+		if tr.waitInitramfs == 1 {
+			return errors.New("timeout waiting for 192.168.1.1:22")
+		}
+		return nil
+	}
+	tr.app.hooks.inspectStage2 = func(ctx context.Context, runner transport.Runner) (*stage2.InitramfsInspectReport, error) {
+		tr.inspect++
+		if tr.inspect == 1 {
+			return nil, errors.New("connection refused")
+		}
+		return &stage2.InitramfsInspectReport{ReadyForStage2: true}, nil
+	}
+	tr.app.hooks.waitReboot = func(ctx context.Context, host string, port int) error {
+		tr.waitReboots++
+		return errors.New("wifi reconnect pending")
+	}
+	tr.app.hooks.verifyPost = func(ctx context.Context, runner transport.Runner) (*stage2.PostInstallReport, error) {
+		tr.post++
+		if tr.post < 3 {
+			return &stage2.PostInstallReport{
+				AllHealthy: false,
+				Errors:     []string{"/overlay ist nicht gemountet"},
+			}, nil
+		}
+		return &stage2.PostInstallReport{
+			AllHealthy:            true,
+			OpenWrtRelease:        "24.10.8",
+			MultiCoreTuningActive: false,
+		}, nil
+	}
+
+	if err := tr.app.execute(context.Background()); err != nil {
+		t.Fatalf("expected retries and settle to succeed, got: %v\nstdout=%s\nstderr=%s", err, tr.stdout.String(), tr.stderr.String())
+	}
+	if tr.waitInitramfs != 3 || tr.inspect != 2 || tr.waitReboots != 1 || tr.waitSSHCalls != 1 || tr.post != 3 || tr.installIRQ != 1 {
+		t.Fatalf("unexpected retry counts: waitInit=%d inspect=%d waitReboot=%d waitSSH=%d post=%d irq=%d",
+			tr.waitInitramfs, tr.inspect, tr.waitReboots, tr.waitSSHCalls, tr.post, tr.installIRQ)
+	}
+}
+
+func TestWizardResumeFromStage2AndPostInstall(t *testing.T) {
+	// 1. Resume directly at Stage 2 (skips stock chkSvr, backup, and Stage 1)
+	trStage2 := newWizardTestRunWithOpts(t, wizardOptions{
+		fromStep:       "stage2",
+		sysupgradePath: "custom-sysupgrade.bin",
+	}, "ja\nnein\n")
+	if err := trStage2.app.execute(context.Background()); err != nil {
+		t.Fatalf("resume from stage2 failed: %v", err)
+	}
+	if trStage2.stock.probeCalls != 0 || trStage2.backupRuns != 0 || len(trStage2.stage1Mode) != 0 || trStage2.inspect != 1 || trStage2.flash != 1 || trStage2.post != 1 {
+		t.Fatalf("stage2 resume ran wrong steps: probes=%d backups=%d stage1=%v inspect=%d flash=%d post=%d",
+			trStage2.stock.probeCalls, trStage2.backupRuns, trStage2.stage1Mode, trStage2.inspect, trStage2.flash, trStage2.post)
+	}
+
+	// 2. Resume directly at Post-Install (skips Steps 1..4)
+	trPost := newWizardTestRunWithOpts(t, wizardOptions{
+		fromStep: "postinstall",
+	}, "ja\n")
+	if err := trPost.app.execute(context.Background()); err != nil {
+		t.Fatalf("resume from postinstall failed: %v", err)
+	}
+	if trPost.stock.probeCalls != 0 || trPost.inspect != 0 || trPost.flash != 0 || trPost.post != 1 || trPost.installWatch != 1 {
+		t.Fatalf("postinstall resume ran wrong steps: probes=%d inspect=%d flash=%d post=%d watch=%d",
+			trPost.stock.probeCalls, trPost.inspect, trPost.flash, trPost.post, trPost.installWatch)
+	}
+}
+
+func TestWizardFromStage1StillRequiresVerifiedBackup(t *testing.T) {
+	input := strings.Join([]string{
+		"",            // backup choice: default 2 (verify existing backup)
+		"/tmp/my-bak", // existing backup path
+		"",            // router IP
+		"",            // local IP
+		"nein",        // abort before Stage 1 write
+		"",
+	}, "\n")
+	tr := newWizardTestRunWithOpts(t, wizardOptions{
+		fromStep:       "stage1",
+		initramfsPath:  "initramfs.itb",
+		sysupgradePath: "sysupgrade.bin",
+	}, input)
+	err := tr.app.execute(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "vor jedem Schreibzugriff") {
+		t.Fatalf("expected safe abort before Stage 1 write, got: %v", err)
+	}
+	if tr.verifyBackups != 1 || tr.backupDirUsed != "/tmp/my-bak" {
+		t.Fatalf("expected --from stage1 to enforce backup verification, got count=%d dir=%q", tr.verifyBackups, tr.backupDirUsed)
+	}
+}
+
+func TestWizardReadWifiConfigRepromptsOnInvalidInput(t *testing.T) {
+	input := strings.Join([]string{
+		"MF289F-OpenWrt", // hostname
+		"INVALID",        // invalid country -> triggers reprompt
+		"MF289F-2G",
+		"MF289F-5G",
+		"MF289F-OpenWrt", // valid retry
+		"de",             // normalized to DE
+		"MF289F-2G",
+		"MF289F-5G",
+		"short",                 // invalid WPA2 key -> triggers reprompt
+		"StrongPassphrase2026!", // valid WPA2 key
+		"",
+	}, "\n")
+	tr := newWizardTestRun(t, input, true)
+	cfg, err := tr.app.readWifiConfig()
+	if err != nil {
+		t.Fatalf("readWifiConfig failed: %v", err)
+	}
+	if cfg.Country != "DE" || cfg.WPA2Key != "StrongPassphrase2026!" {
+		t.Fatalf("unexpected wifi config: %+v", cfg)
+	}
+}
+
+func TestWizardEnglishLanguageFlow(t *testing.T) {
+	input := strings.Join([]string{
+		"",    // router IP
+		"",    // local IP
+		"yes", // Stage 1 write
+		"yes", // Stage 1 reboot
+		"",    // Enter after reboot
+		"yes", // Stage 2 flash
+		"no",  // Skip Watchcat
+		"",
+	}, "\n")
+	tr := newWizardTestRunWithOpts(t, wizardOptions{
+		fromStep:       "images",
+		lang:           "en",
+		initramfsPath:  "initramfs.itb",
+		sysupgradePath: "sysupgrade.bin",
+		backupDir:      "existing-backup",
+	}, input)
+	if err := tr.app.execute(context.Background()); err != nil {
+		t.Fatalf("English wizard failed: %v\nstdout=%s\nstderr=%s", err, tr.stdout.String(), tr.stderr.String())
+	}
+	out := tr.stdout.String()
+	if !strings.Contains(out, "ZTE MF289F Ver.A(T2) guided CLI mode") ||
+		!strings.Contains(out, "Write only ubi0_0 now? [yes/No]") ||
+		!strings.Contains(out, "Done. Open https://192.168.1.1 and set a root password first.") {
+		t.Fatalf("expected English prompts and summary, got:\n%s", out)
+	}
+}
+
+func TestWizardStage1RollbackGuidance(t *testing.T) {
+	// 1. Exit 31: verified automatic rollback (EN)
+	trOK := newWizardTestRunWithOpts(t, wizardOptions{
+		fromStep:       "stage1",
+		lang:           "en",
+		initramfsPath:  "initramfs.itb",
+		sysupgradePath: "sysupgrade.bin",
+		backupDir:      "existing-backup",
+	}, "\n\nyes\n")
+	trOK.app.hooks.runStage1 = func(ctx context.Context, runner transport.Runner, localIP, routerIP, mode, initramfsPath, expectedMD5 string) (*stage1.Result, error) {
+		if mode == stage1.ModePreflight {
+			return &stage1.Result{Mode: mode, ExitCode: 0, Status: stage1.StatusPreflightOK, Summary: "ok"}, nil
+		}
+		return &stage1.Result{
+			Mode:           mode,
+			ExitCode:       31,
+			Status:         stage1.StatusRollbackVerifiedOK,
+			StockBackupMD5: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			Summary:        stage1.ExitCodeExplanation(31),
+		}, nil
+	}
+	if err := trOK.app.execute(context.Background()); err == nil {
+		t.Fatal("expected wizard to stop after Stage 1 rollback")
+	}
+	if errOut := trOK.stderr.String(); !strings.Contains(errOut, "Automatic rollback succeeded") ||
+		!strings.Contains(errOut, "ubinfo -a; dmesg | tail -n 40") ||
+		!strings.Contains(errOut, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") {
+		t.Fatalf("expected actionable rollback guidance on stderr, got:\n%s", errOut)
+	}
+
+	// 2. Exit 32: critical rollback failure (DE)
+	trFail := newWizardTestRunWithOpts(t, wizardOptions{
+		fromStep:       "stage1",
+		lang:           "de",
+		initramfsPath:  "initramfs.itb",
+		sysupgradePath: "sysupgrade.bin",
+		backupDir:      "existing-backup",
+	}, "\n\nyes\n")
+	trFail.app.hooks.runStage1 = func(ctx context.Context, runner transport.Runner, localIP, routerIP, mode, initramfsPath, expectedMD5 string) (*stage1.Result, error) {
+		if mode == stage1.ModePreflight {
+			return &stage1.Result{Mode: mode, ExitCode: 0, Status: stage1.StatusPreflightOK, Summary: "ok"}, nil
+		}
+		return &stage1.Result{
+			Mode:           mode,
+			ExitCode:       32,
+			Status:         stage1.StatusCriticalRollbackFailed,
+			DoNotReboot:    true,
+			StockBackupMD5: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+			Summary:        stage1.ExitCodeExplanation(32),
+		}, nil
+	}
+	if err := trFail.app.execute(context.Background()); err == nil || !strings.Contains(err.Error(), "KRITISCH") {
+		t.Fatalf("expected critical error on Exit 32, got: %v", err)
+	}
+	if errOut := trFail.stderr.String(); !strings.Contains(errOut, "ROUTER NICHT NEU STARTEN") ||
+		!strings.Contains(errOut, "./mf289f-flasher root 'ubiupdatevol /dev/ubi0_0 /tmp/stock_kernel_backup.bin") ||
+		!strings.Contains(errOut, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb") {
+		t.Fatalf("expected critical manual restore guidance on stderr, got:\n%s", errOut)
+	}
+}
+
+func TestWizardAllowsNonzeroBadPEBsAfterWarning(t *testing.T) {
+	input := strings.Join([]string{
+		"",    // router IP
+		"",    // local IP
+		"yes", // Stage 1 write despite warning
+		"yes", // Stage 1 reboot
+		"",    // Enter after reboot
+		"yes", // Stage 2 flash despite warning
+		"no",  // Skip Watchcat
+		"",
+	}, "\n")
+	tr := newWizardTestRunWithOpts(t, wizardOptions{
+		fromStep:       "stage1",
+		lang:           "en",
+		initramfsPath:  "initramfs.itb",
+		sysupgradePath: "sysupgrade.bin",
+		backupDir:      "existing-backup",
+	}, input)
+	tr.app.hooks.runStage1 = func(ctx context.Context, runner transport.Runner, localIP, routerIP, mode, initramfsPath, expectedMD5 string) (*stage1.Result, error) {
+		if mode == stage1.ModePreflight {
+			return &stage1.Result{
+				Mode:     mode,
+				ExitCode: 0,
+				Status:   stage1.StatusPreflightOK,
+				BadPEBs:  2,
+				Warnings: []string{"ubi0 reports bad_peb_count=2 on mtd17"},
+				Summary:  "ok with warning",
+			}, nil
+		}
+		return &stage1.Result{
+			Mode:     mode,
+			ExitCode: 0,
+			Status:   stage1.StatusStage1VerifiedOK,
+			BadPEBs:  2,
+			Warnings: []string{"ubi0 reports bad_peb_count=2 on mtd17"},
+			Summary:  "ok",
+		}, nil
+	}
+	tr.app.hooks.inspectStage2 = func(ctx context.Context, runner transport.Runner) (*stage2.InitramfsInspectReport, error) {
+		return &stage2.InitramfsInspectReport{
+			OpenWrtRelease: "25.12.6",
+			IsInitramfs:    true,
+			MTDValid:       true,
+			UBI0OnMTD17:    true,
+			BadPEBs:        2,
+			ReadyForStage2: true,
+			Warnings:       []string{"ubi0 reports bad_peb_count=2 on mtd17"},
+		}, nil
+	}
+	if err := tr.app.execute(context.Background()); err != nil {
+		t.Fatalf("wizard failed on nonzero bad PEBs: %v\nstdout=%s\nstderr=%s", err, tr.stdout.String(), tr.stderr.String())
+	}
+	out := tr.stdout.String()
+	errOut := tr.stderr.String()
+	if !strings.Contains(errOut, "[stage1] WARNING: ubi0 reports bad_peb_count=2 on mtd17") ||
+		!strings.Contains(errOut, "[stage2] WARNING: ubi0 reports bad_peb_count=2 on mtd17") ||
+		!strings.Contains(out, "Continue despite warning(s) and write only ubi0_0 now?") ||
+		!strings.Contains(out, "Continue despite warning(s) and install permanent OpenWrt now?") {
+		t.Fatalf("expected bad_peb_count warnings on stderr and explicit continuation prompts on stdout\nstdout:\n%s\nstderr:\n%s", out, errOut)
+	}
+}
+
+func TestWizardLocalOfficialInitramfsUsesEthernetGuidance(t *testing.T) {
+	input := strings.Join([]string{
+		"2", // local image
+		"openwrt-25.12.6-ipq40xx-generic-zte_mf289f-initramfs-zImage.itb",
+		"",     // backup: create automatically
+		"",     // router IP: default
+		"",     // local IP: auto
+		"ja",   // Stage 1 write
+		"ja",   // Stage 1 reboot
+		"",     // Enter after reboot
+		"ja",   // Stage 2 flash
+		"nein", // Watchcat optional
+		"",
+	}, "\n")
+	tr := newWizardTestRun(t, input, false)
+	if err := tr.app.execute(context.Background()); err != nil {
+		t.Fatalf("wizard failed: %v\nstdout=%s\nstderr=%s", err, tr.stdout.String(), tr.stderr.String())
+	}
+	if tr.app.usedBuildrootWiFi {
+		t.Fatal("expected official local initramfs filename not to set usedBuildrootWiFi")
+	}
+	out := tr.stdout.String()
+	if !strings.Contains(out, "per Ethernet-Kabel direkt mit dem LAN-Port") || strings.Contains(out, "temporären Setup-WLAN") {
+		t.Fatalf("expected Ethernet LAN handoff instructions for non-Wi-Fi local initramfs, got:\n%s", out)
+	}
+}

@@ -1,0 +1,567 @@
+package webui
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"crypto/md5"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/backup"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/fit"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stage1"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stage2"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stockroot"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/transport"
+)
+
+func buildTestFIT(desc, algo string) []byte {
+	const (
+		fdtBeginNode = uint32(1)
+		fdtEndNode   = uint32(2)
+		fdtProp      = uint32(3)
+		fdtEnd       = uint32(9)
+	)
+	var strBuf bytes.Buffer
+	strOff := func(s string) uint32 {
+		off := uint32(strBuf.Len())
+		strBuf.WriteString(s)
+		strBuf.WriteByte(0)
+		return off
+	}
+	var st bytes.Buffer
+	writeU32 := func(v uint32) { _ = binary.Write(&st, binary.BigEndian, v) }
+	pad4 := func() {
+		for st.Len()%4 != 0 {
+			st.WriteByte(0)
+		}
+	}
+	begin := func(name string) {
+		writeU32(fdtBeginNode)
+		st.WriteString(name)
+		st.WriteByte(0)
+		pad4()
+	}
+	end := func() { writeU32(fdtEndNode) }
+	propStr := func(name, val string) {
+		b := append([]byte(val), 0)
+		writeU32(fdtProp)
+		writeU32(uint32(len(b)))
+		writeU32(strOff(name))
+		st.Write(b)
+		pad4()
+	}
+	propU32 := func(name string, val uint32) {
+		writeU32(fdtProp)
+		writeU32(4)
+		writeU32(strOff(name))
+		writeU32(val)
+	}
+	begin("")
+	begin("images")
+	begin("kernel-1")
+	propStr("description", desc)
+	propStr("type", "kernel")
+	propU32("load", uint32(fit.ExpectedLoadEntry))
+	propU32("entry", uint32(fit.ExpectedLoadEntry))
+	begin("hash-1")
+	propStr("algo", algo)
+	end()
+	end()
+	end()
+	begin("configurations")
+	propStr("default", fit.ExpectedDefaultConfig)
+	begin(fit.ExpectedDefaultConfig)
+	propStr("kernel", "kernel-1")
+	end()
+	end()
+	end()
+	writeU32(fdtEnd)
+
+	offStruct := uint32(40)
+	sizeStruct := uint32(st.Len())
+	offStrings := offStruct + sizeStruct
+	sizeStrings := uint32(strBuf.Len())
+	totalSize := offStrings + sizeStrings
+	var hdr bytes.Buffer
+	for _, v := range []uint32{
+		fit.FDTHeaderMagic, totalSize, offStruct, offStrings, 40, 17, 16, 0, sizeStrings, sizeStruct,
+	} {
+		_ = binary.Write(&hdr, binary.BigEndian, v)
+	}
+	hdr.Write(st.Bytes())
+	hdr.Write(strBuf.Bytes())
+	return hdr.Bytes()
+}
+
+func buildTestSysTar(kernel []byte) []byte {
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	add := func(name string, data []byte) {
+		_ = tw.WriteHeader(&tar.Header{Name: name, Mode: 0644, Size: int64(len(data))})
+		_, _ = tw.Write(data)
+	}
+	add("sysupgrade-zte_mf289f/CONTROL", []byte("BOARD=zte_mf289f\n"))
+	add("sysupgrade-zte_mf289f/kernel", kernel)
+	add("sysupgrade-zte_mf289f/root", append([]byte("hsqs"), make([]byte, 4096)...))
+	_ = tw.Close()
+	return buf.Bytes()
+}
+
+func doAuthedJSON(t *testing.T, srv *Server, method, path string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	var r io.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		r = bytes.NewReader(b)
+	}
+	req := httptest.NewRequest(method, path, r)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Session-Token", srv.SessionToken())
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	return rec
+}
+
+func uploadMultipart(t *testing.T, srv *Server, path, filename string, data []byte) *httptest.ResponseRecorder {
+	t.Helper()
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	fw, err := mw.CreateFormFile("file", filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fw.Write(data)
+	_ = mw.Close()
+	req := httptest.NewRequest(http.MethodPost, path, &body)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("X-Session-Token", srv.SessionToken())
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestCSRFAndOriginGuards(t *testing.T) {
+	st, err := NewAppState(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	srv, err := NewServer(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// GET / embeds session token
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), srv.SessionToken()) {
+		t.Fatalf("GET / missing session token: code=%d", rec.Code)
+	}
+
+	// POST without token -> 403
+	req := httptest.NewRequest(http.MethodPost, "/api/task/cancel", nil)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 without session token, got %d", rec.Code)
+	}
+
+	// POST with evil Origin -> 403
+	req = httptest.NewRequest(http.MethodPost, "/api/task/cancel", nil)
+	req.Header.Set("X-Session-Token", srv.SessionToken())
+	req.Header.Set("Origin", "https://evil.example")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on cross-origin request, got %d", rec.Code)
+	}
+}
+
+func TestStrictBackendSafetyGatesAndUploads(t *testing.T) {
+	st, err := NewAppState(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	srv, err := NewServer(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Reject sha256 FIT (incompatible with DE B08 U-Boot 2012.07)
+	badSHA256 := buildTestFIT("ARM OpenWrt Linux-6.12.112", "sha256")
+	rec := uploadMultipart(t, srv, "/api/images/upload?kind=initramfs", "bad-sha256-initramfs.itb", badSHA256)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "sha256") {
+		t.Fatalf("expected sha256 FIT rejection, got code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Upload valid OpenWrt 25.12.6 (Linux 6.12) initramfs & sysupgrade -> both accepted!
+	goodFIT := buildTestFIT("ARM OpenWrt Linux-6.12.112", "sha1")
+	rec = uploadMultipart(t, srv, "/api/images/upload?kind=initramfs", "openwrt-25.12.6-initramfs.itb", goodFIT)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on valid initramfs upload, got %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = uploadMultipart(t, srv, "/api/images/upload?kind=sysupgrade", "openwrt-25.12.6-sysupgrade.bin", buildTestSysTar(goodFIT))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on valid sysupgrade upload, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !st.Snapshot().Gates.ImagesReady {
+		t.Fatal("expected ImagesReady=true after both uploads")
+	}
+
+	// 3. Stage 1 execute must FAIL (412) without backup + preflight
+	rec = doAuthedJSON(t, srv, http.MethodPost, "/api/stage1/relay/start", map[string]any{
+		"mode":    "execute",
+		"confirm": true,
+	})
+	if rec.Code != http.StatusPreconditionFailed {
+		t.Fatalf("expected 412 when backup & preflight missing, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Simulate verified backup + preflight OK; execute must still fail without confirm=true
+	st.mu.Lock()
+	st.backupManifest = &backup.Manifest{
+		Verified:   true,
+		TotalBytes: backup.ExpectedTotalBytes,
+		Audit:      &fit.BackupAuditReport{ARTValid: true, MTD17HasUBI: true, HardwareVariant: "Ver.A(T2)"},
+	}
+	st.stage1Preflight = &stage1.Result{
+		Mode:     stage1.ModePreflight,
+		Status:   stage1.StatusPreflightOK,
+		ImageMD5: st.initramfs.MD5,
+	}
+	st.mu.Unlock()
+
+	rec = doAuthedJSON(t, srv, http.MethodPost, "/api/stage1/relay/start", map[string]any{
+		"mode":      "execute",
+		"local_ip":  "127.0.0.1",
+		"router_ip": "127.0.0.1",
+		"confirm":   false,
+	})
+	if rec.Code != http.StatusPreconditionFailed {
+		t.Fatalf("expected 412 without confirm=true, got %d", rec.Code)
+	}
+
+	// 5. With confirm=true, Stage 1 execute relay opens cleanly
+	rec = doAuthedJSON(t, srv, http.MethodPost, "/api/stage1/relay/start", map[string]any{
+		"mode":      "execute",
+		"local_ip":  "127.0.0.1",
+		"router_ip": "127.0.0.1",
+		"confirm":   true,
+	})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "curl -fsSL") {
+		t.Fatalf("expected 200 and curl command on valid Stage 1 execute relay, got %d: %s", rec.Code, rec.Body.String())
+	}
+	_ = doAuthedJSON(t, srv, http.MethodPost, "/api/stage1/relay/stop", map[string]any{})
+
+	// 6. Simulate Critical Rollback Failed (Exit 32) -> locks reboot & requires confirm reset
+	srv.recordStage1Result(stage1.ParseResult(stage1.ModeExecute, 32, st.initramfs.MD5, "CRITICAL: ROLLBACK FAILED! DO NOT REBOOT!"))
+	if !st.Snapshot().Gates.CriticalRollbackHold {
+		t.Fatal("expected CriticalRollbackHold=true on Exit 32")
+	}
+	rec = doAuthedJSON(t, srv, http.MethodPost, "/api/stage1/ssh/reboot", map[string]any{"confirm_reboot": true})
+	if rec.Code != http.StatusPreconditionFailed {
+		t.Fatalf("expected reboot blocked during CriticalRollbackHold, got %d", rec.Code)
+	}
+	rec = doAuthedJSON(t, srv, http.MethodPost, "/api/stage1/ack-critical-reset", map[string]any{"confirm": true})
+	if rec.Code != http.StatusOK || st.Snapshot().Gates.CriticalRollbackHold {
+		t.Fatalf("expected CriticalRollbackHold cleared after confirm, got code=%d hold=%v", rec.Code, st.Snapshot().Gates.CriticalRollbackHold)
+	}
+
+	// 7. Stage 2 flash must be blocked without live initramfs inspect
+	rec = doAuthedJSON(t, srv, http.MethodPost, "/api/stage2/flash", map[string]any{
+		"confirm": true,
+	})
+	if rec.Code != http.StatusPreconditionFailed {
+		t.Fatalf("expected Stage 2 flash blocked before inspect, got %d", rec.Code)
+	}
+
+	// 8. Localized backend error messages via X-UI-Lang header
+	reqEn := httptest.NewRequest(http.MethodPost, "/api/stage2/flash", strings.NewReader(`{"confirm":true}`))
+	reqEn.Header.Set("Content-Type", "application/json")
+	reqEn.Header.Set("X-Session-Token", srv.SessionToken())
+	reqEn.Header.Set("X-UI-Lang", "en")
+	recEn := httptest.NewRecorder()
+	srv.ServeHTTP(recEn, reqEn)
+	if recEn.Code != http.StatusPreconditionFailed || !strings.Contains(recEn.Body.String(), "initramfs hardware inspection") {
+		t.Fatalf("expected English Stage 2 gate error, got code=%d body=%s", recEn.Code, recEn.Body.String())
+	}
+}
+
+type fakeStockExec struct {
+	stageOut string
+	stageRC  int
+	runs     []string
+}
+
+func (f *fakeStockExec) Mode() string { return "mock-chksvr" }
+func (f *fakeStockExec) Stream(ctx context.Context, cmd string, dst io.Writer) (*transport.ShellResult, error) {
+	return &transport.ShellResult{}, nil
+}
+func (f *fakeStockExec) Probe(ctx context.Context) (*stockroot.ProbeReport, error) {
+	return &stockroot.ProbeReport{
+		RouterIP:  "127.0.0.1",
+		Firmware:  stockroot.SupportedFirmware,
+		Identity:  "uid=0(admin) gid=0(admin)",
+		Root:      true,
+		Transport: "mock-chksvr",
+	}, nil
+}
+func (f *fakeStockExec) Run(ctx context.Context, cmd string) (*transport.ShellResult, error) {
+	f.runs = append(f.runs, cmd)
+	if strings.Contains(cmd, "reboot") {
+		return &transport.ShellResult{}, nil
+	}
+	return &transport.ShellResult{ExitCode: f.stageRC, Stdout: f.stageOut}, nil
+}
+
+func TestStockRootProbeAndAutomaticStage1API(t *testing.T) {
+	st, err := NewAppState(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	srv, err := NewServer(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakeStockExec{}
+	srv.StockFactory = func(cfg stockroot.Config) stockroot.Executor { return fake }
+
+	rec := doAuthedJSON(t, srv, http.MethodPost, "/api/stock/probe", map[string]any{
+		"router_ip": "127.0.0.1",
+		"local_ip":  "127.0.0.1",
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("stock probe failed: %d %s", rec.Code, rec.Body.String())
+	}
+	snap := waitIdle(t, st)
+	if !snap.Gates.StockRootReady || snap.StockRoot == nil || !snap.StockRoot.Root {
+		t.Fatalf("expected verified stock root state: %+v", snap)
+	}
+
+	goodFIT := buildTestFIT("ARM OpenWrt Linux-6.12.112", "sha1")
+	rec = uploadMultipart(t, srv, "/api/images/upload?kind=initramfs", "openwrt-25.12.6-initramfs.itb", goodFIT)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("initramfs upload failed: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = uploadMultipart(t, srv, "/api/images/upload?kind=sysupgrade", "openwrt-25.12.6-sysupgrade.bin", buildTestSysTar(goodFIT))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("sysupgrade upload failed: %d %s", rec.Code, rec.Body.String())
+	}
+	st.mu.Lock()
+	st.backupManifest = &backup.Manifest{
+		Verified:   true,
+		TotalBytes: backup.ExpectedTotalBytes,
+		Audit:      &fit.BackupAuditReport{ARTValid: true, MTD17HasUBI: true, HardwareVariant: "Ver.A(T2)"},
+	}
+	st.mu.Unlock()
+
+	fake.stageOut = "PREFLIGHT_OK: mtd9=0:ART mtd17=rootfs(ubi0) stock_fit=d00dfeed ubi0_0=kernel(34 LEBs) ubi0_1=ubi_rootfs(124 LEBs) avail=50 LEBs need=60 LEBs bad_pebs=0 tmp_free=110000KiB\n"
+	rec = doAuthedJSON(t, srv, http.MethodPost, "/api/stage1/auto/run", map[string]any{
+		"mode":      "preflight",
+		"router_ip": "127.0.0.1",
+		"local_ip":  "127.0.0.1",
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("automatic preflight failed: %d %s", rec.Code, rec.Body.String())
+	}
+	snap = waitIdle(t, st)
+	if snap.Stage1Preflight == nil || snap.Stage1Preflight.Status != stage1.StatusPreflightOK || !snap.Gates.Stage1ExecuteReady {
+		t.Fatalf("expected automatic preflight success: %+v", snap.Stage1Preflight)
+	}
+	if len(fake.runs) == 0 || !strings.Contains(fake.runs[len(fake.runs)-1], "curl -fsSL http://127.0.0.1:") {
+		t.Fatalf("expected chkSvr runner to invoke relay shell command: %q", fake.runs)
+	}
+
+	rec = doAuthedJSON(t, srv, http.MethodPost, "/api/stage1/auto/run", map[string]any{
+		"mode":      "execute",
+		"router_ip": "127.0.0.1",
+		"local_ip":  "127.0.0.1",
+		"confirm":   false,
+	})
+	if rec.Code != http.StatusPreconditionFailed {
+		t.Fatalf("expected execute confirmation gate, got %d", rec.Code)
+	}
+	fake.stageOut = "STOCK_BACKUP_MD5=11111111111111111111111111111111\nSTAGE1_VERIFIED_OK: ubi0_0=kernel(60 LEBs) md5=" + snap.Initramfs.MD5 + "\n"
+	rec = doAuthedJSON(t, srv, http.MethodPost, "/api/stage1/auto/run", map[string]any{
+		"mode":      "execute",
+		"router_ip": "127.0.0.1",
+		"local_ip":  "127.0.0.1",
+		"confirm":   true,
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("automatic execute failed: %d %s", rec.Code, rec.Body.String())
+	}
+	snap = waitIdle(t, st)
+	if !snap.Gates.Stage1Complete || snap.Stage1Execute == nil || snap.Stage1Execute.VerifiedMD5 != snap.Initramfs.MD5 {
+		t.Fatalf("expected automatic Stage 1 success: %+v", snap.Stage1Execute)
+	}
+
+	rec = doAuthedJSON(t, srv, http.MethodPost, "/api/stage1/auto/reboot", map[string]any{
+		"router_ip":      "127.0.0.1",
+		"local_ip":       "127.0.0.1",
+		"confirm_reboot": true,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("automatic reboot endpoint failed: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+type fakeStage2Exec struct {
+	permanent      bool
+	hasStockRootfs bool
+	uploaded       map[string][]byte
+}
+
+func (f *fakeStage2Exec) Mode() string { return "mock" }
+func (f *fakeStage2Exec) Stream(ctx context.Context, cmd string, dst io.Writer) (*transport.ShellResult, error) {
+	return &transport.ShellResult{}, nil
+}
+func (f *fakeStage2Exec) UploadFile(ctx context.Context, localPath, remotePath string, onProgress func(sent, total int64)) (int64, string, string, error) {
+	b, err := os.ReadFile(localPath)
+	if err != nil {
+		return 0, "", "", err
+	}
+	f.uploaded[remotePath] = b
+	m := md5.Sum(b)
+	return int64(len(b)), hex.EncodeToString(m[:]), "", nil
+}
+func (f *fakeStage2Exec) UploadBytes(ctx context.Context, data []byte, remotePath string) (int64, string, string, error) {
+	f.uploaded[remotePath] = append([]byte(nil), data...)
+	m := md5.Sum(data)
+	return int64(len(data)), hex.EncodeToString(m[:]), "", nil
+}
+func (f *fakeStage2Exec) Run(ctx context.Context, cmd string) (*transport.ShellResult, error) {
+	var mtd strings.Builder
+	mtd.WriteString("dev: size erasesize name\n")
+	for _, p := range backup.MF289FPartitions {
+		name := p.ExpectedName
+		if p.Index == 9 {
+			name = "ART"
+		}
+		mtd.WriteString(fmt.Sprintf("%s: %08x 00020000 %q\n", p.MTD, p.ExpectedSize, name))
+	}
+	mounts := "rootfs / rootfs rw 0 0\n"
+	if f.permanent {
+		mounts = "/dev/ubi0_2 /overlay ubifs rw 0 0\n"
+	}
+	switch {
+	case strings.Contains(cmd, "===RADIOS==="):
+		out := fmt.Sprintf("===UNAME===\nLinux OpenWrt 6.6.144 armv7l\n===RELEASE===\nDISTRIB_RELEASE='24.10.8'\nDISTRIB_REVISION='r29233'\n===MOUNTS===\n%s===TMPFREE===\n100000\n===MTD===\n%s===RADIOS===\nphy0\nphy1\n===MODEM===\n/dev/cdc-wdm0\n===USBID===\n19d2:1432\n===DMESG===\n", mounts, mtd.String())
+		return &transport.ShellResult{Stdout: out}, nil
+	case strings.Contains(cmd, "===OVERLAY==="):
+		out := fmt.Sprintf("===UNAME===\nLinux MF289F 6.6.144 armv7l\n===RELEASE===\nDISTRIB_RELEASE='24.10.8'\nDISTRIB_REVISION='r29233'\n===MOUNTS===\n%s===MTD===\n%s===OVERLAY===\n/dev/ubi0_2 13.3M 0.7M 12.6M 5%% /overlay\n===WIFI===\n{\"radio0\":{\"up\":true,\"config\":{\"band\":\"2g\",\"channel\":1}},\"radio1\":{\"up\":true,\"config\":{\"band\":\"5g\",\"channel\":36}}}\n===MODEM===\n/dev/cdc-wdm0\n===CRASHES===\n", mounts, mtd.String())
+		return &transport.ShellResult{Stdout: out}, nil
+	case strings.Contains(cmd, "===UBINFO==="):
+		if f.permanent {
+			return &transport.ShellResult{Stdout: "MTD_NUM=17\nBAD_PEBS=0\nAVAIL_LEBS=0\nEB_SIZE=126976\nVOL=ubi0_0|kernel|27|3343104|0|0|126976\nVOL=ubi0_1|rootfs|45|5667840|0|0|126976\nVOL=ubi0_2|rootfs_data|136|17268736|0|0|126976\n===UBINFO===\nok\n"}, nil
+		}
+		if f.hasStockRootfs {
+			return &transport.ShellResult{Stdout: "MTD_NUM=17\nBAD_PEBS=0\nAVAIL_LEBS=24\nEB_SIZE=126976\nVOL=ubi0_0|kernel|60|7529680|0|0|126976\nVOL=ubi0_1|ubi_rootfs|124|15745024|0|0|126976\n===UBINFO===\nok\n"}, nil
+		}
+		return &transport.ShellResult{Stdout: "MTD_NUM=17\nBAD_PEBS=0\nAVAIL_LEBS=148\nEB_SIZE=126976\nVOL=ubi0_0|kernel|60|7529680|0|0|126976\n===UBINFO===\nok\n"}, nil
+	case strings.HasPrefix(cmd, "md5sum "):
+		m := md5.Sum(f.uploaded[stage2.RemoteSysupgradePath])
+		return &transport.ShellResult{Stdout: hex.EncodeToString(m[:]) + "  file\n"}, nil
+	case cmd == "ubirmvol /dev/ubi0 -N ubi_rootfs":
+		f.hasStockRootfs = false
+		return &transport.ShellResult{}, nil
+	case strings.HasPrefix(cmd, "sysupgrade -T "):
+		return &transport.ShellResult{Stdout: "OK\n"}, nil
+	case strings.HasPrefix(cmd, "sysupgrade -n "):
+		return &transport.ShellResult{ExitCode: -1, Stdout: "Commencing upgrade\n"}, io.EOF
+	default:
+		return &transport.ShellResult{}, nil
+	}
+}
+
+func waitIdle(t *testing.T, st *AppState) StateSnapshot {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		snap := st.Snapshot()
+		if !snap.Busy {
+			return snap
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for async task to complete")
+	return StateSnapshot{}
+}
+
+func TestEndToEndStage2AndPostInstallAPI(t *testing.T) {
+	st, err := NewAppState(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	srv, err := NewServer(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fake := &fakeStage2Exec{hasStockRootfs: true, uploaded: map[string][]byte{}}
+	srv.SSHFactory = func(cfg transport.SSHConfig) stage2.SSHExecutor { return fake }
+
+	// Upload verified 24.10.8 sysupgrade
+	goodFIT := buildTestFIT("ARM OpenWrt Linux-6.6.144", "sha1")
+	rec := uploadMultipart(t, srv, "/api/images/upload?kind=sysupgrade", "openwrt-24.10.8-sysupgrade.bin", buildTestSysTar(goodFIT))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("sysupgrade upload failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Render defaults API check
+	rec = doAuthedJSON(t, srv, http.MethodPost, "/api/images/render-defaults", map[string]any{
+		"wpa2_key": "MyStrongCustomKey24108!",
+	})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "mf289f-apply-wifi-defaults") {
+		t.Fatalf("render-defaults failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Stage 2 inspect
+	rec = doAuthedJSON(t, srv, http.MethodPost, "/api/stage2/inspect", map[string]any{"host": "192.168.1.1"})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("stage2 inspect failed: %d %s", rec.Code, rec.Body.String())
+	}
+	snap := waitIdle(t, st)
+	if !snap.Gates.Stage2FlashReady || snap.Stage2Inspect == nil || !snap.Stage2Inspect.ReadyForStage2 {
+		t.Fatalf("expected Stage2FlashReady=true, got: %+v", snap.Gates)
+	}
+
+	// Stage 2 flash
+	rec = doAuthedJSON(t, srv, http.MethodPost, "/api/stage2/flash", map[string]any{
+		"host":    "192.168.1.1",
+		"confirm": true,
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("stage2 flash failed: %d %s", rec.Code, rec.Body.String())
+	}
+	snap = waitIdle(t, st)
+	if snap.Stage2Result == nil || !snap.Stage2Result.FlashInitiated || !snap.Stage2Result.RemovedStockVol {
+		t.Fatalf("expected Stage 2 FlashInitiated=true, got: %+v", snap.Stage2Result)
+	}
+
+	// Simulate router rebooted into permanent OpenWrt -> Post-Install Verify
+	fake.permanent = true
+	rec = doAuthedJSON(t, srv, http.MethodPost, "/api/postinstall/verify", map[string]any{"host": "192.168.1.1"})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("postinstall verify failed: %d %s", rec.Code, rec.Body.String())
+	}
+	snap = waitIdle(t, st)
+	if snap.PostInstall == nil || !snap.PostInstall.AllHealthy || !snap.PostInstall.UBILayoutOK {
+		t.Fatalf("expected PostInstall.AllHealthy=true, got: %+v", snap.PostInstall)
+	}
+}

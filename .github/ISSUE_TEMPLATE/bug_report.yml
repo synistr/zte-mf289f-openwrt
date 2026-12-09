@@ -1,0 +1,80 @@
+name: Bug report / migration issue
+description: Report a flasher bug, unexpected router output, or hardware revision edge case.
+title: "[Issue]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please include as much diagnostic detail as possible.
+        **Privacy warning:** Never attach `mtd09.bin`, `mtd10.bin`, or `mtd12.bin` — they contain device-unique identifiers, MAC addresses, and stock credentials.
+
+  - type: dropdown
+    id: hw_rev
+    attributes:
+      label: Hardware revision (bottom label)
+      options:
+        - Ver.A(T2)
+        - Ver.A(T1)
+        - Other / Unknown
+    validations:
+      required: true
+
+  - type: input
+    id: stock_fw
+    attributes:
+      label: Stock firmware version (cr_version)
+      description: Shown in the stock web UI or read-only chkSvr probe (e.g. CR_VDFDEMF289FV1.0.0B08).
+      placeholder: CR_VDFDEMF289FV1.0.0B08
+    validations:
+      required: true
+
+  - type: dropdown
+    id: host_os
+    attributes:
+      label: Host OS
+      options:
+        - Linux (x86_64)
+        - Linux (ARM64)
+        - Windows (x64)
+        - Windows (ARM64)
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: tool_mode
+    attributes:
+      label: Tool used
+      options:
+        - mf289f-flasher Web UI
+        - mf289f-flasher wizard (CLI)
+        - mf289f-flasher single-step subcommand
+        - Standalone scripts (mf289f_root.py / router_stage1_initramfs.sh)
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Which step were you on, what did you expect, and what happened instead?
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log output (flasher.log / terminal output)
+      description: Paste relevant lines from flasher.log, ubinfo -a, or dmesg (redact any personal Wi-Fi passphrase or private IPs if needed).
+      render: text
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: safety_confirm
+    attributes:
+      label: Privacy check
+      options:
+        - label: I have NOT attached mtd09.bin, mtd10.bin, or mtd12.bin (or any Wi-Fi passphrases / credentials).
+          required: true

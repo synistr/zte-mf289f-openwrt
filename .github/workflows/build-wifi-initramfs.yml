@@ -1,0 +1,336 @@
+name: Build Wi-Fi Setup Initramfs (ZTE MF289F)
+
+on:
+  workflow_dispatch:
+    inputs:
+      openwrt_version:
+        description: "Official OpenWrt release tag without leading 'v' (e.g. 25.12.6 or 24.10.8)"
+        required: true
+        default: "25.12.6"
+        type: string
+      wifi_country:
+        description: "2-letter Wi-Fi regulatory country code (e.g. DE, US, GB)"
+        required: true
+        default: "DE"
+        type: string
+      wifi_ssid_2g:
+        description: "Temporary 2.4 GHz setup SSID"
+        required: true
+        default: "MF289F-Setup-2G"
+        type: string
+      wifi_ssid_5g:
+        description: "Temporary 5 GHz setup SSID"
+        required: true
+        default: "MF289F-Setup-5G"
+        type: string
+      wifi_wpa2_key:
+        description: "Temporary WPA2-PSK setup passphrase (8..63 chars)"
+        required: true
+        default: "MF289F-Setup-2026"
+        type: string
+      publish_release:
+        description: "Publish a GitHub Pre-Release with SHA256SUMS (leave unchecked to test via workflow artifact first)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-wifi-initramfs-${{ inputs.openwrt_version }}
+  cancel-in-progress: false
+
+jobs:
+  build-initramfs:
+    name: Build & Verify OpenWrt ${{ inputs.openwrt_version }} Wi-Fi initramfs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      contents: write
+    env:
+      OPENWRT_VERSION: ${{ inputs.openwrt_version }}
+      WIFI_COUNTRY: ${{ inputs.wifi_country }}
+      WIFI_SSID_2G: ${{ inputs.wifi_ssid_2g }}
+      WIFI_SSID_5G: ${{ inputs.wifi_ssid_5g }}
+      WIFI_WPA2_KEY: ${{ inputs.wifi_wpa2_key }}
+      PUBLISH_RELEASE: ${{ inputs.publish_release }}
+
+    steps:
+      - name: Validate workflow inputs
+        run: |
+          set -euo pipefail
+          if [[ "$PUBLISH_RELEASE" != "true" && "$WIFI_WPA2_KEY" != "MF289F-Setup-2026" ]]; then
+            echo "::add-mask::$WIFI_WPA2_KEY"
+          fi
+          if [[ ! "$OPENWRT_VERSION" =~ ^[0-9]{2}\.[0-9]{2}\.[0-9]+(-rc[0-9]+)?$ ]]; then
+            echo "ERROR: Invalid openwrt_version '$OPENWRT_VERSION' (expected e.g. 24.10.8 or 25.12.6)" >&2
+            exit 1
+          fi
+          echo "Target OpenWrt tag: v${OPENWRT_VERSION}"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free disk space on runner
+        run: |
+          set -euo pipefail
+          df -h /
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /usr/local/lib/android \
+            /usr/local/share/boost \
+            /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Install OpenWrt Buildroot prerequisites
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            bison \
+            ccache \
+            clang \
+            curl \
+            device-tree-compiler \
+            file \
+            flex \
+            g++ \
+            gawk \
+            gcc-multilib \
+            gettext \
+            git \
+            libncurses-dev \
+            libssl-dev \
+            python3 \
+            python3-setuptools \
+            rsync \
+            swig \
+            time \
+            u-boot-tools \
+            unzip \
+            wget \
+            zlib1g-dev \
+            zstd
+
+      - name: Setup Go for mf289f-flasher FIT verifier
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: flasher/go.mod
+          cache-dependency-path: flasher/go.sum
+
+      - name: Build mf289f-flasher verifier binary
+        working-directory: flasher
+        run: |
+          set -euo pipefail
+          go test ./...
+          go build -o "$RUNNER_TEMP/mf289f-flasher" ./cmd/mf289f-flasher
+
+      - name: Clone official OpenWrt release tag
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "v${OPENWRT_VERSION}" \
+            https://github.com/openwrt/openwrt.git "$RUNNER_TEMP/openwrt"
+          git -C "$RUNNER_TEMP/openwrt" rev-parse HEAD > "$RUNNER_TEMP/openwrt_commit.txt"
+          echo "Checked out OpenWrt v${OPENWRT_VERSION} ($(cat "$RUNNER_TEMP/openwrt_commit.txt"))"
+
+      - name: Cache OpenWrt source downloads (dl/)
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/openwrt/dl
+          key: openwrt-dl-v1-${{ inputs.openwrt_version }}-${{ runner.os }}
+          restore-keys: |
+            openwrt-dl-v1-${{ inputs.openwrt_version }}-
+            openwrt-dl-v1-
+
+      - name: Update & install OpenWrt feeds
+        working-directory: ${{ runner.temp }}/openwrt
+        run: |
+          set -euo pipefail
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Prepare minimal ZTE MF289F initramfs .config and Wi-Fi files/ overlay
+        run: |
+          set -euo pipefail
+          OPENWRT_DIR="$RUNNER_TEMP/openwrt"
+
+          # Generate race-free Wi-Fi overlay directly into Buildroot files/
+          # (compiled into kernel initramfs, zero FIT ramdisk-1).
+          bash scripts/prepare_initramfs_wifi_files.sh \
+            --out "$OPENWRT_DIR/files" \
+            --hostname "MF289F-Initramfs" \
+            --country "$WIFI_COUNTRY" \
+            --ssid-2g "$WIFI_SSID_2G" \
+            --ssid-5g "$WIFI_SSID_5G" \
+            --key "$WIFI_WPA2_KEY"
+
+          cat > "$OPENWRT_DIR/.config" <<'EOF'
+          CONFIG_TARGET_ipq40xx=y
+          CONFIG_TARGET_ipq40xx_generic=y
+          CONFIG_TARGET_ipq40xx_generic_DEVICE_zte_mf289f=y
+          CONFIG_TARGET_ROOTFS_INITRAMFS=y
+          # CONFIG_TARGET_ROOTFS_SQUASHFS is not set
+          CONFIG_PACKAGE_ubi-utils=y
+          EOF
+
+          cd "$OPENWRT_DIR"
+          make defconfig
+
+          # Fail fast if any critical MF289F Stage-1/Stage-2 option was dropped by defconfig
+          for sym in \
+            "CONFIG_TARGET_ipq40xx_generic_DEVICE_zte_mf289f=y" \
+            "CONFIG_TARGET_ROOTFS_INITRAMFS=y" \
+            "CONFIG_PACKAGE_dropbear=y" \
+            "CONFIG_PACKAGE_dnsmasq=y" \
+            "CONFIG_PACKAGE_ubi-utils=y"; do
+            if ! grep -qx "$sym" .config; then
+              echo "ERROR: Expected config symbol missing after defconfig: $sym" >&2
+              exit 1
+            fi
+          done
+          if ! grep -Eq '^CONFIG_PACKAGE_wpad-.*=y$' .config; then
+            echo "ERROR: No wpad package enabled after defconfig" >&2
+            exit 1
+          fi
+          if ! grep -Eq '^CONFIG_PACKAGE_kmod-ath10k(-ct)?=y$' .config; then
+            echo "ERROR: No ath10k Wi-Fi driver enabled after defconfig" >&2
+            exit 1
+          fi
+          echo "All required MF289F initramfs symbols verified in .config"
+
+      - name: Download upstream source tarballs
+        working-directory: ${{ runner.temp }}/openwrt
+        run: |
+          set -euo pipefail
+          make download -j8 || make download -j1 V=s
+          find dl -size -1024c -exec ls -l {} +
+
+      - name: Compile OpenWrt initramfs-zImage.itb
+        working-directory: ${{ runner.temp }}/openwrt
+        run: |
+          set -euo pipefail
+          export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+          make -j"$(nproc)" || make -j1 V=s
+
+      - name: Strictly verify DE B08 U-Boot 2012.07 compatibility & stage artifacts
+        run: |
+          set -euo pipefail
+          OPENWRT_DIR="$RUNNER_TEMP/openwrt"
+          DIST_DIR="$GITHUB_WORKSPACE/dist"
+          mkdir -p "$DIST_DIR"
+
+          BUILT_ITB="$(find "$OPENWRT_DIR/bin/targets/ipq40xx/generic" -maxdepth 1 -type f -name '*zte_mf289f-initramfs-zImage.itb' | head -n 1)"
+          if [[ -z "$BUILT_ITB" || ! -f "$BUILT_ITB" ]]; then
+            echo "ERROR: Could not locate built zte_mf289f-initramfs-zImage.itb" >&2
+            ls -la "$OPENWRT_DIR/bin/targets/ipq40xx/generic" >&2 || true
+            exit 1
+          fi
+
+          OUT_NAME="openwrt-${OPENWRT_VERSION}-ipq40xx-generic-zte_mf289f-initramfs-wifi-setup.itb"
+          OUT_ITB="$DIST_DIR/$OUT_NAME"
+          cp "$BUILT_ITB" "$OUT_ITB"
+
+          # 1. Hard gate via our own mf289f-flasher Go verifier:
+          #    enforces 0xd00dfeed, config@ap.dk04.1-c1, 0x80208000,
+          #    crc32/sha1/md5 only (no sha256), and NO external ramdisk-1.
+          "$RUNNER_TEMP/mf289f-flasher" verify-initramfs "$OUT_ITB"
+
+          # 2. Cross-check with U-Boot dumpimage and assert Stage-1 LEB safety ceiling
+          DUMP_OUT="$(dumpimage -l "$OUT_ITB")"
+          echo "$DUMP_OUT"
+          if grep -qi "ramdisk" <<< "$DUMP_OUT"; then
+            echo "ERROR: Unexpected ramdisk node found in FIT image!" >&2
+            exit 1
+          fi
+          if grep -qi "sha256" <<< "$DUMP_OUT"; then
+            echo "ERROR: Unsupported sha256 FIT hash found!" >&2
+            exit 1
+          fi
+
+          LEB_SIZE=126976
+          MAX_SAFE_LEBS=78
+          IMG_BYTES="$(wc -c < "$OUT_ITB" | tr -d '[:space:]')"
+          NEED_LEBS="$(( (IMG_BYTES + LEB_SIZE - 1) / LEB_SIZE ))"
+          echo "Image size: ${IMG_BYTES} bytes (${NEED_LEBS} UBI LEBs, ceiling ${MAX_SAFE_LEBS} LEBs)"
+          if [[ "$NEED_LEBS" -gt "$MAX_SAFE_LEBS" ]]; then
+            echo "ERROR: Initramfs exceeds safe Stock DE B08 Stage-1 LEB ceiling ($NEED_LEBS > $MAX_SAFE_LEBS)" >&2
+            exit 1
+          fi
+
+          # 3. Generate checksums and build metadata
+          (
+            cd "$DIST_DIR"
+            sha256sum "$OUT_NAME" > SHA256SUMS
+            md5sum "$OUT_NAME" > MD5SUMS
+          )
+
+          OPENWRT_COMMIT="$(cat "$RUNNER_TEMP/openwrt_commit.txt")"
+          {
+            echo "ZTE MF289F Ver.A(T2) - Buildroot Wi-Fi Setup Initramfs"
+            echo "======================================================"
+            echo "File           : $OUT_NAME"
+            echo "OpenWrt Tag    : v${OPENWRT_VERSION}"
+            echo "OpenWrt Commit : ${OPENWRT_COMMIT}"
+            echo "Image Size     : ${IMG_BYTES} bytes (${NEED_LEBS} UBI LEBs @ ${LEB_SIZE} B)"
+            echo "Wi-Fi Country  : ${WIFI_COUNTRY}"
+            echo "Wi-Fi 2.4 GHz  : ${WIFI_SSID_2G}"
+            echo "Wi-Fi 5 GHz    : ${WIFI_SSID_5G}"
+            if [[ "$PUBLISH_RELEASE" == "true" || "$WIFI_WPA2_KEY" == "MF289F-Setup-2026" ]]; then
+              echo "Setup WPA2 Key : ${WIFI_WPA2_KEY}"
+            else
+              echo "Setup WPA2 Key : <custom passphrase supplied at dispatch>"
+            fi
+            echo "LAN IP         : 192.168.1.1 (SSH root without password; temporary setup only)"
+            echo "SHA-256        : $(awk '{print $1}' "$DIST_DIR/SHA256SUMS")"
+            echo "MD5            : $(awk '{print $1}' "$DIST_DIR/MD5SUMS")"
+            echo ""
+            echo "--- dumpimage -l ---"
+            echo "$DUMP_OUT"
+          } > "$DIST_DIR/BUILD-INFO.txt"
+
+          cat "$DIST_DIR/BUILD-INFO.txt"
+
+      - name: Upload verified build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mf289f-initramfs-wifi-${{ inputs.openwrt_version }}
+          path: dist/
+          retention-days: 90
+
+      - name: Publish GitHub Pre-Release (optional)
+        if: ${{ inputs.publish_release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="initramfs-wifi-v${OPENWRT_VERSION}-${GITHUB_RUN_NUMBER}"
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+          {
+            echo "## ZTE MF289F Ver.A(T2): Temporary Wi-Fi Setup Initramfs (OpenWrt ${OPENWRT_VERSION})"
+            echo ""
+            echo "Built from official OpenWrt tag \`v${OPENWRT_VERSION}\` using OpenWrt Buildroot \`files/\` overlay (no FIT \`ramdisk-1\`, verified against Vodafone DE B08 U-Boot 2012.07 rules)."
+            echo ""
+            echo "- 2.4 GHz SSID: \`${WIFI_SSID_2G}\`"
+            echo "- 5 GHz SSID: \`${WIFI_SSID_5G}\`"
+            echo "- Temporary Setup WPA2 Key: \`${WIFI_WPA2_KEY}\`"
+            echo "- Router IP in initramfs: \`192.168.1.1\` (SSH as \`root\`, no password)"
+            echo ""
+            echo "> Temporary setup image only. Verify \`SHA256SUMS\` and test on hardware before recommending widely. Flash permanent OpenWrt right after connecting in Step 4."
+            echo ""
+            echo "### Checksums (\`SHA256SUMS\`)"
+            echo '```'
+            cat dist/SHA256SUMS
+            echo '```'
+          } > "$NOTES_FILE"
+
+          gh release create "$TAG" \
+            dist/openwrt-"${OPENWRT_VERSION}"-ipq40xx-generic-zte_mf289f-initramfs-wifi-setup.itb \
+            dist/SHA256SUMS \
+            dist/MD5SUMS \
+            dist/BUILD-INFO.txt \
+            --title "MF289F Wi-Fi Setup Initramfs (OpenWrt ${OPENWRT_VERSION})" \
+            --notes-file "$NOTES_FILE" \
+            --prerelease

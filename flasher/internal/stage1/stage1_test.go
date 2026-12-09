@@ -1,0 +1,327 @@
+package stage1
+
+import (
+	"bytes"
+	"context"
+	"crypto/md5"
+	"encoding/binary"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/fit"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/transport"
+)
+
+func buildTestInitramfsFile(t *testing.T, kernelDesc, hashAlgo string, includeRamdisk bool) (string, string) {
+	t.Helper()
+	const (
+		fdtBeginNode = uint32(1)
+		fdtEndNode   = uint32(2)
+		fdtProp      = uint32(3)
+		fdtEnd       = uint32(9)
+	)
+	var strBuf bytes.Buffer
+	strOff := func(s string) uint32 {
+		off := uint32(strBuf.Len())
+		strBuf.WriteString(s)
+		strBuf.WriteByte(0)
+		return off
+	}
+	var st bytes.Buffer
+	writeU32 := func(v uint32) { _ = binary.Write(&st, binary.BigEndian, v) }
+	pad4 := func() {
+		for st.Len()%4 != 0 {
+			st.WriteByte(0)
+		}
+	}
+	begin := func(name string) {
+		writeU32(fdtBeginNode)
+		st.WriteString(name)
+		st.WriteByte(0)
+		pad4()
+	}
+	end := func() { writeU32(fdtEndNode) }
+	propStr := func(name, val string) {
+		b := append([]byte(val), 0)
+		writeU32(fdtProp)
+		writeU32(uint32(len(b)))
+		writeU32(strOff(name))
+		st.Write(b)
+		pad4()
+	}
+	propU32 := func(name string, val uint32) {
+		writeU32(fdtProp)
+		writeU32(4)
+		writeU32(strOff(name))
+		writeU32(val)
+	}
+
+	begin("")
+	begin("images")
+	begin("kernel-1")
+	propStr("description", kernelDesc)
+	propStr("type", "kernel")
+	propU32("load", uint32(fit.ExpectedLoadEntry))
+	propU32("entry", uint32(fit.ExpectedLoadEntry))
+	begin("hash-1")
+	propStr("algo", hashAlgo)
+	end()
+	end()
+	if includeRamdisk {
+		begin("ramdisk-1")
+		propStr("type", "ramdisk")
+		end()
+	}
+	end()
+	begin("configurations")
+	propStr("default", fit.ExpectedDefaultConfig)
+	begin(fit.ExpectedDefaultConfig)
+	propStr("kernel", "kernel-1")
+	if includeRamdisk {
+		propStr("ramdisk", "ramdisk-1")
+	}
+	end()
+	end()
+	end()
+	writeU32(fdtEnd)
+
+	offStruct := uint32(40)
+	sizeStruct := uint32(st.Len())
+	offStrings := offStruct + sizeStruct
+	sizeStrings := uint32(strBuf.Len())
+	totalSize := offStrings + sizeStrings
+
+	var hdr bytes.Buffer
+	for _, v := range []uint32{
+		fit.FDTHeaderMagic, totalSize, offStruct, offStrings, 40, 17, 16, 0, sizeStrings, sizeStruct,
+	} {
+		_ = binary.Write(&hdr, binary.BigEndian, v)
+	}
+	hdr.Write(st.Bytes())
+	hdr.Write(strBuf.Bytes())
+	data := hdr.Bytes()
+
+	p := filepath.Join(t.TempDir(), "initramfs.itb")
+	if err := os.WriteFile(p, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := md5.Sum(data)
+	return p, hex.EncodeToString(m[:])
+}
+
+func TestEmbeddedScriptMatchesCanonicalCommunityScript(t *testing.T) {
+	canonicalPath := filepath.Join("..", "..", "..", "scripts", "router_stage1_initramfs.sh")
+	canonical, err := os.ReadFile(canonicalPath)
+	if err != nil {
+		t.Skipf("canonical script not found at %s (standalone build): %v", canonicalPath, err)
+	}
+	if !bytes.Equal(EmbeddedStage1Script, canonical) {
+		t.Fatalf("EmbeddedStage1Script drifted from %s — keep them byte-for-byte identical!", canonicalPath)
+	}
+	if shPath, err := exec.LookPath("sh"); err == nil {
+		cmd := exec.Command(shPath, "-n")
+		cmd.Stdin = bytes.NewReader(EmbeddedStage1Script)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("router_stage1_initramfs.sh failed sh -n: %v\n%s", err, string(out))
+		}
+	}
+}
+
+func TestParseResultAllCriticalStates(t *testing.T) {
+	const wantMD5 = "0123456789abcdef0123456789abcdef"
+
+	// 1. Preflight OK
+	r := ParseResult(ModePreflight, 0, wantMD5, "PREFLIGHT_OK: mtd9=0:ART mtd17=rootfs(ubi0) stock_fit=d00dfeed ubi0_0=kernel(34 LEBs) ubi0_1=ubi_rootfs(124 LEBs) avail=50 LEBs need=60 LEBs bad_pebs=0 tmp_free=110000KiB\n")
+	if r.Status != StatusPreflightOK || r.StockFITMagic != "d00dfeed" || r.DoNotReboot {
+		t.Fatalf("unexpected preflight OK result: %+v", r)
+	}
+
+	// 2. Exit 0 without PREFLIGHT_OK marker must fail safely
+	r = ParseResult(ModePreflight, 0, wantMD5, "something else\n")
+	if r.Status != StatusFailed {
+		t.Fatalf("expected failure when PREFLIGHT_OK marker is missing, got %+v", r)
+	}
+
+	// 3. Execute verified OK
+	r = ParseResult(ModeExecute, 0, wantMD5, "STOCK_BACKUP_MD5=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nSTAGE1_VERIFIED_OK: ubi0_0=kernel(60 LEBs) md5="+wantMD5+"\n")
+	if r.Status != StatusStage1VerifiedOK || r.StockBackupMD5 != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" || r.VerifiedMD5 != wantMD5 || r.DoNotReboot {
+		t.Fatalf("unexpected execute OK result: %+v", r)
+	}
+
+	// 4. Exit 31: verified automatic rollback
+	r = ParseResult(ModeExecute, 31, wantMD5, "ERROR: ubi0_0 verification failed after 3 attempts!\nROLLBACK_VERIFIED_OK: stock kernel restored byte-for-byte (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa).\n")
+	if r.Status != StatusRollbackVerifiedOK || r.DoNotReboot {
+		t.Fatalf("unexpected rollback OK result: %+v", r)
+	}
+
+	// 5. Exit 32: CRITICAL rollback failed -> DO NOT REBOOT
+	r = ParseResult(ModeExecute, 32, wantMD5, "CRITICAL: ROLLBACK FAILED! DO NOT REBOOT! Keep this shell open and manually restore /tmp/stock_kernel_backup.bin to /dev/ubi0_0!\n")
+	if r.Status != StatusCriticalRollbackFailed || !r.DoNotReboot {
+		t.Fatalf("expected critical_rollback_failed + DoNotReboot=true, got %+v", r)
+	}
+
+	// 6. Exit 27: Secure Boot guard
+	r = ParseResult(ModePreflight, 27, wantMD5, "FAIL: stock ubi0_0 magic='d1dc4b84' (expected d00dfeed; Secure Boot / MBN header?)\n")
+	if r.Status != StatusFailed || !strings.Contains(strings.ToUpper(r.Summary), "SECURE BOOT") {
+		t.Fatalf("expected Secure Boot explanation, got %+v", r)
+	}
+
+	// 7. Nonzero bad PEBs warns but still passes preflight when free LEBs are sufficient
+	r = ParseResult(ModePreflight, 0, wantMD5,
+		"WARN: ubi0 reports bad_peb_count=2 on mtd17 (factory or worn NAND blocks). UBI handles bad blocks automatically as long as free LEBs are sufficient; continuing with warning.\n"+
+			"PREFLIGHT_OK: mtd9=0:ART mtd17=rootfs(ubi0) stock_fit=d00dfeed ubi0_0=kernel(34 LEBs) ubi0_1=ubi_rootfs(124 LEBs) avail=48 LEBs need=60 LEBs bad_pebs=2 tmp_free=110000KiB\n")
+	if r.Status != StatusPreflightOK || r.BadPEBs != 2 || len(r.Warnings) == 0 || !strings.Contains(r.Warnings[0], "bad_peb_count=2") {
+		t.Fatalf("expected preflight OK with bad_peb warning, got %+v", r)
+	}
+
+	// 8. Exit 18: unreadable / invalid bad_peb_count still fails safely
+	r = ParseResult(ModePreflight, 18, wantMD5, "FAIL: invalid bad_peb_count=''\n")
+	if r.Status != StatusFailed || !strings.Contains(r.Summary, "bad_peb_count") {
+		t.Fatalf("expected exit 18 invalid bad_peb_count failure, got %+v", r)
+	}
+}
+
+func TestRelaySessionLifecycleAndWrapperSyntax(t *testing.T) {
+	itbPath, itbMD5 := buildTestInitramfsFile(t, "ARM OpenWrt Linux-6.6.144", "sha1", false)
+
+	// Reject ramdisk initramfs BEFORE opening relay
+	rdPath, rdMD5 := buildTestInitramfsFile(t, "ARM OpenWrt Linux-6.6.144", "sha1", true)
+	if _, err := StartRelaySession("127.0.0.1", "127.0.0.1", ModePreflight, rdPath, rdMD5, nil, nil); err == nil {
+		t.Fatal("expected ramdisk-1 initramfs to be rejected before Stage 1 relay")
+	}
+
+	// Linux 6.12 (OpenWrt 25.12.x) initramfs with valid DE B08 U-Boot metadata must be accepted
+	l612Path, l612MD5 := buildTestInitramfsFile(t, "ARM OpenWrt Linux-6.12.112", "sha1", false)
+	s612, err := StartRelaySession("127.0.0.1", "127.0.0.1", ModePreflight, l612Path, l612MD5, nil, nil)
+	if err != nil {
+		t.Fatalf("expected valid Linux 6.12 initramfs accepted, got: %v", err)
+	}
+	_ = s612.Close()
+
+	var completed *Result
+	sess, err := StartRelaySession("127.0.0.1", "127.0.0.1", ModeExecute, itbPath, itbMD5, nil, func(res *Result) {
+		completed = res
+	})
+	if err != nil {
+		t.Fatalf("StartRelaySession failed: %v", err)
+	}
+	defer sess.Close()
+
+	// Verify wrapper syntax with sh -n
+	resp, err := http.Get(sess.ScriptURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapper, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if shPath, err := exec.LookPath("sh"); err == nil {
+		cmd := exec.Command(shPath, "-n")
+		cmd.Stdin = bytes.NewReader(wrapper)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("relay stage1 wrapper failed sh -n: %v\n%s", err, string(out))
+		}
+	}
+
+	// Simulate router reporting critical exit 32
+	doneURL := fmt.Sprintf("%s/%s/done?rc=32", sess.Relay.BaseURL(), sess.Relay.Token())
+	postResp, err := http.Post(doneURL, "text/plain", strings.NewReader("CRITICAL: ROLLBACK FAILED! DO NOT REBOOT!\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	postResp.Body.Close()
+	if postResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on done hook, got %d", postResp.StatusCode)
+	}
+	snap := sess.Snapshot()
+	if !snap.Done || snap.Result == nil || snap.Result.Status != StatusCriticalRollbackFailed || !snap.Result.DoNotReboot {
+		t.Fatalf("unexpected critical snapshot: %+v", snap)
+	}
+	if completed == nil || !completed.DoNotReboot {
+		t.Fatalf("expected onComplete callback with DoNotReboot=true")
+	}
+}
+
+type mockSSHExec struct {
+	files    map[string][]byte
+	stageRC  int
+	stageOut string
+}
+
+func (m *mockSSHExec) Mode() string { return "mock-ssh" }
+func (m *mockSSHExec) Stream(ctx context.Context, cmd string, dst io.Writer) (*transport.ShellResult, error) {
+	return &transport.ShellResult{}, nil
+}
+func (m *mockSSHExec) UploadFile(ctx context.Context, localPath, remotePath string, onProgress func(sent, total int64)) (int64, string, string, error) {
+	b, err := os.ReadFile(localPath)
+	if err != nil {
+		return 0, "", "", err
+	}
+	m.files[remotePath] = b
+	sum := md5.Sum(b)
+	if onProgress != nil {
+		onProgress(int64(len(b)), int64(len(b)))
+	}
+	return int64(len(b)), hex.EncodeToString(sum[:]), "", nil
+}
+func (m *mockSSHExec) UploadBytes(ctx context.Context, data []byte, remotePath string) (int64, string, string, error) {
+	m.files[remotePath] = append([]byte(nil), data...)
+	sum := md5.Sum(data)
+	return int64(len(data)), hex.EncodeToString(sum[:]), "", nil
+}
+func (m *mockSSHExec) Run(ctx context.Context, cmd string) (*transport.ShellResult, error) {
+	switch {
+	case strings.Contains(cmd, "md5sum") && strings.Contains(cmd, RemoteScriptPath):
+		b, ok := m.files[RemoteScriptPath]
+		if !ok {
+			return &transport.ShellResult{ExitCode: 1}, nil
+		}
+		sum := md5.Sum(b)
+		return &transport.ShellResult{ExitCode: 0, Stdout: hex.EncodeToString(sum[:]) + "  " + RemoteScriptPath + "\n"}, nil
+	case strings.Contains(cmd, "md5sum") && strings.Contains(cmd, RemoteImagePath):
+		b, ok := m.files[RemoteImagePath]
+		if !ok {
+			return &transport.ShellResult{ExitCode: 1}, nil
+		}
+		sum := md5.Sum(b)
+		return &transport.ShellResult{ExitCode: 0, Stdout: hex.EncodeToString(sum[:]) + "  " + RemoteImagePath + "\n"}, nil
+	case strings.HasPrefix(cmd, "sh '"+RemoteScriptPath+"'"):
+		return &transport.ShellResult{ExitCode: m.stageRC, Stdout: m.stageOut}, nil
+	default:
+		return &transport.ShellResult{ExitCode: 0}, nil
+	}
+}
+
+func TestRunSSHStage1PreflightAndExecute(t *testing.T) {
+	itbPath, itbMD5 := buildTestInitramfsFile(t, "ARM OpenWrt Linux-6.6.144", "sha1", false)
+
+	mock := &mockSSHExec{
+		files:    map[string][]byte{},
+		stageRC:  0,
+		stageOut: "PREFLIGHT_OK: mtd9=0:ART mtd17=rootfs(ubi0) stock_fit=d00dfeed ubi0_0=kernel(34 LEBs) ubi0_1=ubi_rootfs(124 LEBs) avail=50 LEBs need=60 LEBs bad_pebs=0 tmp_free=110000KiB\n",
+	}
+	res, err := RunSSH(context.Background(), mock, ModePreflight, itbPath, itbMD5, nil, nil)
+	if err != nil {
+		t.Fatalf("RunSSH preflight failed: %v", err)
+	}
+	if res.Status != StatusPreflightOK || res.StockFITMagic != "d00dfeed" {
+		t.Fatalf("unexpected SSH preflight result: %+v", res)
+	}
+
+	// Execute OK (must reuse uploaded file & verify STAGE1_VERIFIED_OK)
+	mock.stageRC = 0
+	mock.stageOut = "STOCK_BACKUP_MD5=11111111111111111111111111111111\nSTAGE1_VERIFIED_OK: ubi0_0=kernel(60 LEBs) md5=" + itbMD5 + "\n"
+	res, err = RunSSH(context.Background(), mock, ModeExecute, itbPath, itbMD5, nil, nil)
+	if err != nil {
+		t.Fatalf("RunSSH execute failed: %v", err)
+	}
+	if res.Status != StatusStage1VerifiedOK || res.VerifiedMD5 != itbMD5 {
+		t.Fatalf("unexpected SSH execute result: %+v", res)
+	}
+}

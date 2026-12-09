@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: OpenWrt Forum
+    url: https://forum.openwrt.org/
+    about: General OpenWrt configuration, LTE/QMI, and ZTE MF289F community discussions.
+  - name: OpenWrt Live Chat (Matrix / IRC)
+    url: https://openwrt.org/contact
+    about: Real-time community support channels on Matrix and OFTC IRC.

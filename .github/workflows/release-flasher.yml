@@ -1,0 +1,139 @@
+name: Release mf289f-flasher
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create or update (e.g. v1.0.0)"
+        required: true
+        default: "v1.0.0"
+        type: string
+      prerelease:
+        description: "Mark release as pre-release"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-flasher-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build & Publish Release Binaries
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Determine release tag
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            PRERELEASE="false"
+            if [[ "$TAG" == *-* ]]; then
+              PRERELEASE="true"
+            fi
+          else
+            TAG="${INPUT_TAG}"
+            PRERELEASE="${INPUT_PRERELEASE:-false}"
+          fi
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "ERROR: Invalid release tag '$TAG' (expected e.g. v1.0.0)" >&2
+            exit 1
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "Release tag: ${TAG} (prerelease=${PRERELEASE})"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: flasher/go.mod
+          cache-dependency-path: flasher/go.sum
+
+      - name: Run Go vet and race tests
+        working-directory: flasher
+        run: |
+          set -euo pipefail
+          go vet ./...
+          go test -race -count=1 ./...
+
+      - name: Build static release binaries
+        working-directory: flasher
+        run: |
+          set -euo pipefail
+          OUT="$GITHUB_WORKSPACE/dist"
+          mkdir -p "$OUT"
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "$OUT/mf289f-flasher-windows-amd64.exe" ./cmd/mf289f-flasher
+          CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$OUT/mf289f-flasher-windows-arm64.exe" ./cmd/mf289f-flasher
+          CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$OUT/mf289f-flasher-darwin-arm64" ./cmd/mf289f-flasher
+          CGO_ENABLED=0 GOOS=darwin  GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "$OUT/mf289f-flasher-darwin-amd64" ./cmd/mf289f-flasher
+          CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "$OUT/mf289f-flasher-linux-amd64" ./cmd/mf289f-flasher
+          CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$OUT/mf289f-flasher-linux-arm64" ./cmd/mf289f-flasher
+          "$OUT/mf289f-flasher-linux-amd64" version
+          (cd "$OUT" && sha256sum mf289f-flasher-* > SHA256SUMS)
+          ls -lh "$OUT"
+          cat "$OUT/SHA256SUMS"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+          {
+            echo "## mf289f-flasher ${TAG}"
+            echo ""
+            echo "Single static binaries for migrating the ZTE MF289F Ver.A(T2) (Vodafone DE B08) to OpenWrt without UART. No external runtime dependencies (no Python, no dumpimage, no external SSH client)."
+            echo ""
+            echo "### Downloads"
+            echo ""
+            echo "| Platform | File |"
+            echo "|---|---|"
+            echo "| Windows (x64) | \`mf289f-flasher-windows-amd64.exe\` |"
+            echo "| Windows (ARM64) | \`mf289f-flasher-windows-arm64.exe\` |"
+            echo "| macOS (Apple Silicon) | \`mf289f-flasher-darwin-arm64\` |"
+            echo "| macOS (Intel) | \`mf289f-flasher-darwin-amd64\` |"
+            echo "| Linux (x86_64, static) | \`mf289f-flasher-linux-amd64\` |"
+            echo "| Linux (ARM64, static) | \`mf289f-flasher-linux-arm64\` |"
+            echo ""
+            echo "### Quick start"
+            echo ""
+            echo "- Browser UI (default): run the binary directly (on macOS/Linux: \`chmod +x mf289f-flasher-* && ./mf289f-flasher-*\`)."
+            echo "- Guided terminal workflow: pass \`wizard\` (supports \`--from stage2\` / \`--from postinstall\` and \`--lang en|de\`)."
+            echo "- Verify your download against \`SHA256SUMS\` before running."
+            echo ""
+            echo "### Checksums (\`SHA256SUMS\`)"
+            echo '```'
+            cat dist/SHA256SUMS
+            echo '```'
+          } > "$NOTES_FILE"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+            gh release edit "$TAG" --title "mf289f-flasher ${TAG}" --notes-file "$NOTES_FILE"
+          else
+            EXTRA_ARGS=()
+            if [[ "$PRERELEASE" == "true" ]]; then
+              EXTRA_ARGS+=(--prerelease)
+            fi
+            gh release create "$TAG" dist/* \
+              --target "$GITHUB_SHA" \
+              --title "mf289f-flasher ${TAG}" \
+              --notes-file "$NOTES_FILE" \
+              "${EXTRA_ARGS[@]}"
+          fi

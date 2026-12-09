@@ -1,0 +1,1616 @@
+package webui
+
+import (
+	"context"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/backup"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/fit"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/images"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stage1"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stage2"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stockroot"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/transport"
+)
+
+//go:embed static/*
+var staticFS embed.FS
+
+// SSHExecutorFactory constructs an SSHExecutor (overridable in unit tests).
+type SSHExecutorFactory func(cfg transport.SSHConfig) stage2.SSHExecutor
+
+// Server exposes the localhost-only Web UI and JSON/SSE API.
+type Server struct {
+	State        *AppState
+	ImagesClient *images.Client
+	SSHFactory   SSHExecutorFactory
+	StockFactory func(cfg stockroot.Config) stockroot.Executor
+	sessionToken string
+	mux          *http.ServeMux
+	staticSub    fs.FS
+	indexHTML    string
+}
+
+// NewServer creates a localhost Web UI server backed by state.
+func NewServer(state *AppState) (*Server, error) {
+	tok, err := transport.RandomHex(24)
+	if err != nil {
+		return nil, err
+	}
+	sub, err := fs.Sub(staticFS, "static")
+	if err != nil {
+		return nil, err
+	}
+	rawIndex, err := fs.ReadFile(sub, "index.html")
+	if err != nil {
+		return nil, err
+	}
+
+	s := &Server{
+		State:        state,
+		ImagesClient: images.NewClient(),
+		SSHFactory: func(cfg transport.SSHConfig) stage2.SSHExecutor {
+			return transport.NewSSHRunner(cfg)
+		},
+		StockFactory: func(cfg stockroot.Config) stockroot.Executor {
+			return stockroot.NewClient(cfg)
+		},
+		sessionToken: tok,
+		mux:          http.NewServeMux(),
+		staticSub:    sub,
+		indexHTML:    strings.ReplaceAll(string(rawIndex), "__SESSION_TOKEN__", tok),
+	}
+	s.registerRoutes()
+	return s, nil
+}
+
+// SessionToken returns the per-launch CSRF token (primarily for tests).
+func (s *Server) SessionToken() string { return s.sessionToken }
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+
+	// Guard against cross-site requests from other browser tabs (DNS rebinding / CSRF)
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" && !isLoopbackOrigin(origin) {
+		writeJSONError(w, http.StatusForbidden, "forbidden cross-origin request")
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		if r.Header.Get("X-Session-Token") != s.sessionToken {
+			writeJSONError(w, http.StatusForbidden, "missing or invalid X-Session-Token")
+			return
+		}
+	}
+	s.mux.ServeHTTP(w, r)
+}
+
+func isLoopbackOrigin(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	host := u.Hostname()
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func (s *Server) registerRoutes() {
+	s.mux.HandleFunc("GET /{$}", s.handleIndex)
+	s.mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.FS(s.staticSub))))
+
+	s.mux.HandleFunc("GET /api/state", s.handleGetState)
+	s.mux.HandleFunc("GET /api/events", s.handleSSE)
+	s.mux.HandleFunc("GET /api/network/detect-ip", s.handleDetectIP)
+	s.mux.HandleFunc("POST /api/task/cancel", s.handleCancelTask)
+
+	// Step 1: Images & Offline Verification
+	s.mux.HandleFunc("POST /api/images/download-initramfs", s.handleDownloadInitramfs)
+	s.mux.HandleFunc("POST /api/images/download-sysupgrade", s.handleDownloadSysupgrade)
+	s.mux.HandleFunc("POST /api/images/build-asu", s.handleBuildASU)
+	s.mux.HandleFunc("POST /api/images/render-defaults", s.handleRenderDefaults)
+	s.mux.HandleFunc("POST /api/images/upload", s.handleUploadImage)
+	s.mux.HandleFunc("POST /api/images/select-path", s.handleSelectImagePath)
+
+	// Stock root access through the confirmed DE B08 chkSvr 0xd1 injection
+	s.mux.HandleFunc("POST /api/stock/probe", s.handleStockProbe)
+
+	// Step 2: 20-Partition Read-Only Backup + Offline Audit
+	s.mux.HandleFunc("POST /api/backup/auto/start", s.handleBackupAutoStart)
+	s.mux.HandleFunc("POST /api/backup/relay/start", s.handleBackupRelayStart)
+	s.mux.HandleFunc("POST /api/backup/relay/stop", s.handleBackupRelayStop)
+	s.mux.HandleFunc("POST /api/backup/ssh/start", s.handleBackupSSHStart)
+	s.mux.HandleFunc("POST /api/backup/verify-existing", s.handleBackupVerifyExisting)
+
+	// Step 3: Stage 1 (ubi0_0 initramfs preflight & execute)
+	s.mux.HandleFunc("POST /api/stage1/auto/run", s.handleStage1AutoRun)
+	s.mux.HandleFunc("POST /api/stage1/auto/reboot", s.handleStage1AutoReboot)
+	s.mux.HandleFunc("POST /api/stage1/relay/start", s.handleStage1RelayStart)
+	s.mux.HandleFunc("POST /api/stage1/relay/stop", s.handleStage1RelayStop)
+	s.mux.HandleFunc("POST /api/stage1/ssh/run", s.handleStage1SSHRun)
+	s.mux.HandleFunc("POST /api/stage1/ssh/reboot", s.handleStage1SSHReboot)
+	s.mux.HandleFunc("POST /api/stage1/ack-critical-reset", s.handleStage1AckCriticalReset)
+
+	// Step 4: Stage 2 (OpenWrt initramfs over LAN 192.168.1.1 -> sysupgrade -n)
+	s.mux.HandleFunc("POST /api/stage2/inspect", s.handleStage2Inspect)
+	s.mux.HandleFunc("POST /api/stage2/flash", s.handleStage2Flash)
+	s.mux.HandleFunc("POST /api/stage2/wait-reboot", s.handleStage2WaitReboot)
+
+	// Step 5: Post-Install Verification & Optional Tuning Helpers
+	s.mux.HandleFunc("POST /api/postinstall/verify", s.handlePostInstallVerify)
+	s.mux.HandleFunc("POST /api/postinstall/install-irq-tuning", s.handleInstallIRQTuning)
+	s.mux.HandleFunc("POST /api/postinstall/install-watchcat-helper", s.handleInstallWatchcatHelper)
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeJSONError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]any{"error": msg})
+}
+
+func reqIsEnglish(r *http.Request) bool {
+	if lang := strings.ToLower(strings.TrimSpace(r.Header.Get("X-UI-Lang"))); lang != "" {
+		return !strings.HasPrefix(lang, "de")
+	}
+	al := strings.ToLower(r.Header.Get("Accept-Language"))
+	if al == "" {
+		return false
+	}
+	deIdx := strings.Index(al, "de")
+	enIdx := strings.Index(al, "en")
+	if deIdx >= 0 && (enIdx < 0 || deIdx < enIdx) {
+		return false
+	}
+	return true
+}
+
+func tr(en bool, deMsg, enMsg string) string {
+	if en {
+		return enMsg
+	}
+	return deMsg
+}
+
+func decodeJSON(r *http.Request, dst any) error {
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
+	if err := dec.Decode(dst); err != nil {
+		return fmt.Errorf("%s: %w", tr(reqIsEnglish(r), "ungültiges JSON", "invalid JSON"), err)
+	}
+	return nil
+}
+
+func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write([]byte(s.indexHTML))
+}
+
+func (s *Server) handleGetState(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"state":                 s.State.Snapshot(),
+		"logs":                  s.State.RecentLogs(),
+		"partitions":            backup.MF289FPartitions,
+		"default_packages":      images.DefaultPackages(),
+		"firmware_selector_url": images.FirmwareSelectorURL,
+		"target_version":        images.TargetOpenWrtVersion,
+	})
+}
+
+func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeJSONError(w, http.StatusInternalServerError, "streaming unsupported")
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+
+	ch := s.State.subscribe()
+	defer s.State.unsubscribe(ch)
+
+	// Send initial full snapshot
+	initPayload, _ := json.Marshal(map[string]any{
+		"state": s.State.Snapshot(),
+		"logs":  s.State.RecentLogs(),
+	})
+	_, _ = fmt.Fprintf(w, "event: init\ndata: %s\n\n", initPayload)
+	flusher.Flush()
+
+	ticker := time.NewTicker(20 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case ev := <-ch:
+			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Name, ev.Data)
+			flusher.Flush()
+		case <-ticker.C:
+			_, _ = fmt.Fprint(w, ": keepalive\n\n")
+			flusher.Flush()
+		}
+	}
+}
+
+func (s *Server) handleDetectIP(w http.ResponseWriter, r *http.Request) {
+	target := strings.TrimSpace(r.URL.Query().Get("target"))
+	if target == "" {
+		target = "192.168.0.1"
+	}
+	ip, err := transport.LocalIPForTarget(target)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"local_ip": ip, "target": target})
+}
+
+func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request) {
+	if err := s.State.CancelTask(); err != nil {
+		writeJSONError(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// --- Step 1 Handlers ---
+
+type versionReq struct {
+	Version string `json:"version"`
+}
+
+func decodeOptionalVersion(r *http.Request) (string, error) {
+	if r.Body == nil {
+		return images.DefaultOpenWrtVersion, nil
+	}
+	var req versionReq
+	if err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20)).Decode(&req); err != nil {
+		// Empty body is fine and falls back to default version
+		return images.DefaultOpenWrtVersion, nil
+	}
+	return images.ValidateVersion(req.Version)
+}
+
+func (s *Server) handleDownloadInitramfs(w http.ResponseWriter, r *http.Request) {
+	en := reqIsEnglish(r)
+	ver, err := decodeOptionalVersion(r)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, err := s.State.startTask("Download OpenWrt "+ver+" initramfs", true)
+	if err != nil {
+		writeJSONError(w, http.StatusConflict, err.Error())
+		return
+	}
+	s.State.broadcastState()
+	go func() {
+		imgDir := filepath.Join(s.State.workspaceDir, "images")
+		rep, dlErr := s.ImagesClient.DownloadOfficialInitramfsForVersion(ctx, ver, imgDir,
+			func(got, total int64) {
+				s.State.updateProgress(got, total, tr(en, "Lade initramfs-zImage.itb...", "Downloading initramfs-zImage.itb..."))
+			},
+			func(msg string) { s.State.Log("info", "images", msg) },
+		)
+		if dlErr != nil {
+			s.State.Log("error", "images", tr(en, "Initramfs-Download fehlgeschlagen: ", "Initramfs download failed: ")+dlErr.Error())
+			s.State.finishTask(dlErr)
+			return
+		}
+		s.State.mu.Lock()
+		s.State.initramfs = rep
+		// Invalidate old preflight if initramfs MD5 changed
+		if s.State.stage1Preflight != nil && s.State.stage1Preflight.ImageMD5 != rep.MD5 {
+			s.State.stage1Preflight = nil
+		}
+		s.State.mu.Unlock()
+		s.State.Log("ok", "images", fmt.Sprintf(tr(en, "Offizielles OpenWrt %s initramfs bereit: %s, %d LEBs, md5=%s", "Official OpenWrt %s initramfs ready: %s, %d LEBs, md5=%s"), ver, filepath.Base(rep.Path), rep.NeededLEBs, rep.MD5))
+		s.State.finishTask(nil)
+	}()
+	writeJSON(w, http.StatusAccepted, map[string]any{"started": true})
+}
+
+func (s *Server) handleDownloadSysupgrade(w http.ResponseWriter, r *http.Request) {
+	en := reqIsEnglish(r)
+	ver, err := decodeOptionalVersion(r)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, err := s.State.startTask("Download OpenWrt "+ver+" sysupgrade", true)
+	if err != nil {
+		writeJSONError(w, http.StatusConflict, err.Error())
+		return
+	}
+	s.State.broadcastState()
+	go func() {
+		imgDir := filepath.Join(s.State.workspaceDir, "images")
+		rep, dlErr := s.ImagesClient.DownloadOfficialSysupgradeForVersion(ctx, ver, imgDir,
+			func(got, total int64) {
+				s.State.updateProgress(got, total, tr(en, "Lade squashfs-sysupgrade.bin...", "Downloading squashfs-sysupgrade.bin..."))
+			},
+			func(msg string) { s.State.Log("info", "images", msg) },
+		)
+		if dlErr != nil {
+			s.State.Log("error", "images", tr(en, "Sysupgrade-Download fehlgeschlagen: ", "Sysupgrade download failed: ")+dlErr.Error())
+			s.State.finishTask(dlErr)
+			return
+		}
+		s.State.mu.Lock()
+		s.State.sysupgrade = rep
+		s.State.mu.Unlock()
+		s.State.Log("ok", "images", fmt.Sprintf(tr(en, "Offizielles OpenWrt %s sysupgrade bereit: %s, Headroom %.2f MiB, md5=%s", "Official OpenWrt %s sysupgrade ready: %s, headroom %.2f MiB, md5=%s"), ver, filepath.Base(rep.Path), float64(rep.HeadroomBytes)/1048576.0, rep.MD5))
+		s.State.finishTask(nil)
+	}()
+	writeJSON(w, http.StatusAccepted, map[string]any{"started": true})
+}
+
+type buildASUReq struct {
+	Version       string                    `json:"version"`
+	Wifi          images.WifiDefaultsConfig `json:"wifi"`
+	ExtraPackages []string                  `json:"extra_packages,omitempty"`
+}
+
+func (s *Server) handleBuildASU(w http.ResponseWriter, r *http.Request) {
+	en := reqIsEnglish(r)
+	var req buildASUReq
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ver, err := images.ValidateVersion(req.Version)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if _, err := req.Wifi.NormalizeAndValidate(); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, err := s.State.startTask(tr(en, "OpenWrt "+ver+" Custom-Image-Build", "OpenWrt "+ver+" custom image build"), true)
+	if err != nil {
+		writeJSONError(w, http.StatusConflict, err.Error())
+		return
+	}
+	s.State.broadcastState()
+	go func() {
+		imgDir := filepath.Join(s.State.workspaceDir, "images")
+		rep, bErr := s.ImagesClient.BuildCustomSysupgradeASUForVersion(ctx, ver, imgDir, req.Wifi, req.ExtraPackages,
+			func(got, total int64) {
+				s.State.updateProgress(got, total, tr(en, "Lade fertiges Custom-sysupgrade...", "Downloading custom sysupgrade..."))
+			},
+			func(msg string) { s.State.Log("info", "images", msg) },
+		)
+		if bErr != nil {
+			s.State.Log("error", "images", tr(en, "ASU Custom-Build fehlgeschlagen: ", "ASU custom build failed: ")+bErr.Error())
+			s.State.finishTask(bErr)
+			return
+		}
+		s.State.mu.Lock()
+		s.State.sysupgrade = rep
+		s.State.mu.Unlock()
+		s.State.Log("ok", "images", fmt.Sprintf(tr(en, "Custom OpenWrt %s sysupgrade gebaut & verifiziert: %s, Headroom %.2f MiB", "Custom OpenWrt %s sysupgrade built & verified: %s, headroom %.2f MiB"), ver, filepath.Base(rep.Path), float64(rep.HeadroomBytes)/1048576.0))
+		s.State.finishTask(nil)
+	}()
+	writeJSON(w, http.StatusAccepted, map[string]any{"started": true})
+}
+
+type renderDefaultsReq struct {
+	images.WifiDefaultsConfig
+	Version string `json:"version"`
+}
+
+func (s *Server) handleRenderDefaults(w http.ResponseWriter, r *http.Request) {
+	var req renderDefaultsReq
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ver, err := images.ValidateVersion(req.Version)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	script, err := images.RenderFirstBootDefaults(req.WifiDefaultsConfig)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	pkgs, _ := images.PackagesForVersion(ver)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"version":               ver,
+		"script":                script,
+		"packages":              strings.Join(pkgs, " "),
+		"firmware_selector_url": images.FirmwareSelectorURLFor(ver),
+	})
+}
+
+func (s *Server) handleUploadImage(w http.ResponseWriter, r *http.Request) {
+	en := reqIsEnglish(r)
+	kind := strings.TrimSpace(r.URL.Query().Get("kind"))
+	if kind != "initramfs" && kind != "sysupgrade" {
+		writeJSONError(w, http.StatusBadRequest, "query parameter ?kind=initramfs|sysupgrade required")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, images.MaxImageBytes+2*1024*1024)
+	if err := r.ParseMultipartForm(4 << 20); err != nil {
+		writeJSONError(w, http.StatusBadRequest, tr(en, "Multipart-Upload fehlgeschlagen: ", "Multipart upload failed: ")+err.Error())
+		return
+	}
+	file, hdr, err := r.FormFile("file")
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, tr(en, "Feld 'file' fehlt im Upload", "Missing 'file' field in upload"))
+		return
+	}
+	defer file.Close()
+
+	imgDir := filepath.Join(s.State.workspaceDir, "images")
+	savedPath, err := images.SaveUploadedImage(imgDir, hdr.Filename, file, images.MaxImageBytes)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.verifyAndStoreImage(w, en, kind, savedPath, true)
+}
+
+type selectPathReq struct {
+	Kind string `json:"kind"`
+	Path string `json:"path"`
+}
+
+func (s *Server) handleSelectImagePath(w http.ResponseWriter, r *http.Request) {
+	en := reqIsEnglish(r)
+	var req selectPathReq
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.Kind != "initramfs" && req.Kind != "sysupgrade" {
+		writeJSONError(w, http.StatusBadRequest, tr(en, "kind muss 'initramfs' oder 'sysupgrade' sein", "kind must be 'initramfs' or 'sysupgrade'"))
+		return
+	}
+	p := strings.TrimSpace(req.Path)
+	if p == "" {
+		writeJSONError(w, http.StatusBadRequest, tr(en, "Dateipfad darf nicht leer sein", "File path cannot be empty"))
+		return
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.verifyAndStoreImage(w, en, req.Kind, abs, false)
+}
+
+func (s *Server) verifyAndStoreImage(w http.ResponseWriter, en bool, kind, path string, deleteOnFail bool) {
+	switch kind {
+	case "initramfs":
+		rep, err := fit.VerifyInitramfs(path, false)
+		if err != nil {
+			if deleteOnFail {
+				_ = os.Remove(path)
+			}
+			s.State.Log("error", "images", tr(en, "Initramfs-Prüfung fehlgeschlagen: ", "Initramfs verification failed: ")+err.Error())
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		s.State.mu.Lock()
+		s.State.initramfs = rep
+		if s.State.stage1Preflight != nil && s.State.stage1Preflight.ImageMD5 != rep.MD5 {
+			s.State.stage1Preflight = nil
+		}
+		s.State.savePersistedLocked()
+		s.State.mu.Unlock()
+		s.State.Log("ok", "images", fmt.Sprintf(tr(en,
+			"Initramfs verifiziert: %s (%d B, %d LEBs, md5=%s, hashes=%v)",
+			"Initramfs verified: %s (%d B, %d LEBs, md5=%s, hashes=%v)"),
+			filepath.Base(path), rep.Size, rep.NeededLEBs, rep.MD5, rep.FIT.HashAlgos))
+		s.State.broadcastState()
+		writeJSON(w, http.StatusOK, map[string]any{"report": rep})
+
+	case "sysupgrade":
+		rep, err := fit.VerifySysupgrade(path)
+		if err != nil {
+			if deleteOnFail {
+				_ = os.Remove(path)
+			}
+			s.State.Log("error", "images", tr(en, "Sysupgrade-Prüfung fehlgeschlagen: ", "Sysupgrade verification failed: ")+err.Error())
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		s.State.mu.Lock()
+		s.State.sysupgrade = rep
+		s.State.savePersistedLocked()
+		s.State.mu.Unlock()
+		s.State.Log("ok", "images", fmt.Sprintf(tr(en,
+			"Sysupgrade verifiziert: %s (%d B, Headroom %.2f MiB, md5=%s, hashes=%v)",
+			"Sysupgrade verified: %s (%d B, headroom %.2f MiB, md5=%s, hashes=%v)"),
+			filepath.Base(path), rep.Size, float64(rep.HeadroomBytes)/1048576.0, rep.MD5, rep.FIT.HashAlgos))
+		s.State.broadcastState()
+		writeJSON(w, http.StatusOK, map[string]any{"report": rep})
+	}
+}
+
+// --- Stock root access through chkSvr ---
+
+type stockConnReq struct {
+	LocalIP  string `json:"local_ip"`
+	RouterIP string `json:"router_ip"`
+	ChkPort  int    `json:"chk_port"`
+}
+
+func (c stockConnReq) toConfig() stockroot.Config {
+	routerIP := strings.TrimSpace(c.RouterIP)
+	if routerIP == "" {
+		routerIP = stockroot.DefaultRouterIP
+	}
+	return stockroot.Config{
+		RouterIP:       routerIP,
+		LocalIP:        strings.TrimSpace(c.LocalIP),
+		ChkSvrPort:     c.ChkPort,
+		CommandTimeout: 30 * time.Minute,
+	}
+}
+
+func (s *Server) recordStockRoot(rep *stockroot.ProbeReport) {
+	s.State.mu.Lock()
+	s.State.stockRoot = rep
+	s.State.mu.Unlock()
+	s.State.broadcastState()
+}
+
+func (s *Server) handleStockProbe(w http.ResponseWriter, r *http.Request) {
+	en := reqIsEnglish(r)
+	var req stockConnReq
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, err := s.State.startTask(tr(en, "Prüfe Router und Root-Zugriff", "Checking router and root access"), true)
+	if err != nil {
+		writeJSONError(w, http.StatusConflict, err.Error())
+		return
+	}
+	s.State.broadcastState()
+	client := s.StockFactory(req.toConfig())
+	go func() {
+		rep, pErr := client.Probe(ctx)
+		if pErr != nil {
+			s.State.mu.Lock()
+			s.State.stockRoot = nil
+			s.State.mu.Unlock()
+			s.State.Log("error", "stockroot", tr(en, "Router-Prüfung fehlgeschlagen: ", "Router check failed: ")+pErr.Error())
+			s.State.finishTask(pErr)
+			return
+		}
+		s.recordStockRoot(rep)
+		s.State.Log("ok", "stockroot", fmt.Sprintf(tr(en,
+			"%s bestätigt, Root-Zugriff aktiv: %s",
+			"%s confirmed, root access active: %s",
+		), rep.Firmware, rep.Identity))
+		s.State.finishTask(nil)
+	}()
+	writeJSON(w, http.StatusAccepted, map[string]any{"started": true})
+}
+
+// --- Step 2: Backup Handlers ---
+
+type backupAutoReq struct {
+	stockConnReq
+	Dir string `json:"dir"`
+}
+
+func (s *Server) handleBackupAutoStart(w http.ResponseWriter, r *http.Request) {
+	en := reqIsEnglish(r)
+	var req backupAutoReq
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	dir, err := s.resolveBackupDir(req.Dir)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, err := s.State.startTask(tr(en, "Automatisches 20-Partitionen-Vollbackup", "Automatic 20-partition full backup"), true)
+	if err != nil {
+		writeJSONError(w, http.StatusConflict, err.Error())
+		return
+	}
+	s.State.broadcastState()
+	cfg := req.toConfig()
+	client := s.StockFactory(cfg)
+	go func() {
+		rep, pErr := client.Probe(ctx)
+		if pErr != nil {
+			s.State.Log("error", "stockroot", tr(en, "Router-Prüfung fehlgeschlagen: ", "Router check failed: ")+pErr.Error())
+			s.State.finishTask(pErr)
+			return
+		}
+		s.recordStockRoot(rep)
+		manifest, bErr := backup.RunRelayBackup(ctx, client, cfg.LocalIP, cfg.RouterIP, dir,
+			func(p backup.Progress) {
+				s.State.mu.Lock()
+				s.State.backupProgress = &p
+				s.State.mu.Unlock()
+				s.State.updateProgress(int64(p.Index), int64(p.Total), fmt.Sprintf("%s (%s)", p.Partition, p.Name))
+				lvl := "info"
+				if p.Phase == "verified" || p.Phase == "skipped" {
+					lvl = "ok"
+				} else if p.Phase == "failed" {
+					lvl = "error"
+				}
+				s.State.Log(lvl, "backup", p.Message)
+			},
+			func(line string) { s.State.Log("info", "backup", line) },
+		)
+		if bErr != nil {
+			s.State.Log("error", "backup", tr(en, "Automatisches Backup fehlgeschlagen: ", "Automatic backup failed: ")+bErr.Error())
+			s.State.finishTask(bErr)
+			return
+		}
+		s.State.mu.Lock()
+		s.State.backupDir = dir
+		s.State.backupManifest = manifest
+		s.State.mu.Unlock()
+		s.State.Log("ok", "backup", fmt.Sprintf(tr(en,
+			"Vollbackup und Offline-Audit bestanden: 20 Partitionen, %d Bytes, Variante %s",
+			"Full backup and offline audit passed: 20 partitions, %d bytes, variant %s",
+		), manifest.TotalBytes, manifest.Audit.HardwareVariant))
+		s.State.finishTask(nil)
+	}()
+	writeJSON(w, http.StatusAccepted, map[string]any{"started": true})
+}
+
+type backupRelayReq struct {
+	LocalIP  string `json:"local_ip"`
+	RouterIP string `json:"router_ip"`
+	Dir      string `json:"dir"`
+}
+
+func (s *Server) resolveBackupDir(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		s.State.mu.Lock()
+		d := s.State.backupDir
+		s.State.mu.Unlock()
+		return d, nil
+	}
+	return filepath.Abs(raw)
+}
+
+func (s *Server) handleBackupRelayStart(w http.ResponseWriter, r *http.Request) {
+	en := reqIsEnglish(r)
+	var req backupRelayReq
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	dir, err := s.resolveBackupDir(req.Dir)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	routerIP := strings.TrimSpace(req.RouterIP)
+	if routerIP == "" {
+		routerIP = "192.168.0.1"
+	}
+
+	// Close any previous backup relay cleanly
+	s.State.mu.Lock()
+	old := s.State.backupRelay
+	s.State.backupRelay = nil
+	s.State.mu.Unlock()
+	if old != nil {
+		_ = old.Close()
+	}
+
+	var sess *backup.RelayBackupSession
+	sess, err = backup.StartRelayBackupSession(strings.TrimSpace(req.LocalIP), routerIP, dir,
+		func(p backup.Progress) {
+			s.State.mu.Lock()
+			s.State.backupProgress = &p
+			if sess != nil {
+				snap := sess.Snapshot()
+				if snap.Done && snap.Audit != nil {
+					if m, verr := backup.VerifyExistingBackupDir(dir); verr == nil {
+						s.State.backupManifest = m
+						s.State.savePersistedLocked()
+					}
+				}
+			}
+			s.State.mu.Unlock()
+			lvl := "info"
+			if p.Phase == "verified" {
+				lvl = "ok"
+			} else if p.Phase == "failed" {
+				lvl = "error"
+			}
+			s.State.Log(lvl, "backup", p.Message)
+			s.State.broadcastState()
+		},
+		func(line string) {
+			lvl := "info"
+			if strings.HasPrefix(line, "BACKUP_COMPLETE") {
+				lvl = "ok"
+			} else if strings.HasPrefix(line, "ERROR:") || strings.Contains(line, "FAIL:") {
+				lvl = "error"
+			}
+			s.State.Log(lvl, "backup", line)
+			s.State.broadcastState()
+		},
+	)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	s.State.mu.Lock()
+	s.State.backupDir = dir
+	s.State.backupRelay = sess
+	s.State.savePersistedLocked()
+	s.State.mu.Unlock()
+	s.State.Log("info", "backup", tr(en,
+		"LAN-Backup-Relay gestartet. Befehl auf der Stock-Root-Shell ausführen: ",
+		"LAN backup relay started. Run this command in the stock root shell: ")+sess.ShellCmd)
+	s.State.broadcastState()
+	writeJSON(w, http.StatusOK, sess.Snapshot())
+}
+
+func (s *Server) handleBackupRelayStop(w http.ResponseWriter, r *http.Request) {
+	en := reqIsEnglish(r)
+	s.State.mu.Lock()
+	old := s.State.backupRelay
+	s.State.backupRelay = nil
+	s.State.mu.Unlock()
+	if old != nil {
+		_ = old.Close()
+		s.State.Log("info", "backup", tr(en, "LAN-Backup-Relay beendet.", "LAN backup relay stopped."))
+	}
+	s.State.broadcastState()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+type sshConnReq struct {
+	Host           string `json:"host"`
+	Port           int    `json:"port"`
+	User           string `json:"user"`
+	Password       string `json:"password"`
+	PrivateKeyPath string `json:"private_key_path"`
+}
+
+func (c sshConnReq) toConfig(defaultHost string) transport.SSHConfig {
+	host := strings.TrimSpace(c.Host)
+	if host == "" {
+		host = defaultHost
+	}
+	port := c.Port
+	if port <= 0 {
+		port = 22
+	}
+	user := strings.TrimSpace(c.User)
+	if user == "" {
+		user = "root"
+	}
+	return transport.SSHConfig{
+		Host:           host,
+		Port:           port,
+		User:           user,
+		Password:       c.Password,
+		PrivateKeyPath: strings.TrimSpace(c.PrivateKeyPath),
+		ConnectTimeout: 10 * time.Second,
+		CommandTimeout: 180 * time.Second,
+	}
+}
+
+type backupSSHReq struct {
+	sshConnReq
+	Dir string `json:"dir"`
+}
+
+func (s *Server) handleBackupSSHStart(w http.ResponseWriter, r *http.Request) {
+	en := reqIsEnglish(r)
+	var req backupSSHReq
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	dir, err := s.resolveBackupDir(req.Dir)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, err := s.State.startTask(tr(en, "20-Partitionen-Vollbackup via SSH", "20-partition full backup via SSH"), true)
+	if err != nil {
+		writeJSONError(w, http.StatusConflict, err.Error())
+		return
+	}
+	s.State.broadcastState()
+
+	runner := s.SSHFactory(req.toConfig("192.168.0.1"))
+	go func() {
+		manifest, bErr := backup.RunAutomatedBackup(ctx, runner, dir, func(p backup.Progress) {
+			s.State.mu.Lock()
+			s.State.backupProgress = &p
+			s.State.mu.Unlock()
+			s.State.updateProgress(int64(p.Index), int64(p.Total), fmt.Sprintf("%s (%s)", p.Partition, p.Name))
+			lvl := "info"
+			if p.Phase == "verified" || p.Phase == "skipped" {
+				lvl = "ok"
+			}
+			s.State.Log(lvl, "backup", p.Message)
+		})
+		if bErr != nil {
+			s.State.Log("error", "backup", tr(en, "SSH-Backup fehlgeschlagen: ", "SSH backup failed: ")+bErr.Error())
+			s.State.finishTask(bErr)
+			return
+		}
+		s.State.mu.Lock()
+		s.State.backupDir = dir
+		s.State.backupManifest = manifest
+		s.State.mu.Unlock()
+		s.State.Log("ok", "backup", fmt.Sprintf(tr(en,
+			"Vollbackup & Offline-Audit bestanden: 20 Partitionen (%d B), Variante=%s",
+			"Full backup and offline audit passed: 20 partitions (%d B), variant=%s"),
+			manifest.TotalBytes, manifest.Audit.HardwareVariant))
+		s.State.finishTask(nil)
+	}()
+	writeJSON(w, http.StatusAccepted, map[string]any{"started": true})
+}
+
+type verifyBackupReq struct {
+	Dir string `json:"dir"`
+}
+
+func (s *Server) handleBackupVerifyExisting(w http.ResponseWriter, r *http.Request) {
+	en := reqIsEnglish(r)
+	var req verifyBackupReq
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	dir, err := s.resolveBackupDir(req.Dir)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, err := s.State.startTask(tr(en, "Prüfe vorhandenes Vollbackup", "Verifying existing full backup"), true)
+	if err != nil {
+		writeJSONError(w, http.StatusConflict, err.Error())
+		return
+	}
+	s.State.broadcastState()
+	go func() {
+		_ = ctx
+		s.State.Log("info", "backup", tr(en,
+			"Verifiziere alle 20 Dateien (mtd00.bin..mtd19.bin) + U-Boot/ART/UBI-Audit in: ",
+			"Verifying all 20 files (mtd00.bin..mtd19.bin) and U-Boot/ART/UBI audit in: ")+dir)
+		manifest, vErr := backup.VerifyExistingBackupDir(dir)
+		if vErr != nil {
+			s.State.Log("error", "backup", tr(en, "Backup-Prüfung fehlgeschlagen: ", "Backup verification failed: ")+vErr.Error())
+			s.State.finishTask(vErr)
+			return
+		}
+		s.State.mu.Lock()
+		s.State.backupDir = dir
+		s.State.backupManifest = manifest
+		s.State.mu.Unlock()
+		s.State.Log("ok", "backup", fmt.Sprintf(tr(en,
+			"Vorhandenes Backup VERIFIED_OK: 20 Partitionen (130 MiB), U-Boot=%q, Variante=%s, RawFIT=%v",
+			"Existing backup VERIFIED_OK: 20 partitions (130 MiB), U-Boot=%q, variant=%s, RawFIT=%v"),
+			manifest.Audit.UBootBanner, manifest.Audit.HardwareVariant, manifest.Audit.MTD17HasRawFIT))
+		s.State.finishTask(nil)
+	}()
+	writeJSON(w, http.StatusAccepted, map[string]any{"started": true})
+}
+
+// --- Step 3: Stage-1 Handlers ---
+
+type stage1StartReq struct {
+	Mode          string `json:"mode"` // preflight | execute
+	LocalIP       string `json:"local_ip"`
+	RouterIP      string `json:"router_ip"`
+	Confirm       bool   `json:"confirm"`
+	ConfirmNoUART bool   `json:"confirm_no_uart"`
+}
+
+func (s *Server) checkStage1Gate(en bool, mode string, confirmed bool) (initramfsPath, initramfsMD5 string, err error) {
+	s.State.mu.Lock()
+	defer s.State.mu.Unlock()
+
+	gates := s.State.computeGatesLocked()
+	if gates.CriticalRollbackHold {
+		return "", "", errors.New(tr(en,
+			"Kritische Sperre aktiv: Der letzte Stage-1-Rollback ist mit Exit 32 fehlgeschlagen. Router nicht neu starten und zuerst manuell /tmp/stock_kernel_backup.bin in /dev/ubi0_0 wiederherstellen.",
+			"Critical hold active: the last Stage 1 rollback failed with exit 32. Do not reboot and manually restore /tmp/stock_kernel_backup.bin to /dev/ubi0_0 first.",
+		))
+	}
+	if s.State.initramfs == nil {
+		return "", "", errors.New(tr(en,
+			"Kein verifiziertes OpenWrt-initramfs in Schritt 1 vorhanden.",
+			"No verified OpenWrt initramfs image from Step 1.",
+		))
+	}
+	if !gates.BackupReady {
+		return "", "", errors.New(tr(en,
+			"Verifiziertes 20-Partitionen-Vollbackup samt Offline-Audit aus Schritt 2 erforderlich.",
+			"Verified 20-partition full backup with offline audit from Step 2 required.",
+		))
+	}
+	if mode == stage1.ModePreflight {
+		return s.State.initramfs.Path, s.State.initramfs.MD5, nil
+	}
+	if mode != stage1.ModeExecute {
+		return "", "", fmt.Errorf("%s %q", tr(en, "ungültiger Stage-1-Modus", "invalid Stage 1 mode"), mode)
+	}
+	if !gates.ImagesReady {
+		return "", "", errors.New(tr(en,
+			"Beide OpenWrt-Images müssen vor Stage 1 bereit und geprüft sein.",
+			"Both OpenWrt images must be verified before Stage 1.",
+		))
+	}
+	if !gates.Stage1ExecuteReady {
+		return "", "", errors.New(tr(en,
+			"Der Lese-Preflight muss für genau dieses initramfs-Image zuerst bestehen.",
+			"The read-only safety check must pass for this exact initramfs image first.",
+		))
+	}
+	if !confirmed {
+		return "", "", errors.New(tr(en,
+			"Bitte kurz bestätigen, um Stage 1 auszuführen.",
+			"Please check the confirmation box before running Stage 1.",
+		))
+	}
+	return s.State.initramfs.Path, s.State.initramfs.MD5, nil
+}
+
+func (s *Server) recordStage1Result(res *stage1.Result) {
+	s.State.mu.Lock()
+	if res.Mode == stage1.ModePreflight {
+		s.State.stage1Preflight = res
+	} else {
+		s.State.stage1Execute = res
+	}
+	s.State.savePersistedLocked()
+	s.State.mu.Unlock()
+	s.State.broadcastState()
+}
+
+type stage1AutoReq struct {
+	stockConnReq
+	Mode          string `json:"mode"`
+	Confirm       bool   `json:"confirm"`
+	ConfirmNoUART bool   `json:"confirm_no_uart"`
+}
+
+func (s *Server) handleStage1AutoRun(w http.ResponseWriter, r *http.Request) {
+	en := reqIsEnglish(r)
+	var req stage1AutoReq
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.Mode == "" {
+		req.Mode = stage1.ModePreflight
+	}
+	itbPath, itbMD5, err := s.checkStage1Gate(en, req.Mode, req.Confirm || req.ConfirmNoUART)
+	if err != nil {
+		writeJSONError(w, http.StatusPreconditionFailed, err.Error())
+		return
+	}
+	canCancel := req.Mode == stage1.ModePreflight
+	ctx, err := s.State.startTask("Stage 1 "+req.Mode+" via chkSvr", canCancel)
+	if err != nil {
+		writeJSONError(w, http.StatusConflict, err.Error())
+		return
+	}
+	s.State.broadcastState()
+	cfg := req.toConfig()
+	client := s.StockFactory(cfg)
+	go func() {
+		rep, pErr := client.Probe(ctx)
+		if pErr != nil {
+			s.State.Log("error", "stockroot", tr(en, "Router-Prüfung fehlgeschlagen: ", "Router check failed: ")+pErr.Error())
+			s.State.finishTask(pErr)
+			return
+		}
+		s.recordStockRoot(rep)
+		res, runErr := stage1.RunRelay(ctx, client, cfg.LocalIP, cfg.RouterIP, req.Mode, itbPath, itbMD5,
+			func(line string) {
+				lvl := "info"
+				switch {
+				case strings.Contains(line, "PREFLIGHT_OK") || strings.Contains(line, "STAGE1_VERIFIED_OK"):
+					lvl = "ok"
+				case strings.Contains(line, "CRITICAL") || strings.Contains(line, "FAIL:"):
+					lvl = "error"
+				case strings.Contains(line, "ROLLBACK") || strings.Contains(line, "WARN:"):
+					lvl = "warn"
+				}
+				s.State.Log(lvl, "stage1", line)
+			},
+		)
+		if runErr != nil {
+			s.State.Log("error", "stage1", tr(en, "Automatische Stage-1-Ausführung fehlgeschlagen: ", "Automatic Stage 1 run failed: ")+runErr.Error())
+			s.State.finishTask(runErr)
+			return
+		}
+		s.recordStage1Result(res)
+		for _, warn := range res.Warnings {
+			s.State.Log("warn", "stage1", tr(en, "WARNUNG: ", "WARNING: ")+warn)
+		}
+		if res.Status == stage1.StatusPreflightOK || res.Status == stage1.StatusStage1VerifiedOK {
+			lvl := "ok"
+			if len(res.Warnings) > 0 {
+				lvl = "warn"
+			}
+			s.State.Log(lvl, "stage1", res.Summary)
+			s.State.finishTask(nil)
+		} else {
+			s.State.Log("error", "stage1", res.Summary)
+			s.State.finishTask(errors.New(res.Summary))
+		}
+	}()
+	writeJSON(w, http.StatusAccepted, map[string]any{"started": true})
+}
+
+type stage1AutoRebootReq struct {
+	stockConnReq
+	ConfirmReboot bool `json:"confirm_reboot"`
+}
+
+func (s *Server) handleStage1AutoReboot(w http.ResponseWriter, r *http.Request) {
+	en := reqIsEnglish(r)
+	var req stage1AutoRebootReq
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !req.ConfirmReboot {
+		writeJSONError(w, http.StatusPreconditionFailed, tr(en, "explizite Reboot-Bestätigung erforderlich", "explicit reboot confirmation required"))
+		return
+	}
+	snap := s.State.Snapshot()
+	if snap.Gates.CriticalRollbackHold || !snap.Gates.Stage1Complete {
+		writeJSONError(w, http.StatusPreconditionFailed, tr(en, "Reboot nur nach erfolgreichem STAGE1_VERIFIED_OK erlaubt", "reboot is only allowed after STAGE1_VERIFIED_OK"))
+		return
+	}
+	client := s.StockFactory(req.toConfig())
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	rep, err := client.Probe(ctx)
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	s.recordStockRoot(rep)
+	if err := stage1.TriggerReboot(ctx, client); err != nil {
+		writeJSONError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	s.State.Log("warn", "stage1", tr(en,
+		"Neustart über chkSvr ausgelöst. Bitte 60 bis 90 Sekunden warten und das Ethernet-Kabel am LAN-Port anschließen.",
+		"Reboot triggered through chkSvr. Wait 60 to 90 seconds and connect Ethernet to the LAN port.",
+	))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleStage1RelayStart(w http.ResponseWriter, r *http.Request) {
+	en := reqIsEnglish(r)
+	var req stage1StartReq
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.Mode == "" {
+		req.Mode = stage1.ModePreflight
+	}
+	itbPath, itbMD5, err := s.checkStage1Gate(en, req.Mode, req.Confirm || req.ConfirmNoUART)
+	if err != nil {
+		writeJSONError(w, http.StatusPreconditionFailed, err.Error())
+		return
+	}
+	routerIP := strings.TrimSpace(req.RouterIP)
+	if routerIP == "" {
+		routerIP = "192.168.0.1"
+	}
+
+	s.State.mu.Lock()
+	old := s.State.stage1Relay
+	s.State.stage1Relay = nil
+	s.State.mu.Unlock()
+	if old != nil {
+		_ = old.Close()
+	}
+
+	sess, err := stage1.StartRelaySession(strings.TrimSpace(req.LocalIP), routerIP, req.Mode, itbPath, itbMD5,
+		func(line string) {
+			lvl := "info"
+			switch {
+			case strings.Contains(line, "PREFLIGHT_OK") || strings.Contains(line, "STAGE1_VERIFIED_OK"):
+				lvl = "ok"
+			case strings.Contains(line, "CRITICAL") || strings.Contains(line, "FAIL:"):
+				lvl = "error"
+			case strings.Contains(line, "ROLLBACK") || strings.Contains(line, "WARN:"):
+				lvl = "warn"
+			}
+			s.State.Log(lvl, "stage1", line)
+			s.State.broadcastState()
+		},
+		func(res *stage1.Result) {
+			s.recordStage1Result(res)
+		},
+	)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	s.State.mu.Lock()
+	s.State.stage1Relay = sess
+	s.State.mu.Unlock()
+	s.State.Log("info", "stage1", fmt.Sprintf(tr(en,
+		"Stage-1-Relay (--%s) gestartet. Befehl auf der Stock-Root-Shell ausführen: %s",
+		"Stage 1 relay (--%s) started. Run this command in the stock root shell: %s"),
+		req.Mode, sess.ShellCmd))
+	s.State.broadcastState()
+	writeJSON(w, http.StatusOK, sess.Snapshot())
+}
+
+func (s *Server) handleStage1RelayStop(w http.ResponseWriter, r *http.Request) {
+	en := reqIsEnglish(r)
+	s.State.mu.Lock()
+	old := s.State.stage1Relay
+	s.State.stage1Relay = nil
+	s.State.mu.Unlock()
+	if old != nil {
+		_ = old.Close()
+		s.State.Log("info", "stage1", tr(en, "Stage-1-Relay beendet.", "Stage 1 relay stopped."))
+	}
+	s.State.broadcastState()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+type stage1SSHReq struct {
+	sshConnReq
+	Mode          string `json:"mode"`
+	Confirm       bool   `json:"confirm"`
+	ConfirmNoUART bool   `json:"confirm_no_uart"`
+}
+
+func (s *Server) handleStage1SSHRun(w http.ResponseWriter, r *http.Request) {
+	en := reqIsEnglish(r)
+	var req stage1SSHReq
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.Mode == "" {
+		req.Mode = stage1.ModePreflight
+	}
+	itbPath, itbMD5, err := s.checkStage1Gate(en, req.Mode, req.Confirm || req.ConfirmNoUART)
+	if err != nil {
+		writeJSONError(w, http.StatusPreconditionFailed, err.Error())
+		return
+	}
+
+	canCancel := req.Mode == stage1.ModePreflight
+	ctx, err := s.State.startTask("Stage 1 "+req.Mode+" via SSH", canCancel)
+	if err != nil {
+		writeJSONError(w, http.StatusConflict, err.Error())
+		return
+	}
+	s.State.broadcastState()
+
+	exec := s.SSHFactory(req.toConfig("192.168.0.1"))
+	go func() {
+		res, runErr := stage1.RunSSH(ctx, exec, req.Mode, itbPath, itbMD5,
+			func(sent, total int64) {
+				s.State.updateProgress(sent, total, tr(en, "Übertrage initramfs.itb nach /tmp/...", "Uploading initramfs.itb to /tmp/..."))
+			},
+			func(line string) { s.State.Log("info", "stage1", line) },
+		)
+		if runErr != nil {
+			s.State.Log("error", "stage1", tr(en, "Stage-1 SSH-Ausführung fehlgeschlagen: ", "Stage 1 SSH execution failed: ")+runErr.Error())
+			s.State.finishTask(runErr)
+			return
+		}
+		s.recordStage1Result(res)
+		for _, warn := range res.Warnings {
+			s.State.Log("warn", "stage1", tr(en, "WARNUNG: ", "WARNING: ")+warn)
+		}
+		if res.Status == stage1.StatusPreflightOK || res.Status == stage1.StatusStage1VerifiedOK {
+			lvl := "ok"
+			if len(res.Warnings) > 0 {
+				lvl = "warn"
+			}
+			s.State.Log(lvl, "stage1", res.Summary)
+			s.State.finishTask(nil)
+		} else {
+			s.State.Log("error", "stage1", res.Summary)
+			s.State.finishTask(errors.New(res.Summary))
+		}
+	}()
+	writeJSON(w, http.StatusAccepted, map[string]any{"started": true})
+}
+
+type stage1RebootReq struct {
+	sshConnReq
+	ConfirmReboot bool `json:"confirm_reboot"`
+}
+
+func (s *Server) handleStage1SSHReboot(w http.ResponseWriter, r *http.Request) {
+	en := reqIsEnglish(r)
+	var req stage1RebootReq
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !req.ConfirmReboot {
+		writeJSONError(w, http.StatusPreconditionFailed, tr(en, "explizite Reboot-Bestätigung erforderlich", "explicit reboot confirmation required"))
+		return
+	}
+	snap := s.State.Snapshot()
+	if snap.Gates.CriticalRollbackHold || !snap.Gates.Stage1Complete {
+		writeJSONError(w, http.StatusPreconditionFailed, tr(en, "Reboot nur nach erfolgreichem STAGE1_VERIFIED_OK erlaubt", "reboot is only allowed after STAGE1_VERIFIED_OK"))
+		return
+	}
+	exec := s.SSHFactory(req.toConfig("192.168.0.1"))
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := stage1.TriggerReboot(ctx, exec); err != nil {
+		writeJSONError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	s.State.Log("warn", "stage1", tr(en,
+		"Manueller Neustart per sync && reboot ausgelöst. Bitte 60 bis 90 Sekunden warten und das Ethernet-Kabel am LAN-Port anschließen.",
+		"Manual reboot triggered via sync && reboot. Wait 60 to 90 seconds and connect Ethernet to the LAN port.",
+	))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+type ackCriticalReq struct {
+	Confirm     bool   `json:"confirm"`
+	ConfirmText string `json:"confirm_text"`
+}
+
+func (s *Server) handleStage1AckCriticalReset(w http.ResponseWriter, r *http.Request) {
+	en := reqIsEnglish(r)
+	var req ackCriticalReq
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !req.Confirm && strings.ToUpper(strings.TrimSpace(req.ConfirmText)) != "RECOVERED" {
+		writeJSONError(w, http.StatusBadRequest, tr(en,
+			"Bitte zuerst bestätigen, dass der Stock-Kernel manuell wiederhergestellt wurde.",
+			"Please confirm that you manually restored and verified the stock kernel first.",
+		))
+		return
+	}
+	s.State.mu.Lock()
+	s.State.stage1Execute = nil
+	s.State.stage1Preflight = nil
+	s.State.savePersistedLocked()
+	s.State.mu.Unlock()
+	s.State.Log("warn", "stage1", tr(en,
+		"Kritische Rollback-Sperre aufgehoben. Preflight muss vor einem neuen Versuch erneut laufen.",
+		"Critical rollback hold cleared. Safety check must be re-run before another attempt.",
+	))
+	s.State.broadcastState()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// --- Step 4: Stage-2 Handlers ---
+
+func (s *Server) handleStage2Inspect(w http.ResponseWriter, r *http.Request) {
+	en := reqIsEnglish(r)
+	var req sshConnReq
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, err := s.State.startTask(tr(en, "Prüfe OpenWrt initramfs", "Inspecting OpenWrt initramfs"), true)
+	if err != nil {
+		writeJSONError(w, http.StatusConflict, err.Error())
+		return
+	}
+	s.State.broadcastState()
+
+	cfg := req.toConfig("192.168.1.1")
+	exec := s.SSHFactory(cfg)
+	go func() {
+		rep, iErr := stage2.InspectInitramfs(ctx, exec, func(msg string) {
+			s.State.Log("info", "stage2", msg)
+		})
+		if iErr != nil {
+			hint := fmt.Sprintf(tr(en,
+				"SSH-Verbindung zu %s:%d fehlgeschlagen: %v. Tipp: 60 bis 90 Sekunden nach dem Neustart warten und prüfen, ob das Ethernet-Kabel am LAN-Port statt am WAN-Port steckt.",
+				"SSH connection to %s:%d failed: %v. Wait 60 to 90 seconds after reboot and make sure the Ethernet cable is plugged into the LAN port.",
+			), cfg.Host, cfg.Port, iErr)
+			s.State.Log("error", "stage2", hint)
+			s.State.finishTask(errors.New(hint))
+			return
+		}
+		s.State.mu.Lock()
+		s.State.stage2Inspect = rep
+		s.State.mu.Unlock()
+		if rep.ReadyForStage2 {
+			for _, warn := range rep.Warnings {
+				s.State.Log("warn", "stage2", tr(en, "WARNUNG: ", "WARNING: ")+warn)
+			}
+			lvl := "ok"
+			if len(rep.Warnings) > 0 {
+				lvl = "warn"
+			}
+			s.State.Log(lvl, "stage2", fmt.Sprintf("OpenWrt %s initramfs ready for Stage 2 (mtd9=ART, ubi0=mtd17, bad_pebs=%d, Radios=%v, X24=%v).", rep.OpenWrtRelease, rep.BadPEBs, rep.Radios, rep.HasModemWDM))
+			s.State.finishTask(nil)
+		} else {
+			msg := strings.Join(rep.Errors, "; ")
+			if msg == "" {
+				msg = tr(en, "Router ist nicht im initramfs-Zustand bereit für Stage 2", "Router is not in initramfs state ready for Stage 2")
+			}
+			s.State.Log("warn", "stage2", msg)
+			s.State.finishTask(nil)
+		}
+	}()
+	writeJSON(w, http.StatusAccepted, map[string]any{"started": true})
+}
+
+type stage2FlashReq struct {
+	sshConnReq
+	Confirm            bool `json:"confirm"`
+	ConfirmNoPowerLoss bool `json:"confirm_no_power_loss"`
+}
+
+func (s *Server) handleStage2Flash(w http.ResponseWriter, r *http.Request) {
+	en := reqIsEnglish(r)
+	var req stage2FlashReq
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	s.State.mu.Lock()
+	gates := s.State.computeGatesLocked()
+	var sysPath string
+	if s.State.sysupgrade != nil {
+		sysPath = s.State.sysupgrade.Path
+	}
+	s.State.mu.Unlock()
+
+	if gates.CriticalRollbackHold {
+		writeJSONError(w, http.StatusPreconditionFailed, tr(en, "Kritische Stage-1-Rollback-Sperre ist aktiv.", "Critical Stage 1 rollback hold is active."))
+		return
+	}
+	if sysPath == "" {
+		writeJSONError(w, http.StatusPreconditionFailed, tr(en, "Kein verifiziertes squashfs-sysupgrade.bin aus Schritt 1 vorhanden.", "No verified squashfs-sysupgrade.bin from Step 1."))
+		return
+	}
+	if !gates.Stage2FlashReady {
+		writeJSONError(w, http.StatusPreconditionFailed, tr(en, "Die Hardwareprüfung im initramfs aus Schritt 4 muss zuerst bestehen.", "The initramfs hardware inspection in Step 4 must pass first."))
+		return
+	}
+	if !req.Confirm && !req.ConfirmNoPowerLoss {
+		writeJSONError(w, http.StatusPreconditionFailed, tr(en, "Bitte kurz bestätigen, um Stage 2 zu flashen.", "Please check the confirmation box before installing OpenWrt."))
+		return
+	}
+
+	// Non-cancellable once started so user cannot accidentally interrupt mid-NAND flash!
+	ctx, err := s.State.startTask(tr(en, "Stage 2 permanenter Flash", "Stage 2 permanent install"), false)
+	if err != nil {
+		writeJSONError(w, http.StatusConflict, err.Error())
+		return
+	}
+	s.State.broadcastState()
+
+	exec := s.SSHFactory(req.toConfig("192.168.1.1"))
+	go func() {
+		res, fErr := stage2.ExecuteSysupgrade(ctx, exec, sysPath,
+			func(sent, total int64) {
+				s.State.updateProgress(sent, total, tr(en, "Übertrage sysupgrade.bin nach /tmp/...", "Uploading sysupgrade.bin to /tmp/..."))
+			},
+			func(msg string) { s.State.Log("info", "stage2", msg) },
+		)
+		if res != nil {
+			s.State.mu.Lock()
+			s.State.stage2Result = res
+			s.State.mu.Unlock()
+		}
+		if fErr != nil {
+			s.State.Log("error", "stage2", tr(en, "Stage-2 Flash fehlgeschlagen: ", "Stage 2 install failed: ")+fErr.Error())
+			s.State.finishTask(fErr)
+			return
+		}
+		s.State.Log("ok", "stage2", res.Message)
+		s.State.finishTask(nil)
+	}()
+	writeJSON(w, http.StatusAccepted, map[string]any{"started": true})
+}
+
+type waitRebootReq struct {
+	Host           string `json:"host"`
+	Port           int    `json:"port"`
+	InitialDelayS  int    `json:"initial_delay_s"`
+	TimeoutSeconds int    `json:"timeout_s"`
+}
+
+func (s *Server) handleStage2WaitReboot(w http.ResponseWriter, r *http.Request) {
+	en := reqIsEnglish(r)
+	var req waitRebootReq
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	host := strings.TrimSpace(req.Host)
+	if host == "" {
+		host = "192.168.1.1"
+	}
+	port := req.Port
+	if port <= 0 {
+		port = 22
+	}
+	timeout := req.TimeoutSeconds
+	if timeout <= 0 || timeout > 300 {
+		timeout = 180
+	}
+	initDelay := req.InitialDelayS
+	if initDelay < 0 || initDelay > 90 {
+		initDelay = 20
+	}
+
+	ctx, err := s.State.startTask(fmt.Sprintf(tr(en, "Warte auf Router-Neustart unter %s:%d", "Waiting for router reboot at %s:%d"), host, port), true)
+	if err != nil {
+		writeJSONError(w, http.StatusConflict, err.Error())
+		return
+	}
+	s.State.broadcastState()
+
+	go func() {
+		wCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+		defer cancel()
+
+		if initDelay > 0 {
+			s.State.Log("info", "stage2", fmt.Sprintf(tr(en, "Warte %ds auf Abschluss des NAND-Flash-Vorgangs (STROM NICHT TRENNEN)...", "Waiting %ds for NAND flash to finish (DO NOT UNPLUG POWER)..."), initDelay))
+			for i := 0; i < initDelay; i++ {
+				s.State.updateProgress(int64(i+1), int64(initDelay), fmt.Sprintf(tr(en, "Warte auf Neustart (%d/%ds)...", "Waiting for reboot (%d/%ds)..."), i+1, initDelay))
+				select {
+				case <-wCtx.Done():
+					s.State.finishTask(wCtx.Err())
+					return
+				case <-time.After(1 * time.Second):
+				}
+			}
+		}
+
+		s.State.Log("info", "stage2", fmt.Sprintf(tr(en, "Prüfe Erreichbarkeit von %s:%d ...", "Checking reachability of %s:%d ..."), host, port))
+		if err := transport.WaitForTCP(wCtx, host, port, 3*time.Second); err != nil {
+			s.State.Log("warn", "stage2", fmt.Sprintf(tr(en, "Timeout beim Warten auf %s:%d: %v. Bitte prüfen, ob das Ethernet-Kabel am LAN-Port steckt.", "Timed out waiting for %s:%d: %v. Make sure Ethernet is plugged into the LAN port."), host, port, err))
+			s.State.finishTask(err)
+			return
+		}
+		s.State.Log("ok", "stage2", fmt.Sprintf(tr(en, "%s:%d ist wieder erreichbar. Jetzt Schritt 5 ausführen.", "%s:%d is reachable again. Continue with Step 5."), host, port))
+		s.State.finishTask(nil)
+	}()
+	writeJSON(w, http.StatusAccepted, map[string]any{"started": true})
+}
+
+// --- Step 5: Post-Install Handlers ---
+
+func (s *Server) handlePostInstallVerify(w http.ResponseWriter, r *http.Request) {
+	en := reqIsEnglish(r)
+	var req sshConnReq
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, err := s.State.startTask(tr(en, "Post-Install-Prüfung auf OpenWrt", "Post-install verification on OpenWrt"), true)
+	if err != nil {
+		writeJSONError(w, http.StatusConflict, err.Error())
+		return
+	}
+	s.State.broadcastState()
+
+	exec := s.SSHFactory(req.toConfig("192.168.1.1"))
+	go func() {
+		rep, vErr := stage2.VerifyPostInstall(ctx, exec, func(msg string) {
+			s.State.Log("info", "postinstall", msg)
+		})
+		if vErr != nil {
+			s.State.Log("error", "postinstall", tr(en, "Post-Install-Prüfung fehlgeschlagen: ", "Post-install verification failed: ")+vErr.Error())
+			s.State.finishTask(vErr)
+			return
+		}
+		s.State.mu.Lock()
+		s.State.postInstall = rep
+		s.State.mu.Unlock()
+		if rep.AllHealthy {
+			for _, warn := range rep.Warnings {
+				s.State.Log("warn", "postinstall", tr(en, "WARNUNG: ", "WARNING: ")+warn)
+			}
+			s.State.Log("ok", "postinstall", fmt.Sprintf(tr(en,
+				"Permanentes OpenWrt %s vollständig gesund! UBI (kernel+rootfs+rootfs_data, %d Bad PEBs), Overlay=%s, Radios=%d, X24=%v",
+				"Permanent OpenWrt %s healthy! UBI (kernel+rootfs+rootfs_data, %d bad PEBs), Overlay=%s, Radios=%d, X24=%v",
+			), rep.OpenWrtRelease, rep.BadPEBs, rep.OverlaySummary, len(rep.Radios), rep.HasModemWDM))
+		} else {
+			s.State.Log("warn", "postinstall", tr(en, "Post-Install-Prüfung meldet Hinweise: ", "Post-install verification warnings: ")+strings.Join(append(rep.Errors, rep.Warnings...), "; "))
+		}
+		s.State.finishTask(nil)
+	}()
+	writeJSON(w, http.StatusAccepted, map[string]any{"started": true})
+}
+
+func (s *Server) handleInstallIRQTuning(w http.ResponseWriter, r *http.Request) {
+	en := reqIsEnglish(r)
+	var req sshConnReq
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, err := s.State.startTask(tr(en, "Aktiviere 4-Kern-Performance-Fix", "Enabling 4-core speed fix"), true)
+	if err != nil {
+		writeJSONError(w, http.StatusConflict, err.Error())
+		return
+	}
+	s.State.broadcastState()
+
+	exec := s.SSHFactory(req.toConfig("192.168.1.1"))
+	go func() {
+		if iErr := stage2.InstallIRQTuning(ctx, exec, func(msg string) { s.State.Log("info", "postinstall", msg) }); iErr != nil {
+			s.State.Log("error", "postinstall", tr(en, "4-Kern-Fix fehlgeschlagen: ", "4-core fix failed: ")+iErr.Error())
+			s.State.finishTask(iErr)
+			return
+		}
+		s.State.Log("ok", "postinstall", tr(en, "IRQ/RPS-Tuning & Software Flow Offloading erfolgreich aktiviert.", "IRQ/RPS tuning and Software Flow Offloading enabled."))
+		s.State.finishTask(nil)
+	}()
+	writeJSON(w, http.StatusAccepted, map[string]any{"started": true})
+}
+
+func (s *Server) handleInstallWatchcatHelper(w http.ResponseWriter, r *http.Request) {
+	en := reqIsEnglish(r)
+	var req sshConnReq
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, err := s.State.startTask(tr(en, "Installiere LTE-Reconnect-Helfer", "Installing LTE reconnect helper"), true)
+	if err != nil {
+		writeJSONError(w, http.StatusConflict, err.Error())
+		return
+	}
+	s.State.broadcastState()
+
+	exec := s.SSHFactory(req.toConfig("192.168.1.1"))
+	go func() {
+		if iErr := stage2.InstallWatchcatLTEReconnect(ctx, exec, func(msg string) { s.State.Log("info", "postinstall", msg) }); iErr != nil {
+			s.State.Log("error", "postinstall", tr(en, "Watchcat-Helfer fehlgeschlagen: ", "Watchcat helper failed: ")+iErr.Error())
+			s.State.finishTask(iErr)
+			return
+		}
+		s.State.Log("ok", "postinstall", tr(en, "/usr/sbin/lte-reconnect.sh installiert und in /etc/sysupgrade.conf eingetragen.", "/usr/sbin/lte-reconnect.sh installed and persisted in /etc/sysupgrade.conf."))
+		s.State.finishTask(nil)
+	}()
+	writeJSON(w, http.StatusAccepted, map[string]any{"started": true})
+}

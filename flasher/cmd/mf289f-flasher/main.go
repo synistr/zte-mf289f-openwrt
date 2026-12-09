@@ -1,0 +1,846 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/backup"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/fit"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/images"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stage1"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stage2"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stockroot"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/transport"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/webui"
+)
+
+const defaultAddr = "127.0.0.1:18289"
+
+func main() {
+	os.Exit(runWithInput(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+}
+
+func run(args []string, stdout, stderr io.Writer) int {
+	return runWithInput(args, strings.NewReader(""), stdout, stderr)
+}
+
+func runWithInput(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		switch args[0] {
+		case "verify-initramfs":
+			return cmdVerifyInitramfs(args[1:], stdout, stderr)
+		case "verify-sysupgrade":
+			return cmdVerifySysupgrade(args[1:], stdout, stderr)
+		case "audit-backup":
+			return cmdAuditBackup(args[1:], stdout, stderr)
+		case "wizard":
+			return cmdWizard(args[1:], stdin, stdout, stderr)
+		case "root":
+			return cmdRoot(args[1:], stdout, stderr)
+		case "backup":
+			return cmdBackup(args[1:], stdout, stderr)
+		case "stage1":
+			return cmdStage1(args[1:], stdout, stderr)
+		case "stage2":
+			return cmdStage2(args[1:], stdout, stderr)
+		case "version":
+			fmt.Fprintf(stdout, "mf289f-flasher v%s (target: ZTE MF289F Ver.A(T2) DE B08 -> OpenWrt, default %s, %s/%s)\n",
+				webui.AppVersion, images.DefaultOpenWrtVersion, runtime.GOOS, runtime.GOARCH)
+			return 0
+		case "help":
+			printUsage(stdout)
+			return 0
+		default:
+			fmt.Fprintf(stderr, "%s: %s\n\n", trLang(detectSystemLang(), "Unbekannter Befehl", "Unknown command"), args[0])
+			printUsage(stderr)
+			return 2
+		}
+	}
+	return cmdServe(args, stdout, stderr)
+}
+
+func printUsage(w io.Writer) {
+	if detectSystemLang() == "de" {
+		fmt.Fprintf(w, `mf289f-flasher v%s - ZTE MF289F Ver.A(T2) (Vodafone DE B08) -> OpenWrt %s
+
+Verwendung:
+  mf289f-flasher [Optionen]                  Startet die localhost-Web-UI und öffnet den Browser
+  mf289f-flasher wizard [Optionen]           Geführter CLI-Ablauf wie in der Web-UI (--from, --lang de|en)
+  mf289f-flasher root [Optionen] [command]   Führt einen Befehl über chkSvr als root aus (Standard: id)
+  mf289f-flasher backup [Optionen]           Automatisches 20-Partitionen-Backup über chkSvr
+  mf289f-flasher stage1 [Optionen]           Stage-1-Preflight oder Flash über chkSvr
+  mf289f-flasher stage2 [Optionen]           Stage-2-Prüfung oder sysupgrade über OpenWrt-SSH
+  mf289f-flasher verify-initramfs <file.itb> Pure-Go Offline-Prüfung (DE B08 U-Boot 2012.07)
+  mf289f-flasher verify-sysupgrade <file.bin> Pure-Go Offline-Prüfung (SquashFS + FIT + mtd17 Headroom)
+  mf289f-flasher audit-backup <backup-dir>   Pure-Go Prüfung aller 20 Partitionen (130 MiB) + U-Boot/ART/UBI-Audit
+  mf289f-flasher version                     Version & Zielplattform anzeigen
+
+Optionen (Web-UI):
+  --addr string       Localhost-Adresse (Standard: %s; nur Loopback erlaubt)
+  --workdir string    Workspace-Ordner für Images, Backups & Logs (Standard: ./mf289f-workspace)
+  --no-browser        Browser nicht automatisch öffnen
+
+Gemeinsame Live-Optionen für wizard, root, backup und stage1:
+  --router string     Router-IP (Standard: 192.168.0.1)
+  --local-ip string   LAN-IP dieses PCs (Standard: automatisch erkennen)
+  --chk-port int      chkSvr-Port (Standard: 3535)
+  --timeout duration  Timeout pro Router-Aktion (Standard: 30m)
+
+Gemeinsame SSH-Optionen für wizard und stage2:
+  --ssh-host string   OpenWrt-SSH-Host nach Stage 1 (Standard: 192.168.1.1)
+  --ssh-port int      OpenWrt-SSH-Port (Standard: 22)
+  --ssh-user string   OpenWrt-SSH-Benutzer (Standard: root)
+  --ssh-password str  OpenWrt-SSH-Passwort (bei Erstboot leer)
+`, webui.AppVersion, images.TargetOpenWrtVersion, defaultAddr)
+		return
+	}
+	fmt.Fprintf(w, `mf289f-flasher v%s - ZTE MF289F Ver.A(T2) (Vodafone DE B08) -> OpenWrt %s
+
+Usage:
+  mf289f-flasher [options]                   Start the localhost Web UI and open the browser
+  mf289f-flasher wizard [options]            Guided CLI workflow matching the Web UI (--from, --lang en|de)
+  mf289f-flasher root [options] [command]    Run a root command through chkSvr (default: id)
+  mf289f-flasher backup [options]            Automated 20-partition full backup through chkSvr
+  mf289f-flasher stage1 [options]            Stage 1 preflight or ubi0_0 flash through chkSvr
+  mf289f-flasher stage2 [options]            Stage 2 initramfs inspect or sysupgrade over OpenWrt SSH
+  mf289f-flasher verify-initramfs <file.itb> Pure-Go offline verification (DE B08 U-Boot 2012.07)
+  mf289f-flasher verify-sysupgrade <file.bin> Pure-Go offline verification (SquashFS + FIT + mtd17 headroom)
+  mf289f-flasher audit-backup <backup-dir>   Pure-Go audit of all 20 partitions (130 MiB) + U-Boot/ART/UBI
+  mf289f-flasher version                     Print version and target platform
+
+Web UI options:
+  --addr string       Loopback bind address (default: %s; loopback only)
+  --workdir string    Workspace directory for images, backups, and logs (default: ./mf289f-workspace)
+  --no-browser        Do not automatically open the browser
+
+Common stock live options (wizard, root, backup, stage1):
+  --router string     Router LAN IP (default: 192.168.0.1)
+  --local-ip string   Local PC LAN IP for router callbacks (default: auto-detect)
+  --chk-port int      chkSvr TCP port (default: 3535)
+  --timeout duration  Timeout per router action (default: 30m)
+
+Common OpenWrt SSH options (wizard, stage2):
+  --ssh-host string   OpenWrt SSH host after Stage 1 (default: 192.168.1.1)
+  --ssh-port int      OpenWrt SSH port (default: 22)
+  --ssh-user string   OpenWrt SSH user (default: root)
+  --ssh-password str  OpenWrt SSH password (empty on first boot)
+`, webui.AppVersion, images.TargetOpenWrtVersion, defaultAddr)
+}
+
+func cmdVerifyInitramfs(args []string, stdout, stderr io.Writer) int {
+	lang := detectSystemLang()
+	fs := flag.NewFlagSet("verify-initramfs", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	allowRamdisk := fs.Bool("allow-ramdisk", false, trLang(lang,
+		"Externen FIT ramdisk-Node nur als Warnung statt Fehler behandeln",
+		"Treat an external FIT ramdisk node as a warning instead of an error"))
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 1 {
+		fmt.Fprintln(stderr, trLang(lang,
+			"Verwendung: mf289f-flasher verify-initramfs <openwrt-...-initramfs-zImage.itb>",
+			"Usage: mf289f-flasher verify-initramfs <openwrt-...-initramfs-zImage.itb>"))
+		return 2
+	}
+	rep, err := fit.VerifyInitramfs(fs.Arg(0), *allowRamdisk)
+	if err != nil {
+		fmt.Fprintf(stderr, "%s: %v\n", trLang(lang, "FEHLER", "ERROR"), err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "Image   : %s\n", rep.Path)
+	fmt.Fprintf(stdout, trLang(lang,
+		"Größe   : %d Bytes (%d UBI LEBs à %d B)\n",
+		"Size    : %d bytes (%d UBI LEBs of %d B)\n"),
+		rep.Size, rep.NeededLEBs, fit.ExpectedLEBSize)
+	if rep.FIT.KernelDescription != "" {
+		fmt.Fprintf(stdout, "Kernel  : %s\n", rep.FIT.KernelDescription)
+	}
+	fmt.Fprintf(stdout, "Config  : %s\n", rep.FIT.DefaultConfig)
+	fmt.Fprintf(stdout, "Load/Ent: %v / %v\n", rep.FIT.KernelLoads, rep.FIT.KernelEntries)
+	fmt.Fprintf(stdout, "Hashes  : %v\n", rep.FIT.HashAlgos)
+	fmt.Fprintf(stdout, "MD5     : %s\n", rep.MD5)
+	fmt.Fprintf(stdout, "SHA-256 : %s\n", rep.SHA256)
+	for _, w := range rep.Warnings {
+		fmt.Fprintf(stdout, "%s : %s\n", trLang(lang, "WARNUNG", "WARNING"), w)
+	}
+	fmt.Fprintln(stdout, trLang(lang,
+		"Status  : PASS (DE B08 U-Boot 2012.07 kompatibel)",
+		"Status  : PASS (DE B08 U-Boot 2012.07 compatible)"))
+	return 0
+}
+
+func cmdVerifySysupgrade(args []string, stdout, stderr io.Writer) int {
+	lang := detectSystemLang()
+	fs := flag.NewFlagSet("verify-sysupgrade", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 1 {
+		fmt.Fprintln(stderr, trLang(lang,
+			"Verwendung: mf289f-flasher verify-sysupgrade <openwrt-...-squashfs-sysupgrade.bin>",
+			"Usage: mf289f-flasher verify-sysupgrade <openwrt-...-squashfs-sysupgrade.bin>"))
+		return 2
+	}
+	rep, err := fit.VerifySysupgrade(fs.Arg(0))
+	if err != nil {
+		fmt.Fprintf(stderr, "%s: %v\n", trLang(lang, "FEHLER", "ERROR"), err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "Image    : %s\n", rep.Path)
+	fmt.Fprintf(stdout, "Board    : %s\n", rep.Board)
+	fmt.Fprintf(stdout, trLang(lang,
+		"Größe    : %d Bytes (%.2f MiB)\n",
+		"Size     : %d bytes (%.2f MiB)\n"),
+		rep.Size, float64(rep.Size)/1048576.0)
+	fmt.Fprintf(stdout, trLang(lang,
+		"Kernel   : %d Bytes (md5=%s)\n",
+		"Kernel   : %d bytes (md5=%s)\n"),
+		rep.KernelSize, rep.KernelMD5)
+	fmt.Fprintf(stdout, trLang(lang,
+		"Root     : %d Bytes (md5=%s)\n",
+		"Root     : %d bytes (md5=%s)\n"),
+		rep.RootSize, rep.RootMD5)
+	fmt.Fprintf(stdout, trLang(lang,
+		"Headroom : %.2f MiB frei in mtd17 (29 MiB)\n",
+		"Headroom : %.2f MiB free in mtd17 (29 MiB)\n"),
+		float64(rep.HeadroomBytes)/1048576.0)
+	if rep.FIT.KernelDescription != "" {
+		fmt.Fprintf(stdout, "Version  : %s\n", rep.FIT.KernelDescription)
+	}
+	fmt.Fprintf(stdout, "FIT      : config=%s load=%v hashes=%v\n", rep.FIT.DefaultConfig, rep.FIT.KernelLoads, rep.FIT.HashAlgos)
+	fmt.Fprintf(stdout, "MD5      : %s\n", rep.MD5)
+	fmt.Fprintf(stdout, "SHA-256  : %s\n", rep.SHA256)
+	fmt.Fprintln(stdout, trLang(lang,
+		"Status   : PASS (DE B08 U-Boot 2012.07 kompatibel)",
+		"Status   : PASS (DE B08 U-Boot 2012.07 compatible)"))
+	return 0
+}
+
+func cmdAuditBackup(args []string, stdout, stderr io.Writer) int {
+	lang := detectSystemLang()
+	fs := flag.NewFlagSet("audit-backup", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 1 {
+		fmt.Fprintln(stderr, trLang(lang,
+			"Verwendung: mf289f-flasher audit-backup <backup-verzeichnis>",
+			"Usage: mf289f-flasher audit-backup <backup-dir>"))
+		return 2
+	}
+	m, err := backup.VerifyExistingBackupDir(fs.Arg(0))
+	if err != nil {
+		fmt.Fprintf(stderr, "%s: %v\n", trLang(lang, "FEHLER", "ERROR"), err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "Backup     : %s\n", fs.Arg(0))
+	fmt.Fprintf(stdout, trLang(lang,
+		"Partitionen: %d/20 (%d Bytes = 130 MiB)\n",
+		"Partitions : %d/20 (%d bytes = 130 MiB)\n"),
+		len(m.Partitions), m.TotalBytes)
+	fmt.Fprintf(stdout, "U-Boot     : %s\n", m.Audit.UBootBanner)
+	fmt.Fprintf(stdout, "DE B08     : U-Boot2012.07=%v VDFDE_CPE=%v bootipq=%v\n", m.Audit.IsUBoot201207, m.Audit.IsVodafoneDE, m.Audit.HasBootIPQ)
+	fmt.Fprintf(stdout, trLang(lang,
+		"0:ART      : valid=%v Variante=%s\n",
+		"0:ART      : valid=%v variant=%s\n"),
+		m.Audit.ARTValid, m.Audit.HardwareVariant)
+	fmt.Fprintf(stdout, "mtd17      : UBI#=%v RawFIT(d00dfeed)=%v\n", m.Audit.MTD17HasUBI, m.Audit.MTD17HasRawFIT)
+	for _, w := range m.Audit.Warnings {
+		fmt.Fprintf(stdout, "%s    : %s\n", trLang(lang, "WARNUNG", "WARNING"), w)
+	}
+	fmt.Fprintln(stdout, trLang(lang,
+		"Status     : PASS (Vollbackup + Offline-Audit bestanden)",
+		"Status     : PASS (full backup and offline audit passed)"))
+	return 0
+}
+
+type stockCLIFlags struct {
+	routerIP string
+	localIP  string
+	chkPort  int
+	timeout  time.Duration
+}
+
+func addStockCLIFlags(fs *flag.FlagSet) *stockCLIFlags {
+	o := &stockCLIFlags{}
+	fs.StringVar(&o.routerIP, "router", stockroot.DefaultRouterIP, "Router LAN IP")
+	fs.StringVar(&o.localIP, "local-ip", "", "Local LAN IP used for router callbacks")
+	fs.IntVar(&o.chkPort, "chk-port", stockroot.DefaultChkSvrPort, "chkSvr TCP port")
+	fs.DurationVar(&o.timeout, "timeout", 30*time.Minute, "Timeout per router action")
+	return o
+}
+
+func (o *stockCLIFlags) client() *stockroot.Client {
+	return stockroot.NewClient(o.clientConfig())
+}
+
+func probeStockTarget(ctx context.Context, lang string, client *stockroot.Client, stderr io.Writer) error {
+	rep, err := client.Probe(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stderr, trLang(lang,
+		"[mf289f] %s bei %s bestätigt: %s\n",
+		"[mf289f] Confirmed %s at %s: %s\n"),
+		rep.Firmware, rep.RouterIP, rep.Identity)
+	return nil
+}
+
+func cmdRoot(args []string, stdout, stderr io.Writer) int {
+	lang := detectSystemLang()
+	fs := flag.NewFlagSet("root", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	o := addStockCLIFlags(fs)
+	var outputPath string
+	fs.StringVar(&outputPath, "o", "", "Write binary-safe router output to this file")
+	fs.StringVar(&outputPath, "output", "", "Write binary-safe router output to this file")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() > 1 {
+		fmt.Fprintln(stderr, trLang(lang,
+			"Verwendung: mf289f-flasher root [Optionen] ['shell befehl']",
+			"Usage: mf289f-flasher root [options] ['shell command']"))
+		return 2
+	}
+	command := "id"
+	if fs.NArg() == 1 {
+		command = fs.Arg(0)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	client := o.client()
+	firmware, err := client.ReadParameter(ctx, "cr_version")
+	if err != nil {
+		fmt.Fprintf(stderr, trLang(lang,
+			"FEHLER: Zielprüfung: %v\n",
+			"ERROR: target check: %v\n"), err)
+		return 1
+	}
+	if firmware != stockroot.SupportedFirmware {
+		fmt.Fprintf(stderr, trLang(lang,
+			"FEHLER: Nicht unterstützte Firmware %q, erwartet %s\n",
+			"ERROR: unsupported firmware %q, expected %s\n"),
+			firmware, stockroot.SupportedFirmware)
+		return 1
+	}
+
+	dst := stdout
+	var outFile *os.File
+	if outputPath != "" {
+		outFile, err = os.OpenFile(outputPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+		if err != nil {
+			fmt.Fprintf(stderr, trLang(lang,
+				"FEHLER: Ausgabedatei: %v\n",
+				"ERROR: output file: %v\n"), err)
+			return 1
+		}
+		dst = outFile
+	}
+	res, runErr := client.Stream(ctx, command, dst)
+	if outFile != nil {
+		if closeErr := outFile.Close(); runErr == nil {
+			runErr = closeErr
+		}
+	}
+	if runErr != nil {
+		fmt.Fprintf(stderr, trLang(lang,
+			"FEHLER: chkSvr-Root-Befehl: %v\n",
+			"ERROR: chkSvr root command: %v\n"), runErr)
+		return 1
+	}
+	fmt.Fprintf(stderr, trLang(lang,
+		"[mf289f] %d Bytes verifiziert, sha256=%s, Router-Exit=%d\n",
+		"[mf289f] verified %d bytes, sha256=%s, router exit=%d\n"),
+		res.Bytes, res.SHA256, res.ExitCode)
+	return res.ExitCode
+}
+
+func cmdBackup(args []string, stdout, stderr io.Writer) int {
+	lang := detectSystemLang()
+	fs := flag.NewFlagSet("backup", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	o := addStockCLIFlags(fs)
+	dir := fs.String("dir", "./backup-mtd00-mtd19", "Backup directory")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 0 {
+		fmt.Fprintln(stderr, trLang(lang,
+			"Verwendung: mf289f-flasher backup [--dir backup-mtd00-mtd19] [Live-Optionen]",
+			"Usage: mf289f-flasher backup [--dir backup-mtd00-mtd19] [live options]"))
+		return 2
+	}
+	client := o.client()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := probeStockTarget(ctx, lang, client, stderr); err != nil {
+		fmt.Fprintf(stderr, trLang(lang,
+			"FEHLER: Zielprüfung: %v\n",
+			"ERROR: target check: %v\n"), err)
+		return 1
+	}
+	manifest, err := backup.RunRelayBackup(ctx, client, o.localIP, o.routerIP, *dir,
+		func(p backup.Progress) { fmt.Fprintln(stderr, p.Message) },
+		func(line string) { fmt.Fprintln(stderr, line) },
+	)
+	if err != nil {
+		fmt.Fprintf(stderr, trLang(lang,
+			"FEHLER: Vollbackup: %v\n",
+			"ERROR: full backup: %v\n"), err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "Backup     : %s\n", *dir)
+	fmt.Fprintf(stdout, trLang(lang,
+		"Partitionen: 20/20 (%d Bytes = 130 MiB)\n",
+		"Partitions : 20/20 (%d bytes = 130 MiB)\n"),
+		manifest.TotalBytes)
+	fmt.Fprintf(stdout, "U-Boot     : %s\n", manifest.Audit.UBootBanner)
+	fmt.Fprintf(stdout, trLang(lang,
+		"0:ART      : valid=%v Variante=%s\n",
+		"0:ART      : valid=%v variant=%s\n"),
+		manifest.Audit.ARTValid, manifest.Audit.HardwareVariant)
+	fmt.Fprintf(stdout, "mtd17      : UBI#=%v RawFIT=%v\n", manifest.Audit.MTD17HasUBI, manifest.Audit.MTD17HasRawFIT)
+	fmt.Fprintln(stdout, trLang(lang,
+		"Status     : PASS (Vollbackup + Offline-Audit bestanden)",
+		"Status     : PASS (full backup and offline audit passed)"))
+	return 0
+}
+
+func printStage1RollbackGuidance(w io.Writer, lang string, res *stage1.Result) {
+	if res == nil {
+		return
+	}
+	switch res.Status {
+	case stage1.StatusRollbackVerifiedOK:
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, trLang(lang,
+			"=== Automatischer Rollback erfolgreich (Originalfirmware wiederhergestellt) ===",
+			"=== Automatic rollback succeeded (stock firmware restored) ==="))
+		fmt.Fprintln(w, trLang(lang,
+			"  1. Dein Router ist sicher: Der Original-Kernel (ubi0_0) wurde Byte-für-Byte aus dem RAM",
+			"  1. Your router is safe: the stock kernel (ubi0_0) was restored byte-for-byte from RAM"))
+		fmt.Fprintln(w, trLang(lang,
+			"     wiederhergestellt und geprüft (upd_marker=0, corrupted=0). ubi0_1 blieb unberührt.",
+			"     and verified (upd_marker=0, corrupted=0). Stock rootfs (ubi0_1) was never touched."))
+		if res.StockBackupMD5 != "" {
+			fmt.Fprintf(w, trLang(lang,
+				"     Wiederhergestellte Kernel-MD5: %s\n",
+				"     Restored stock kernel MD5: %s\n"), res.StockBackupMD5)
+		}
+		fmt.Fprintln(w, trLang(lang,
+			"  2. Ursache prüfen, bevor du es erneut versuchst:",
+			"  2. Investigate before retrying:"))
+		fmt.Fprintln(w, "     ./mf289f-flasher root 'ubinfo -a; dmesg | tail -n 40'")
+		fmt.Fprintln(w, trLang(lang,
+			"  3. Um auf Stock-Firmware zu bleiben, kannst du den Router normal weiterverwenden oder neu starten.",
+			"  3. To stay on stock firmware, you can keep using the router normally or reboot it cleanly."))
+		fmt.Fprintln(w, trLang(lang,
+			"  4. Nur nach geprüftem Preflight (Flash-Status & freie LEBs prüfen) erneut versuchen; bei erneutem Rollback Hilfe holen:",
+			"  4. Only retry after reviewing a clean preflight (flash health & free LEBs); if it rolls back again, get help:"))
+		fmt.Fprintln(w, trLang(lang,
+			"     GitHub-Issues: https://github.com/synistr/zte-mf289f-openwrt/issues",
+			"     GitHub issues: https://github.com/synistr/zte-mf289f-openwrt/issues"))
+		fmt.Fprintln(w, trLang(lang,
+			"     OpenWrt-Forum / Live-Chat (Matrix/IRC): https://forum.openwrt.org/ | https://openwrt.org/contact",
+			"     OpenWrt Forum / live chat (Matrix/IRC): https://forum.openwrt.org/ | https://openwrt.org/contact"))
+		fmt.Fprintln(w, trLang(lang,
+			"     Oder Logs zusammen mit der MF289F-Partitionstabelle mit einem starken Coding-/Reasoning-Modell auswerten (jeden Schreibbefehl selbst prüfen).",
+			"     Or walk through the logs with a frontier coding/reasoning model (include this repo's MF289F partition map and verify every write command yourself)."))
+	case stage1.StatusCriticalRollbackFailed:
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, trLang(lang,
+			"=== KRITISCH: Automatischer Rollback fehlgeschlagen — ROUTER NICHT NEU STARTEN! ===",
+			"=== CRITICAL: Automatic rollback failed — DO NOT REBOOT OR UNPLUG POWER! ==="))
+		fmt.Fprintln(w, trLang(lang,
+			"  1. Lass den Router eingeschaltet! /tmp/stock_kernel_backup.bin liegt im RAM und geht bei Neustart verloren.",
+			"  1. Keep the router powered on! /tmp/stock_kernel_backup.bin lives in RAM and is lost on reboot."))
+		fmt.Fprintln(w, trLang(lang,
+			"  2. Stelle den Original-Kernel sofort über chkSvr (oder eine offene Root-Shell) manuell wieder her:",
+			"  2. Restore the stock kernel manually right now via chkSvr (or your open root shell):"))
+		fmt.Fprintln(w, "     ./mf289f-flasher root 'ubiupdatevol /dev/ubi0_0 /tmp/stock_kernel_backup.bin && sync && cat /sys/class/ubi/ubi0_0/upd_marker /sys/class/ubi/ubi0_0/corrupted'")
+		fmt.Fprintln(w, trLang(lang,
+			"  3. Beide Werte (upd_marker und corrupted) müssen 0 sein. Prüfe außerdem: ./mf289f-flasher root 'ubinfo -a'",
+			"  3. Both values (upd_marker and corrupted) must be 0. Also check: ./mf289f-flasher root 'ubinfo -a'"))
+		if res.StockBackupMD5 != "" {
+			fmt.Fprintf(w, trLang(lang,
+				"     Erwartete Stock-Kernel-MD5: %s\n",
+				"     Expected stock kernel MD5: %s\n"), res.StockBackupMD5)
+		}
+		fmt.Fprintln(w, trLang(lang,
+			"  4. Falls auch die manuelle Wiederherstellung fehlschlägt: Router anlassen, Logs sichern und Hilfe holen (3,3-V-UART bleibt als letzte Option):",
+			"  4. If manual restore still fails: leave the router powered on, save the logs, and get help (3.3 V UART remains the final recovery path):"))
+		fmt.Fprintln(w, trLang(lang,
+			"     GitHub-Issues: https://github.com/synistr/zte-mf289f-openwrt/issues",
+			"     GitHub issues: https://github.com/synistr/zte-mf289f-openwrt/issues"))
+		fmt.Fprintln(w, trLang(lang,
+			"     OpenWrt-Forum / Live-Chat (Matrix/IRC): https://forum.openwrt.org/ | https://openwrt.org/contact",
+			"     OpenWrt Forum / live chat (Matrix/IRC): https://forum.openwrt.org/ | https://openwrt.org/contact"))
+		fmt.Fprintln(w, trLang(lang,
+			"     Oder Logs + MF289F-Partitionstabelle mit einem starken Coding-/Reasoning-Modell auswerten (jeden Flash-Befehl selbst prüfen: mtd9=0:ART, mtd17=rootfs).",
+			"     Or walk through the logs with a frontier coding/reasoning model (include this repo's MF289F partition map and verify every flash command: mtd9=0:ART, mtd17=rootfs)."))
+	}
+}
+
+func runCLIStage1(ctx context.Context, client *stockroot.Client, o *stockCLIFlags, mode, imagePath string, stdout, stderr io.Writer) (*stage1.Result, error) {
+	res, err := stage1.RunRelay(ctx, client, o.localIP, o.routerIP, mode, imagePath, "", func(line string) {
+		fmt.Fprintln(stderr, line)
+	})
+	if res != nil {
+		if strings.TrimSpace(res.RawOutput) != "" {
+			fmt.Fprint(stdout, res.RawOutput)
+			if !strings.HasSuffix(res.RawOutput, "\n") {
+				fmt.Fprintln(stdout)
+			}
+		}
+		for _, warn := range res.Warnings {
+			fmt.Fprintf(stderr, "%s: %s\n", trLang(detectSystemLang(), "WARNUNG", "WARNING"), warn)
+		}
+		fmt.Fprintf(stderr, "Stage 1 %s: exit=%d status=%s: %s\n", mode, res.ExitCode, res.Status, res.Summary)
+	}
+	return res, err
+}
+
+func cmdStage1(args []string, stdout, stderr io.Writer) int {
+	lang := detectSystemLang()
+	fs := flag.NewFlagSet("stage1", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	o := addStockCLIFlags(fs)
+	mode := fs.String("mode", stage1.ModePreflight, "preflight or execute")
+	imagePath := fs.String("image", "", "Verified OpenWrt initramfs-zImage.itb")
+	backupDir := fs.String("backup-dir", "./backup-mtd00-mtd19", "Verified full backup directory")
+	confirm := fs.Bool("confirm", false, "Confirm the Stage 1 write when --mode=execute")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 0 || *imagePath == "" || (*mode != stage1.ModePreflight && *mode != stage1.ModeExecute) {
+		fmt.Fprintln(stderr, trLang(lang,
+			"Verwendung: mf289f-flasher stage1 --image openwrt-...-initramfs-zImage.itb [--backup-dir dir] [--mode preflight|execute] [--confirm] [Live-Optionen]",
+			"Usage: mf289f-flasher stage1 --image openwrt-...-initramfs-zImage.itb [--backup-dir dir] [--mode preflight|execute] [--confirm] [live options]"))
+		return 2
+	}
+	if *mode == stage1.ModeExecute && !*confirm {
+		fmt.Fprintln(stderr, trLang(lang,
+			"FEHLER: --mode=execute benötigt zusätzlich --confirm. Es wird nicht automatisch neu gestartet.",
+			"ERROR: --mode=execute also requires --confirm. The router will not reboot automatically."))
+		return 2
+	}
+	if _, err := backup.VerifyExistingBackupDir(*backupDir); err != nil {
+		fmt.Fprintf(stderr, trLang(lang,
+			"FEHLER: Verifiziertes Vollbackup erforderlich: %v\n",
+			"ERROR: verified full backup required: %v\n"), err)
+		return 1
+	}
+	client := o.client()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := probeStockTarget(ctx, lang, client, stderr); err != nil {
+		fmt.Fprintf(stderr, trLang(lang,
+			"FEHLER: Zielprüfung: %v\n",
+			"ERROR: target check: %v\n"), err)
+		return 1
+	}
+
+	preflight, err := runCLIStage1(ctx, client, o, stage1.ModePreflight, *imagePath, stdout, stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, trLang(lang,
+			"FEHLER: Stage-1-Preflight: %v\n",
+			"ERROR: Stage 1 preflight: %v\n"), err)
+		return 1
+	}
+	if preflight.Status != stage1.StatusPreflightOK {
+		return 1
+	}
+	if *mode == stage1.ModePreflight {
+		return 0
+	}
+
+	result, err := runCLIStage1(ctx, client, o, stage1.ModeExecute, *imagePath, stdout, stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "%s: Stage 1: %v\n", trLang(lang, "FEHLER", "ERROR"), err)
+		return 1
+	}
+	if result.Status != stage1.StatusStage1VerifiedOK {
+		printStage1RollbackGuidance(stderr, lang, result)
+		return 1
+	}
+	fmt.Fprintln(stdout, trLang(lang,
+		"STAGE1_VERIFIED_OK. Jetzt manuell auf dem Router ausführen: sync && reboot",
+		"STAGE1_VERIFIED_OK. Now run manually on the router: sync && reboot"))
+	return 0
+}
+
+func cmdStage2(args []string, stdout, stderr io.Writer) int {
+	lang := detectSystemLang()
+	fs := flag.NewFlagSet("stage2", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	mode := fs.String("mode", "inspect", "inspect (read-only) or execute")
+	imagePath := fs.String("image", "", "Verified OpenWrt squashfs-sysupgrade.bin (required for execute)")
+	confirm := fs.Bool("confirm", false, "Confirm permanent Stage 2 sysupgrade when --mode=execute")
+	sshHost := fs.String("ssh-host", "192.168.1.1", "OpenWrt SSH host")
+	sshPort := fs.Int("ssh-port", 22, "OpenWrt SSH port")
+	sshUser := fs.String("ssh-user", "root", "OpenWrt SSH user")
+	sshPassword := fs.String("ssh-password", "", "OpenWrt SSH password, normally empty on first boot")
+	timeout := fs.Duration("timeout", 5*time.Minute, "Command timeout for SSH operations")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 0 || (*mode != "inspect" && *mode != "execute") {
+		fmt.Fprintln(stderr, trLang(lang,
+			"Verwendung: mf289f-flasher stage2 [--mode inspect|execute] [--image openwrt-...-squashfs-sysupgrade.bin] [--confirm] [--ssh-host 192.168.1.1]",
+			"Usage: mf289f-flasher stage2 [--mode inspect|execute] [--image openwrt-...-squashfs-sysupgrade.bin] [--confirm] [--ssh-host 192.168.1.1]"))
+		return 2
+	}
+	if *mode == "execute" {
+		if *imagePath == "" {
+			fmt.Fprintln(stderr, trLang(lang,
+				"FEHLER: --mode=execute benötigt --image <openwrt-...-squashfs-sysupgrade.bin>.",
+				"ERROR: --mode=execute requires --image <openwrt-...-squashfs-sysupgrade.bin>."))
+			return 2
+		}
+		if !*confirm {
+			fmt.Fprintln(stderr, trLang(lang,
+				"FEHLER: --mode=execute benötigt zusätzlich --confirm.",
+				"ERROR: --mode=execute also requires --confirm."))
+			return 2
+		}
+	}
+	if *imagePath != "" {
+		rep, err := fit.VerifySysupgrade(*imagePath)
+		if err != nil {
+			fmt.Fprintf(stderr, trLang(lang,
+				"FEHLER: Offline-Prüfung sysupgrade: %v\n",
+				"ERROR: offline sysupgrade verification: %v\n"), err)
+			return 1
+		}
+		fmt.Fprintf(stderr, trLang(lang,
+			"[stage2] sysupgrade offline geprüft: %s (board=%s, headroom=%.2f MiB, md5=%s)\n",
+			"[stage2] sysupgrade verified offline: %s (board=%s, headroom=%.2f MiB, md5=%s)\n"),
+			rep.Path, rep.Board, float64(rep.HeadroomBytes)/1048576.0, rep.MD5)
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	exec := transport.NewSSHRunner(transport.SSHConfig{
+		Host:           *sshHost,
+		Port:           *sshPort,
+		User:           *sshUser,
+		Password:       *sshPassword,
+		ConnectTimeout: 10 * time.Second,
+		CommandTimeout: *timeout,
+	})
+	inspect, err := stage2.InspectInitramfs(ctx, exec, func(msg string) {
+		fmt.Fprintf(stderr, "[stage2] %s\n", msg)
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, trLang(lang,
+			"FEHLER: initramfs-Prüfung über SSH: %v\n",
+			"ERROR: initramfs SSH inspection: %v\n"), err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "OpenWrt    : %s (%s)\n", inspect.OpenWrtRelease, inspect.OpenWrtTarget)
+	fmt.Fprintf(stdout, "Initramfs  : %v (overlay=%v)\n", inspect.IsInitramfs, inspect.HasOverlay)
+	fmt.Fprintf(stdout, "MTD/UBI    : mtd_valid=%v ubi0_mtd17=%v bad_pebs=%d avail_lebs=%d\n",
+		inspect.MTDValid, inspect.UBI0OnMTD17, inspect.BadPEBs, inspect.AvailLEBs)
+	fmt.Fprintf(stdout, "Hardware   : radios=%d modem_wdm=%v usb_19d2_1432=%v\n",
+		len(inspect.Radios), inspect.HasModemWDM, inspect.ModemUSBMatch)
+	for _, w := range inspect.Warnings {
+		fmt.Fprintf(stderr, "%s: %s\n", trLang(lang, "WARNUNG", "WARNING"), w)
+	}
+	if !inspect.ReadyForStage2 {
+		fmt.Fprintf(stderr, trLang(lang,
+			"FEHLER: Router nicht bereit für Stage 2: %s\n",
+			"ERROR: router not ready for Stage 2: %s\n"),
+			strings.Join(inspect.Errors, "; "))
+		return 1
+	}
+	if *mode == "inspect" {
+		fmt.Fprintln(stdout, "STAGE2_INSPECT_OK")
+		return 0
+	}
+
+	res, err := stage2.ExecuteSysupgrade(ctx, exec, *imagePath,
+		func(sent, total int64) {
+			if total > 0 && sent == total {
+				fmt.Fprintf(stderr, trLang(lang,
+					"[stage2] Upload fertig: %d Bytes\n",
+					"[stage2] Upload complete: %d bytes\n"), total)
+			}
+		},
+		func(msg string) {
+			fmt.Fprintf(stderr, "[stage2] %s\n", msg)
+		},
+	)
+	if err != nil {
+		fmt.Fprintf(stderr, "%s: Stage 2 sysupgrade: %v\n", trLang(lang, "FEHLER", "ERROR"), err)
+		return 1
+	}
+	if !res.FlashInitiated {
+		fmt.Fprintln(stderr, trLang(lang,
+			"FEHLER: sysupgrade wurde nicht gestartet.",
+			"ERROR: sysupgrade was not initiated."))
+		return 1
+	}
+	fmt.Fprintln(stdout, trLang(lang,
+		"STAGE2_SYSUPGRADE_STARTED. Strom NICHT trennen! 60-90 Sekunden warten, danach mit 'mf289f-flasher wizard --from postinstall' prüfen.",
+		"STAGE2_SYSUPGRADE_STARTED. Do NOT unplug power! Wait 60-90 seconds, then verify with 'mf289f-flasher wizard --from postinstall'."))
+	return 0
+}
+
+func validateLoopbackAddr(addr string) error {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("invalid address %q (expected host:port, e.g. 127.0.0.1:18289): %w", addr, err)
+	}
+	if host == "localhost" {
+		return nil
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() {
+		return fmt.Errorf("for safety, the Web UI may only bind to loopback (127.0.0.1, ::1, or localhost), not %q", host)
+	}
+	return nil
+}
+
+func cmdServe(args []string, stdout, stderr io.Writer) int {
+	lang := detectSystemLang()
+	fs := flag.NewFlagSet("mf289f-flasher", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() { printUsage(stderr) }
+
+	addr := fs.String("addr", defaultAddr, "Localhost bind address")
+	workDir := fs.String("workdir", "./mf289f-workspace", "Workspace directory for images, backups, and logs")
+	noBrowser := fs.Bool("no-browser", false, "Do not automatically open the browser")
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+
+	if err := validateLoopbackAddr(*addr); err != nil {
+		fmt.Fprintf(stderr, "%s: %v\n", trLang(lang, "FEHLER", "ERROR"), err)
+		return 2
+	}
+
+	absWork, err := filepath.Abs(*workDir)
+	if err != nil {
+		fmt.Fprintf(stderr, trLang(lang,
+			"FEHLER: Workspace-Pfad ungültig: %v\n",
+			"ERROR: invalid workspace path: %v\n"), err)
+		return 1
+	}
+
+	state, err := webui.NewAppState(absWork)
+	if err != nil {
+		fmt.Fprintf(stderr, trLang(lang,
+			"FEHLER: Workspace konnte nicht initialisiert werden: %v\n",
+			"ERROR: failed to initialize workspace: %v\n"), err)
+		return 1
+	}
+	defer state.Close()
+
+	srvHandler, err := webui.NewServer(state)
+	if err != nil {
+		fmt.Fprintf(stderr, trLang(lang,
+			"FEHLER: Web-UI konnte nicht initialisiert werden: %v\n",
+			"ERROR: failed to initialize Web UI: %v\n"), err)
+		return 1
+	}
+
+	ln, err := net.Listen("tcp", *addr)
+	if err != nil && *addr == defaultAddr {
+		// Fall back cleanly to an ephemeral loopback port if 18289 is already occupied
+		ln, err = net.Listen("tcp", "127.0.0.1:0")
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, trLang(lang,
+			"FEHLER: Konnte Port %s nicht öffnen: %v\n",
+			"ERROR: failed to listen on %s: %v\n"), *addr, err)
+		return 1
+	}
+
+	httpSrv := &http.Server{
+		Handler:           srvHandler,
+		ReadHeaderTimeout: 15 * time.Second,
+	}
+
+	uiURL := "http://" + ln.Addr().String()
+	fmt.Fprintf(stdout, "=================================================================\n")
+	fmt.Fprintf(stdout, "  ZTE MF289F Ver.A(T2) -> OpenWrt %s Flasher (v%s)\n", images.TargetOpenWrtVersion, webui.AppVersion)
+	fmt.Fprintf(stdout, "  Web UI    : %s\n", uiURL)
+	fmt.Fprintf(stdout, "  Workspace : %s\n", absWork)
+	fmt.Fprint(stdout, trLang(lang,
+		"  Beenden   : Strg+C\n",
+		"  Stop      : Ctrl+C\n"))
+	fmt.Fprintf(stdout, "=================================================================\n")
+
+	errCh := make(chan error, 1)
+	go func() {
+		if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+		close(errCh)
+	}()
+
+	if !*noBrowser {
+		go openBrowser(uiURL)
+	}
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+
+	select {
+	case sig := <-sigCh:
+		fmt.Fprintf(stdout, trLang(lang,
+			"\nSignal %v empfangen — fahre Web-UI und aktive Relays sauber herunter...\n",
+			"\nReceived signal %v — shutting down Web UI and active relays cleanly...\n"), sig)
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = httpSrv.Shutdown(shutCtx)
+		return 0
+	case err := <-errCh:
+		if err != nil {
+			fmt.Fprintf(stderr, trLang(lang,
+				"HTTP-Server-Fehler: %v\n",
+				"HTTP server error: %v\n"), err)
+			return 1
+		}
+		return 0
+	}
+}
+
+func openBrowser(url string) {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", url)
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+	default:
+		if os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" {
+			return
+		}
+		cmd = exec.Command("xdg-open", url)
+	}
+	_ = cmd.Start()
+}

@@ -1,0 +1,619 @@
+package images
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/fit"
+)
+
+const (
+	MaxImageBytes = int64(32 * 1024 * 1024) // 32 MiB cap (mtd17 is 29 MiB)
+)
+
+// Client manages downloading and verifying official OpenWrt images
+// and optionally building personalized sysupgrade images via OpenWrt ASU.
+type Client struct {
+	HTTPClient     *http.Client
+	ReleaseBaseURL string // Optional override (mainly for tests); empty uses ReleaseBaseURLFor(version)
+	ASUBaseURL     string
+	PollInterval   time.Duration
+}
+
+// NewClient constructs a Client pointing at official OpenWrt endpoints.
+func NewClient() *Client {
+	return &Client{
+		HTTPClient: &http.Client{
+			Timeout: 5 * time.Minute,
+		},
+		ASUBaseURL:   OfficialASUBaseURL,
+		PollInterval: 3 * time.Second,
+	}
+}
+
+func (c *Client) httpClient() *http.Client {
+	if c.HTTPClient != nil {
+		return c.HTTPClient
+	}
+	return &http.Client{Timeout: 5 * time.Minute}
+}
+
+func (c *Client) releaseBaseFor(version string) string {
+	if c.ReleaseBaseURL != "" {
+		return strings.TrimRight(c.ReleaseBaseURL, "/")
+	}
+	return ReleaseBaseURLFor(version)
+}
+
+func (c *Client) asuBase() string {
+	if c.ASUBaseURL != "" {
+		return strings.TrimRight(c.ASUBaseURL, "/")
+	}
+	return OfficialASUBaseURL
+}
+
+func (c *Client) pollInterval() time.Duration {
+	if c.PollInterval > 0 {
+		return c.PollInterval
+	}
+	return 3 * time.Second
+}
+
+var sha256HexRe = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+
+// ParseSHA256Sums extracts the expected SHA-256 hex digest for filename from an OpenWrt sha256sums file.
+func ParseSHA256Sums(text, filename string) (string, error) {
+	for _, rawLine := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		hash := strings.ToLower(fields[0])
+		name := strings.TrimPrefix(fields[1], "*")
+		name = strings.TrimPrefix(name, "./")
+		if name == filename && sha256HexRe.MatchString(hash) {
+			return hash, nil
+		}
+	}
+	return "", fmt.Errorf("filename %q not found in upstream sha256sums", filename)
+}
+
+func fileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func (c *Client) fetchText(ctx context.Context, url string, maxBytes int64) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "mf289f-flasher/1.0")
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("GET %s returned HTTP %d", url, resp.StatusCode)
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+func (c *Client) downloadToFile(ctx context.Context, url, tmpPath, expectedSHA256 string, onProgress func(got, total int64)) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "mf289f-flasher/1.0")
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("GET %s returned HTTP %d", url, resp.StatusCode)
+	}
+	if resp.ContentLength > MaxImageBytes {
+		return "", fmt.Errorf("remote file too large (%d bytes > max %d)", resp.ContentLength, MaxImageBytes)
+	}
+
+	out, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+	if err != nil {
+		return "", fmt.Errorf("create temp file: %w", err)
+	}
+
+	h := sha256.New()
+	buf := make([]byte, 32*1024)
+	var received int64
+	lastReport := time.Now()
+	limited := io.LimitReader(resp.Body, MaxImageBytes+1)
+
+	for {
+		n, rerr := limited.Read(buf)
+		if n > 0 {
+			received += int64(n)
+			if received > MaxImageBytes {
+				_ = out.Close()
+				_ = os.Remove(tmpPath)
+				return "", fmt.Errorf("download exceeded safety cap (%d bytes)", MaxImageBytes)
+			}
+			chunk := buf[:n]
+			if _, werr := out.Write(chunk); werr != nil {
+				_ = out.Close()
+				_ = os.Remove(tmpPath)
+				return "", fmt.Errorf("write temp file: %w", werr)
+			}
+			_, _ = h.Write(chunk)
+			if onProgress != nil && (time.Since(lastReport) >= 150*time.Millisecond || (resp.ContentLength > 0 && received >= resp.ContentLength)) {
+				onProgress(received, resp.ContentLength)
+				lastReport = time.Now()
+			}
+		}
+		if errors.Is(rerr, io.EOF) {
+			break
+		}
+		if rerr != nil {
+			_ = out.Close()
+			_ = os.Remove(tmpPath)
+			return "", fmt.Errorf("download stream failed: %w", rerr)
+		}
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+
+	gotSHA := hex.EncodeToString(h.Sum(nil))
+	if expectedSHA256 != "" && !strings.EqualFold(gotSHA, expectedSHA256) {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("SHA-256 mismatch for %s: got %s, expected %s", url, gotSHA, expectedSHA256)
+	}
+	return gotSHA, nil
+}
+
+// DownloadOfficialInitramfs downloads the default official OpenWrt initramfs-zImage.itb.
+func (c *Client) DownloadOfficialInitramfs(ctx context.Context, destDir string, onProgress func(got, total int64), onLog func(string)) (*fit.InitramfsReport, error) {
+	return c.DownloadOfficialInitramfsForVersion(ctx, DefaultOpenWrtVersion, destDir, onProgress, onLog)
+}
+
+// DownloadOfficialInitramfsForVersion downloads the unmodified official OpenWrt initramfs-zImage.itb
+// for version, verifies its SHA-256 against upstream sha256sums, and runs strict DE B08 U-Boot 2012.07 FIT verification.
+func (c *Client) DownloadOfficialInitramfsForVersion(ctx context.Context, version, destDir string, onProgress func(got, total int64), onLog func(string)) (*fit.InitramfsReport, error) {
+	ver, err := ValidateVersion(version)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(destDir, 0700); err != nil {
+		return nil, fmt.Errorf("create image dir: %w", err)
+	}
+	emit := func(msg string) {
+		if onLog != nil {
+			onLog(msg)
+		}
+	}
+
+	filename := InitramfsFilenameFor(ver)
+	base := c.releaseBaseFor(ver)
+	sumsURL := base + "/sha256sums"
+	emit("Fetching upstream sha256sums from " + sumsURL + " ...")
+	sumsText, err := c.fetchText(ctx, sumsURL, 512*1024)
+	if err != nil {
+		return nil, fmt.Errorf("fetch upstream sha256sums: %w", err)
+	}
+	wantSHA, err := ParseSHA256Sums(sumsText, filename)
+	if err != nil {
+		return nil, err
+	}
+	emit(fmt.Sprintf("Expected upstream SHA-256: %s", wantSHA))
+
+	dstPath := filepath.Join(destDir, filename)
+	if existingSHA, err := fileSHA256(dstPath); err == nil && strings.EqualFold(existingSHA, wantSHA) {
+		if rep, verr := fit.VerifyInitramfs(dstPath, false); verr == nil {
+			emit(fmt.Sprintf("Verified existing OpenWrt %s initramfs on disk.", ver))
+			return rep, nil
+		}
+	}
+
+	imgURL := base + "/" + filename
+	tmpPath := dstPath + ".tmp"
+	emit(fmt.Sprintf("Downloading official OpenWrt %s initramfs from %s ...", ver, imgURL))
+	if _, err := c.downloadToFile(ctx, imgURL, tmpPath, wantSHA, onProgress); err != nil {
+		return nil, err
+	}
+	emit("SHA-256 matches upstream sha256sums. Verifying FIT structure for DE B08 U-Boot 2012.07...")
+
+	rep, err := fit.VerifyInitramfs(tmpPath, false)
+	if err != nil {
+		_ = os.Remove(tmpPath)
+		return nil, fmt.Errorf("offline FIT verification failed: %w", err)
+	}
+	if err := os.Rename(tmpPath, dstPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return nil, err
+	}
+	rep.Path = dstPath
+	emit(fmt.Sprintf("initramfs VERIFIED_OK: %d B, %d LEBs, hashes=%v, load=%v", rep.Size, rep.NeededLEBs, rep.FIT.HashAlgos, rep.FIT.KernelLoads))
+	return rep, nil
+}
+
+// DownloadOfficialSysupgrade downloads the default official OpenWrt squashfs-sysupgrade.bin.
+func (c *Client) DownloadOfficialSysupgrade(ctx context.Context, destDir string, onProgress func(got, total int64), onLog func(string)) (*fit.SysupgradeReport, error) {
+	return c.DownloadOfficialSysupgradeForVersion(ctx, DefaultOpenWrtVersion, destDir, onProgress, onLog)
+}
+
+// DownloadOfficialSysupgradeForVersion downloads the standard official OpenWrt squashfs-sysupgrade.bin
+// for version, verifies its SHA-256 against upstream sha256sums, and runs strict offline sysupgrade verification.
+func (c *Client) DownloadOfficialSysupgradeForVersion(ctx context.Context, version, destDir string, onProgress func(got, total int64), onLog func(string)) (*fit.SysupgradeReport, error) {
+	ver, err := ValidateVersion(version)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(destDir, 0700); err != nil {
+		return nil, fmt.Errorf("create image dir: %w", err)
+	}
+	emit := func(msg string) {
+		if onLog != nil {
+			onLog(msg)
+		}
+	}
+
+	filename := SysupgradeFilenameFor(ver)
+	base := c.releaseBaseFor(ver)
+	sumsURL := base + "/sha256sums"
+	emit("Fetching upstream sha256sums from " + sumsURL + " ...")
+	sumsText, err := c.fetchText(ctx, sumsURL, 512*1024)
+	if err != nil {
+		return nil, fmt.Errorf("fetch upstream sha256sums: %w", err)
+	}
+	wantSHA, err := ParseSHA256Sums(sumsText, filename)
+	if err != nil {
+		return nil, err
+	}
+
+	dstPath := filepath.Join(destDir, filename)
+	if existingSHA, err := fileSHA256(dstPath); err == nil && strings.EqualFold(existingSHA, wantSHA) {
+		if rep, verr := fit.VerifySysupgrade(dstPath); verr == nil {
+			emit(fmt.Sprintf("Verified existing OpenWrt %s sysupgrade on disk.", ver))
+			return rep, nil
+		}
+	}
+
+	imgURL := base + "/" + filename
+	tmpPath := dstPath + ".tmp"
+	emit(fmt.Sprintf("Downloading official OpenWrt %s sysupgrade from %s ...", ver, imgURL))
+	if _, err := c.downloadToFile(ctx, imgURL, tmpPath, wantSHA, onProgress); err != nil {
+		return nil, err
+	}
+	rep, err := fit.VerifySysupgrade(tmpPath)
+	if err != nil {
+		_ = os.Remove(tmpPath)
+		return nil, fmt.Errorf("offline sysupgrade verification failed: %w", err)
+	}
+	if err := os.Rename(tmpPath, dstPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return nil, err
+	}
+	rep.Path = dstPath
+	emit(fmt.Sprintf("sysupgrade VERIFIED_OK: %d B, kernel=%d B, root=%d B, headroom=%.2f MiB",
+		rep.Size, rep.KernelSize, rep.RootSize, float64(rep.HeadroomBytes)/1048576.0))
+	return rep, nil
+}
+
+type asuBuildRequest struct {
+	Distro       string   `json:"distro"`
+	Version      string   `json:"version"`
+	Target       string   `json:"target"`
+	Profile      string   `json:"profile"`
+	Packages     []string `json:"packages"`
+	DiffPackages bool     `json:"diff_packages"`
+	Defaults     string   `json:"defaults"`
+	Client       string   `json:"client"`
+}
+
+type asuImageEntry struct {
+	Filesystem string `json:"filesystem"`
+	Name       string `json:"name"`
+	SHA256     string `json:"sha256"`
+	Type       string `json:"type"`
+}
+
+type asuBuildResponse struct {
+	Detail             string          `json:"detail"`
+	ImageBuilderStatus string          `json:"imagebuilder_status"`
+	Status             int             `json:"status"`
+	RequestHash        string          `json:"request_hash"`
+	BinDir             string          `json:"bin_dir"`
+	VersionNumber      string          `json:"version_number"`
+	Target             string          `json:"target"`
+	Images             []asuImageEntry `json:"images"`
+	Stderr             string          `json:"stderr"`
+}
+
+var safePkgRe = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,64}$`)
+
+// BuildCustomSysupgradeASU builds a personalized squashfs-sysupgrade.bin for the default OpenWrt version.
+func (c *Client) BuildCustomSysupgradeASU(
+	ctx context.Context,
+	destDir string,
+	wifiCfg WifiDefaultsConfig,
+	extraPackages []string,
+	onProgress func(got, total int64),
+	onLog func(string),
+) (*fit.SysupgradeReport, error) {
+	return c.BuildCustomSysupgradeASUForVersion(ctx, DefaultOpenWrtVersion, destDir, wifiCfg, extraPackages, onProgress, onLog)
+}
+
+// BuildCustomSysupgradeASUForVersion requests a personalized OpenWrt squashfs-sysupgrade.bin
+// for version from the official OpenWrt Attended Sysupgrade server using the MF289F package list
+// and race-free Wi-Fi + 4-core tuning first-boot script, verifies SHA-256, and runs offline FIT/SquashFS checks.
+func (c *Client) BuildCustomSysupgradeASUForVersion(
+	ctx context.Context,
+	version string,
+	destDir string,
+	wifiCfg WifiDefaultsConfig,
+	extraPackages []string,
+	onProgress func(got, total int64),
+	onLog func(string),
+) (*fit.SysupgradeReport, error) {
+	ver, err := ValidateVersion(version)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(destDir, 0700); err != nil {
+		return nil, fmt.Errorf("create image dir: %w", err)
+	}
+	emit := func(msg string) {
+		if onLog != nil {
+			onLog(msg)
+		}
+	}
+
+	defaultsScript, err := RenderFirstBootDefaults(wifiCfg)
+	if err != nil {
+		return nil, fmt.Errorf("invalid Wi-Fi defaults config: %w", err)
+	}
+
+	basePkgs, diffPkgs := PackagesForVersion(ver)
+	pkgSeen := make(map[string]bool)
+	var pkgs []string
+	for _, p := range basePkgs {
+		if !pkgSeen[p] {
+			pkgSeen[p] = true
+			pkgs = append(pkgs, p)
+		}
+	}
+	for _, raw := range extraPackages {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			continue
+		}
+		if !safePkgRe.MatchString(p) {
+			return nil, fmt.Errorf("invalid extra package name %q", p)
+		}
+		if !pkgSeen[p] {
+			pkgSeen[p] = true
+			pkgs = append(pkgs, p)
+		}
+	}
+
+	payload := asuBuildRequest{
+		Distro:       "openwrt",
+		Version:      ver,
+		Target:       TargetPlatform,
+		Profile:      TargetProfile,
+		Packages:     pkgs,
+		DiffPackages: diffPkgs,
+		Defaults:     defaultsScript,
+		Client:       "mf289f-flasher/1.0",
+	}
+	bodyBytes, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+
+	buildURL := c.asuBase() + "/api/v1/build"
+	emit(fmt.Sprintf("Starting OpenWrt %s custom image build at %s with %d packages...", ver, buildURL, len(pkgs)))
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, buildURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "mf289f-flasher/1.0")
+
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("ASU build submit failed: %w", err)
+	}
+	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
+	resp.Body.Close()
+	if err != nil {
+		return nil, fmt.Errorf("read ASU submit response: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted {
+		return nil, fmt.Errorf("ASU build rejected (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(rawResp)))
+	}
+
+	var parsed asuBuildResponse
+	if err := json.Unmarshal(rawResp, &parsed); err != nil {
+		return nil, fmt.Errorf("decode ASU response: %w", err)
+	}
+	if parsed.RequestHash == "" {
+		return nil, errors.New("ASU response missing request_hash")
+	}
+
+	// Poll until HTTP 200 build complete
+	pollCount := 0
+	for resp.StatusCode == http.StatusAccepted || parsed.ImageBuilderStatus != "done" && len(parsed.Images) == 0 {
+		pollCount++
+		if pollCount > 120 {
+			return nil, errors.New("ASU build timed out waiting for completion")
+		}
+		emit(fmt.Sprintf("ASU Build %s: status=%s (%s)...", parsed.RequestHash[:min(12, len(parsed.RequestHash))], parsed.ImageBuilderStatus, parsed.Detail))
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(c.pollInterval()):
+		}
+
+		pollURL := buildURL + "/" + parsed.RequestHash
+		preq, err := http.NewRequestWithContext(ctx, http.MethodGet, pollURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		preq.Header.Set("User-Agent", "mf289f-flasher/1.0")
+		presp, err := c.httpClient().Do(preq)
+		if err != nil {
+			return nil, fmt.Errorf("ASU poll failed: %w", err)
+		}
+		pbody, err := io.ReadAll(io.LimitReader(presp.Body, 4*1024*1024))
+		presp.Body.Close()
+		if err != nil {
+			return nil, fmt.Errorf("read ASU poll response: %w", err)
+		}
+		resp = presp
+		if presp.StatusCode != http.StatusOK && presp.StatusCode != http.StatusAccepted {
+			return nil, fmt.Errorf("ASU build failed (HTTP %d): %s", presp.StatusCode, strings.TrimSpace(string(pbody)))
+		}
+		parsed = asuBuildResponse{}
+		if err := json.Unmarshal(pbody, &parsed); err != nil {
+			return nil, fmt.Errorf("decode ASU poll response: %w", err)
+		}
+		if presp.StatusCode == http.StatusOK && len(parsed.Images) > 0 {
+			break
+		}
+	}
+
+	if parsed.VersionNumber != "" && parsed.VersionNumber != ver {
+		return nil, fmt.Errorf("ASU returned unexpected OpenWrt version %q (expected %q)", parsed.VersionNumber, ver)
+	}
+	if parsed.Target != "" && parsed.Target != TargetPlatform {
+		return nil, fmt.Errorf("ASU returned unexpected target %q (expected %q)", parsed.Target, TargetPlatform)
+	}
+
+	var sysImg *asuImageEntry
+	for i := range parsed.Images {
+		if parsed.Images[i].Type == "sysupgrade" && parsed.Images[i].Filesystem == "squashfs" {
+			sysImg = &parsed.Images[i]
+			break
+		}
+	}
+	if sysImg == nil {
+		return nil, errors.New("ASU build succeeded but no squashfs sysupgrade image found in manifest")
+	}
+
+	cleanName := filepath.Base(sysImg.Name)
+	if cleanName == "." || cleanName == "/" || cleanName != sysImg.Name || !strings.HasSuffix(cleanName, ".bin") {
+		return nil, fmt.Errorf("unsafe image filename from ASU: %q", sysImg.Name)
+	}
+	binDir := parsed.BinDir
+	if binDir == "" {
+		binDir = parsed.RequestHash
+	}
+	cleanBinDir := filepath.Base(binDir)
+	if cleanBinDir != binDir || cleanBinDir == "." || cleanBinDir == ".." {
+		return nil, fmt.Errorf("unsafe bin_dir from ASU: %q", binDir)
+	}
+
+	dlURL := fmt.Sprintf("%s/store/%s/%s", c.asuBase(), cleanBinDir, cleanName)
+	dstPath := filepath.Join(destDir, cleanName)
+	tmpPath := dstPath + ".tmp"
+	emit("ASU build finished. Downloading " + cleanName + " ...")
+	if _, err := c.downloadToFile(ctx, dlURL, tmpPath, sysImg.SHA256, onProgress); err != nil {
+		return nil, err
+	}
+	emit("SHA-256 verified against ASU manifest. Running offline FIT/SquashFS checks...")
+
+	rep, err := fit.VerifySysupgrade(tmpPath)
+	if err != nil {
+		_ = os.Remove(tmpPath)
+		return nil, fmt.Errorf("ASU sysupgrade failed offline verification: %w", err)
+	}
+	if err := os.Rename(tmpPath, dstPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return nil, err
+	}
+	rep.Path = dstPath
+	emit(fmt.Sprintf("Custom-sysupgrade VERIFIED_OK: %s (%d B, headroom=%.2f MiB, hashes=%v)",
+		cleanName, rep.Size, float64(rep.HeadroomBytes)/1048576.0, rep.FIT.HashAlgos))
+	return rep, nil
+}
+
+// SaveUploadedImage safely saves an uploaded firmware image into destDir with size limits and filename sanitization.
+func SaveUploadedImage(destDir, rawName string, r io.Reader, maxBytes int64) (string, error) {
+	if maxBytes <= 0 || maxBytes > MaxImageBytes {
+		maxBytes = MaxImageBytes
+	}
+	if err := os.MkdirAll(destDir, 0700); err != nil {
+		return "", fmt.Errorf("create image dir: %w", err)
+	}
+	base := filepath.Base(strings.ReplaceAll(rawName, "\\", "/"))
+	base = strings.Map(func(ch rune) rune {
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '.' || ch == '_' || ch == '-' {
+			return ch
+		}
+		return '_'
+	}, base)
+	if base == "" || base == "." || base == ".." {
+		base = "uploaded-image.bin"
+	}
+
+	dstPath := filepath.Join(destDir, base)
+	tmpPath := dstPath + ".tmp"
+	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+	if err != nil {
+		return "", err
+	}
+	n, err := io.Copy(f, io.LimitReader(r, maxBytes+1))
+	cerr := f.Close()
+	if err != nil {
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	if cerr != nil {
+		_ = os.Remove(tmpPath)
+		return "", cerr
+	}
+	if n > maxBytes {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("uploaded file exceeds maximum size (%d bytes)", maxBytes)
+	}
+	if n == 0 {
+		_ = os.Remove(tmpPath)
+		return "", errors.New("uploaded file is empty")
+	}
+	if err := os.Rename(tmpPath, dstPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	return dstPath, nil
+}

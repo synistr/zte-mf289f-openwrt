@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.DS_Store
+*.bin
+*.itb
+*.tar.gz
+*.log
+mf289f-workspace/
+flasher/mf289f-flasher
+flasher/mf289f-flasher.exe
+flasher/dist/
+dist/

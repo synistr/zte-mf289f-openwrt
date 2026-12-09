@@ -1,0 +1,32 @@
+# OpenWrt 25.12.x Add-On Packages for ZTE MF289F Ver.A(T2)
+# Open OpenWrt Firmware Selector for 25.12.6:
+#   https://firmware-selector.openwrt.org/?version=25.12.6&target=ipq40xx%2Fgeneric&id=zte_mf289f
+#
+# Keep the pre-populated default MF289F packages in "Customize installed packages"
+# (so OpenWrt 25.12 keeps its native apk-mbedtls package manager instead of opkg),
+# then append the add-on packages below.
+#
+# For the OpenWrt 24.10.8 (opkg) fallback full profile, see openwrt-24.10.8-packages.txt.
+
+luci
+luci-ssl
+luci-app-attendedsysupgrade
+owut
+kmod-usb-net-cdc-ether
+kmod-usb-net-cdc-mbim
+kmod-usb-net-cdc-ncm
+kmod-usb-net-rndis
+umbim
+wwan
+comgt
+luci-proto-qmi
+luci-proto-mbim
+luci-proto-ncm
+sms-tool
+ubi-utils
+picocom
+usbutils
+curl
+nano
+watchcat
+luci-app-watchcat

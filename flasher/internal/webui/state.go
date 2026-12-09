@@ -1,0 +1,444 @@
+package webui
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/backup"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/fit"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stage1"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stage2"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stockroot"
+)
+
+const (
+	AppVersion  = "1.0.0"
+	maxLogLines = 2000
+)
+
+// LogEntry is one structured live-log line streamed over SSE and written to flasher.log.
+type LogEntry struct {
+	ID      int64  `json:"id"`
+	Time    string `json:"time"`
+	Level   string `json:"level"` // info | ok | warn | error
+	Step    string `json:"step"`
+	Message string `json:"message"`
+}
+
+// TaskProgress reports byte/item progress for an active background operation.
+type TaskProgress struct {
+	Current int64  `json:"current"`
+	Total   int64  `json:"total"`
+	Label   string `json:"label,omitempty"`
+}
+
+// Gates summarizes backend-enforced safety prerequisites for each migration stage.
+type Gates struct {
+	StockRootReady       bool `json:"stock_root_ready"`
+	ImagesReady          bool `json:"images_ready"`
+	BackupReady          bool `json:"backup_ready"`
+	Stage1PreflightReady bool `json:"stage1_preflight_ready"`
+	Stage1ExecuteReady   bool `json:"stage1_execute_ready"`
+	Stage1Complete       bool `json:"stage1_complete"`
+	CriticalRollbackHold bool `json:"critical_rollback_hold"`
+	Stage2FlashReady     bool `json:"stage2_flash_ready"`
+}
+
+// StateSnapshot is the JSON payload returned by GET /api/state and SSE "state" events.
+type StateSnapshot struct {
+	Version         string                         `json:"version"`
+	WorkspaceDir    string                         `json:"workspace_dir"`
+	Busy            bool                           `json:"busy"`
+	ActiveTask      string                         `json:"active_task,omitempty"`
+	CanCancel       bool                           `json:"can_cancel"`
+	Progress        *TaskProgress                  `json:"progress,omitempty"`
+	LastError       string                         `json:"last_error,omitempty"`
+	StockRoot       *stockroot.ProbeReport         `json:"stock_root,omitempty"`
+	Initramfs       *fit.InitramfsReport           `json:"initramfs,omitempty"`
+	Sysupgrade      *fit.SysupgradeReport          `json:"sysupgrade,omitempty"`
+	BackupDir       string                         `json:"backup_dir,omitempty"`
+	Backup          *backup.Manifest               `json:"backup,omitempty"`
+	BackupProgress  *backup.Progress               `json:"backup_progress,omitempty"`
+	BackupRelay     *backup.RelayBackupSnapshot    `json:"backup_relay,omitempty"`
+	Stage1Preflight *stage1.Result                 `json:"stage1_preflight,omitempty"`
+	Stage1Execute   *stage1.Result                 `json:"stage1_execute,omitempty"`
+	Stage1Relay     *stage1.RelaySnapshot          `json:"stage1_relay,omitempty"`
+	Stage2Inspect   *stage2.InitramfsInspectReport `json:"stage2_inspect,omitempty"`
+	Stage2Result    *stage2.SysupgradeRunResult    `json:"stage2_result,omitempty"`
+	PostInstall     *stage2.PostInstallReport      `json:"post_install,omitempty"`
+	Gates           Gates                          `json:"gates"`
+}
+
+type persistedState struct {
+	InitramfsPath   string                      `json:"initramfs_path,omitempty"`
+	SysupgradePath  string                      `json:"sysupgrade_path,omitempty"`
+	BackupDir       string                      `json:"backup_dir,omitempty"`
+	Stage1Preflight *stage1.Result              `json:"stage1_preflight,omitempty"`
+	Stage1Execute   *stage1.Result              `json:"stage1_execute,omitempty"`
+	Stage2Result    *stage2.SysupgradeRunResult `json:"stage2_result,omitempty"`
+	PostInstall     *stage2.PostInstallReport   `json:"post_install,omitempty"`
+}
+
+type sseEvent struct {
+	Name string
+	Data []byte
+}
+
+// AppState manages the wizard state machine, active tasks/relays, workspace persistence, and SSE subscribers.
+type AppState struct {
+	mu           sync.Mutex
+	workspaceDir string
+	logFile      *os.File
+
+	busy       bool
+	activeTask string
+	canCancel  bool
+	cancelFn   context.CancelFunc
+	progress   *TaskProgress
+	lastError  string
+
+	stockRoot      *stockroot.ProbeReport
+	initramfs      *fit.InitramfsReport
+	sysupgrade     *fit.SysupgradeReport
+	backupDir      string
+	backupManifest *backup.Manifest
+	backupProgress *backup.Progress
+	backupRelay    *backup.RelayBackupSession
+
+	stage1Preflight *stage1.Result
+	stage1Execute   *stage1.Result
+	stage1Relay     *stage1.RelaySession
+
+	stage2Inspect *stage2.InitramfsInspectReport
+	stage2Result  *stage2.SysupgradeRunResult
+	postInstall   *stage2.PostInstallReport
+
+	nextLogID int64
+	logs      []LogEntry
+
+	subMu sync.Mutex
+	subs  map[chan sseEvent]struct{}
+}
+
+// NewAppState initializes workspace directories, opens flasher.log, and re-verifies any persisted workspace state.
+func NewAppState(workspaceDir string) (*AppState, error) {
+	absDir, err := filepath.Abs(workspaceDir)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Join(absDir, "images"), 0700); err != nil {
+		return nil, fmt.Errorf("create workspace images dir: %w", err)
+	}
+	defaultBackupDir := filepath.Join(absDir, "backup-mtd00-mtd19")
+	if err := os.MkdirAll(defaultBackupDir, 0700); err != nil {
+		return nil, fmt.Errorf("create workspace backup dir: %w", err)
+	}
+
+	logF, _ := os.OpenFile(filepath.Join(absDir, "flasher.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+
+	s := &AppState{
+		workspaceDir: absDir,
+		logFile:      logF,
+		backupDir:    defaultBackupDir,
+		subs:         make(map[chan sseEvent]struct{}),
+	}
+	s.loadPersisted()
+	s.Log("info", "system", fmt.Sprintf("mf289f-flasher started. Workspace: %s", absDir))
+	return s, nil
+}
+
+// Close shuts down active relays and closes flasher.log cleanly.
+func (s *AppState) Close() {
+	s.mu.Lock()
+	if s.cancelFn != nil {
+		s.cancelFn()
+	}
+	br := s.backupRelay
+	s.backupRelay = nil
+	s1r := s.stage1Relay
+	s.stage1Relay = nil
+	lf := s.logFile
+	s.logFile = nil
+	s.mu.Unlock()
+
+	if br != nil {
+		_ = br.Close()
+	}
+	if s1r != nil {
+		_ = s1r.Close()
+	}
+	if lf != nil {
+		_ = lf.Close()
+	}
+}
+
+func (s *AppState) loadPersisted() {
+	raw, err := os.ReadFile(filepath.Join(s.workspaceDir, "workspace-state.json"))
+	if err != nil {
+		return
+	}
+	var p persistedState
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return
+	}
+	if p.BackupDir != "" {
+		s.backupDir = p.BackupDir
+		if m, err := backup.VerifyExistingBackupDir(p.BackupDir); err == nil {
+			s.backupManifest = m
+		}
+	}
+	if p.InitramfsPath != "" {
+		if rep, err := fit.VerifyInitramfs(p.InitramfsPath, false); err == nil {
+			s.initramfs = rep
+		}
+	}
+	if p.SysupgradePath != "" {
+		if rep, err := fit.VerifySysupgrade(p.SysupgradePath); err == nil {
+			s.sysupgrade = rep
+		}
+	}
+	if p.Stage1Preflight != nil && s.initramfs != nil && p.Stage1Preflight.ImageMD5 == s.initramfs.MD5 {
+		s.stage1Preflight = p.Stage1Preflight
+	}
+	if p.Stage1Execute != nil {
+		s.stage1Execute = p.Stage1Execute
+	}
+	if p.Stage2Result != nil {
+		s.stage2Result = p.Stage2Result
+	}
+	if p.PostInstall != nil {
+		s.postInstall = p.PostInstall
+	}
+}
+
+// savePersistedLocked writes non-secret workspace metadata atomically; caller must hold s.mu.
+func (s *AppState) savePersistedLocked() {
+	p := persistedState{
+		BackupDir:       s.backupDir,
+		Stage1Preflight: s.stage1Preflight,
+		Stage1Execute:   s.stage1Execute,
+		Stage2Result:    s.stage2Result,
+		PostInstall:     s.postInstall,
+	}
+	if s.initramfs != nil {
+		p.InitramfsPath = s.initramfs.Path
+	}
+	if s.sysupgrade != nil {
+		p.SysupgradePath = s.sysupgrade.Path
+	}
+	data, err := json.MarshalIndent(p, "", "  ")
+	if err != nil {
+		return
+	}
+	tmp := filepath.Join(s.workspaceDir, "workspace-state.json.tmp")
+	if err := os.WriteFile(tmp, append(data, '\n'), 0600); err == nil {
+		_ = os.Rename(tmp, filepath.Join(s.workspaceDir, "workspace-state.json"))
+	}
+}
+
+func (s *AppState) computeGatesLocked() Gates {
+	g := Gates{}
+	g.StockRootReady = s.stockRoot != nil && s.stockRoot.Root && s.stockRoot.Firmware == stockroot.SupportedFirmware
+	g.ImagesReady = s.initramfs != nil && s.sysupgrade != nil
+	g.BackupReady = s.backupManifest != nil &&
+		s.backupManifest.Verified &&
+		s.backupManifest.Audit != nil &&
+		s.backupManifest.Audit.ARTValid &&
+		s.backupManifest.Audit.MTD17HasUBI
+	g.CriticalRollbackHold = s.stage1Execute != nil && s.stage1Execute.DoNotReboot
+	g.Stage1PreflightReady = s.initramfs != nil && g.BackupReady && !g.CriticalRollbackHold
+	g.Stage1ExecuteReady = g.ImagesReady &&
+		g.BackupReady &&
+		!g.CriticalRollbackHold &&
+		s.stage1Preflight != nil &&
+		s.stage1Preflight.Status == stage1.StatusPreflightOK &&
+		s.stage1Preflight.ImageMD5 == s.initramfs.MD5
+	g.Stage1Complete = s.stage1Execute != nil && s.stage1Execute.Status == stage1.StatusStage1VerifiedOK
+	g.Stage2FlashReady = s.sysupgrade != nil &&
+		!g.CriticalRollbackHold &&
+		s.stage2Inspect != nil &&
+		s.stage2Inspect.ReadyForStage2
+	return g
+}
+
+// Snapshot returns a race-free copy of the entire wizard state.
+func (s *AppState) Snapshot() StateSnapshot {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.snapshotLocked()
+}
+
+func (s *AppState) snapshotLocked() StateSnapshot {
+	snap := StateSnapshot{
+		Version:         AppVersion,
+		WorkspaceDir:    s.workspaceDir,
+		Busy:            s.busy,
+		ActiveTask:      s.activeTask,
+		CanCancel:       s.canCancel,
+		LastError:       s.lastError,
+		StockRoot:       s.stockRoot,
+		BackupDir:       s.backupDir,
+		Initramfs:       s.initramfs,
+		Sysupgrade:      s.sysupgrade,
+		Backup:          s.backupManifest,
+		Stage1Preflight: s.stage1Preflight,
+		Stage1Execute:   s.stage1Execute,
+		Stage2Inspect:   s.stage2Inspect,
+		Stage2Result:    s.stage2Result,
+		PostInstall:     s.postInstall,
+		Gates:           s.computeGatesLocked(),
+	}
+	if s.progress != nil {
+		cp := *s.progress
+		snap.Progress = &cp
+	}
+	if s.backupProgress != nil {
+		cp := *s.backupProgress
+		snap.BackupProgress = &cp
+	}
+	if s.backupRelay != nil {
+		rs := s.backupRelay.Snapshot()
+		snap.BackupRelay = &rs
+	}
+	if s.stage1Relay != nil {
+		rs := s.stage1Relay.Snapshot()
+		snap.Stage1Relay = &rs
+	}
+	return snap
+}
+
+// RecentLogs returns a copy of buffered log lines.
+func (s *AppState) RecentLogs() []LogEntry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]LogEntry, len(s.logs))
+	copy(out, s.logs)
+	return out
+}
+
+// Log appends a structured log entry, writes to flasher.log, and broadcasts it to SSE clients.
+func (s *AppState) Log(level, step, message string) {
+	s.mu.Lock()
+	s.nextLogID++
+	entry := LogEntry{
+		ID:      s.nextLogID,
+		Time:    time.Now().Format("15:04:05"),
+		Level:   level,
+		Step:    step,
+		Message: message,
+	}
+	s.logs = append(s.logs, entry)
+	if len(s.logs) > maxLogLines {
+		s.logs = append([]LogEntry(nil), s.logs[len(s.logs)-maxLogLines:]...)
+	}
+	if s.logFile != nil {
+		_, _ = fmt.Fprintf(s.logFile, "%s [%s] [%s] %s\n", time.Now().Format(time.RFC3339), level, step, message)
+	}
+	s.mu.Unlock()
+
+	if data, err := json.Marshal(entry); err == nil {
+		s.broadcast(sseEvent{Name: "log", Data: data})
+	}
+}
+
+func (s *AppState) broadcastState() {
+	snap := s.Snapshot()
+	if data, err := json.Marshal(snap); err == nil {
+		s.broadcast(sseEvent{Name: "state", Data: data})
+	}
+}
+
+func (s *AppState) broadcast(ev sseEvent) {
+	s.subMu.Lock()
+	defer s.subMu.Unlock()
+	for ch := range s.subs {
+		select {
+		case ch <- ev:
+		default:
+		}
+	}
+}
+
+func (s *AppState) subscribe() chan sseEvent {
+	ch := make(chan sseEvent, 128)
+	s.subMu.Lock()
+	s.subs[ch] = struct{}{}
+	s.subMu.Unlock()
+	return ch
+}
+
+func (s *AppState) unsubscribe(ch chan sseEvent) {
+	s.subMu.Lock()
+	delete(s.subs, ch)
+	s.subMu.Unlock()
+}
+
+// startTask acquires the exclusive busy lock for an async task and returns a cancellable context.
+func (s *AppState) startTask(name string, canCancel bool) (context.Context, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.busy {
+		return nil, fmt.Errorf("another task is already running: %s. Please wait or cancel it first", s.activeTask)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.busy = true
+	s.activeTask = name
+	s.canCancel = canCancel
+	s.cancelFn = cancel
+	s.progress = nil
+	s.lastError = ""
+	return ctx, nil
+}
+
+func (s *AppState) finishTask(err error) {
+	s.mu.Lock()
+	if s.cancelFn != nil {
+		s.cancelFn()
+	}
+	s.busy = false
+	s.activeTask = ""
+	s.canCancel = false
+	s.cancelFn = nil
+	s.progress = nil
+	if err != nil {
+		s.lastError = err.Error()
+	}
+	s.savePersistedLocked()
+	s.mu.Unlock()
+	s.broadcastState()
+}
+
+func (s *AppState) updateProgress(cur, total int64, label string) {
+	s.mu.Lock()
+	s.progress = &TaskProgress{Current: cur, Total: total, Label: label}
+	s.mu.Unlock()
+	s.broadcastState()
+}
+
+// CancelTask cancels the currently running task if cancellable.
+func (s *AppState) CancelTask() error {
+	s.mu.Lock()
+	if !s.busy {
+		s.mu.Unlock()
+		return nil
+	}
+	if !s.canCancel {
+		task := s.activeTask
+		s.mu.Unlock()
+		return fmt.Errorf("critical flash operation cannot be canceled: %s", task)
+	}
+	cancel := s.cancelFn
+	task := s.activeTask
+	s.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	s.Log("warn", "system", "Cancellation requested for: "+task)
+	return nil
+}
