@@ -26,12 +26,15 @@ HELPER_ERROR = 125
 
 REMOTE_RUNNER = r'''
 import hashlib
+import json
 import re
 import shlex
 import socket
 import sys
 import threading
 import time
+import urllib.parse
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROUTER = __ROUTER__
@@ -194,6 +197,62 @@ def read_parameter(name):
     return response[0x81:0x101].split(b"\0", 1)[0]
 
 
+def enable_factory_mode():
+    base = "http://" + ROUTER
+    referer = base + "/index.html"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def goform_get(cmd):
+        url = base + "/goform/goform_get_cmd_process?isTest=false&cmd=" + urllib.parse.quote(cmd)
+        req = urllib.request.Request(url, headers={"Referer": referer})
+        with opener.open(req, timeout=5) as resp:
+            data = json.loads(resp.read(65536).decode("utf-8", "replace"))
+        val = str(data.get(cmd, "")).strip()
+        if not val:
+            raise IOError("missing %s in stock web API response" % cmd)
+        return val
+
+    wa_inner = goform_get("wa_inner_version")
+    cr_version = goform_get("cr_version")
+    if cr_version != "CR_VDFDEMF289FV1.0.0B08":
+        raise ValueError("unsupported stock firmware: " + cr_version)
+    rd = goform_get("RD")
+    inner = hashlib.md5((wa_inner + cr_version).encode("utf-8")).hexdigest()
+    ad = hashlib.md5((inner + rd).encode("utf-8")).hexdigest()
+    body = ("isTest=false&goformId=CHANGE_MODE&change_mode=1&AD=" + urllib.parse.quote(ad)).encode("ascii")
+    req = urllib.request.Request(
+        base + "/goform/goform_set_cmd_process",
+        data=body,
+        headers={
+            "Referer": referer,
+            "Content-Type": "application/x-www-form-urlencoded",
+        },
+        method="POST",
+    )
+    with opener.open(req, timeout=5) as resp:
+        data = json.loads(resp.read(65536).decode("utf-8", "replace"))
+    if data.get("result") != "success":
+        raise IOError("CHANGE_MODE returned unexpected result: %r" % (data.get("result"),))
+
+
+def read_cr_version_with_auto_factory():
+    try:
+        return read_parameter(b"cr_version")
+    except OSError:
+        enable_factory_mode()
+        print("FACTORY_MODE_ENABLED=1", file=sys.stderr, flush=True)
+        deadline = time.monotonic() + 6.0
+        last_err = None
+        while True:
+            try:
+                return read_parameter(b"cr_version")
+            except OSError as exc:
+                last_err = exc
+                if time.monotonic() >= deadline:
+                    raise IOError("factory mode enabled, but chkSvr did not start in time: %s" % last_err)
+                time.sleep(0.25)
+
+
 HTTP_PORT = 0
 relay_ip = LOCAL_IP if LOCAL_IP else router_source_ip()
 server = ThreadingHTTPServer((relay_ip, HTTP_PORT), Handler)
@@ -203,7 +262,7 @@ thread = threading.Thread(target=server.serve_forever, daemon=True)
 thread.start()
 print("RELAY_LISTEN=%s:%d" % (relay_ip, HTTP_PORT), file=sys.stderr, flush=True)
 try:
-    firmware = read_parameter(b"cr_version")
+    firmware = read_cr_version_with_auto_factory()
     if firmware != b"CR_VDFDEMF289FV1.0.0B08":
         raise ValueError("unsupported stock firmware: " + firmware.decode("ascii", "replace"))
     print("STOCK_FIRMWARE=" + firmware.decode("ascii"), file=sys.stderr, flush=True)

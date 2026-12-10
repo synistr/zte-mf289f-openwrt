@@ -10,12 +10,14 @@ import (
 	"crypto/md5"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"strconv"
@@ -30,6 +32,7 @@ import (
 const (
 	DefaultRouterIP     = "192.168.0.1"
 	DefaultChkSvrPort   = 3535
+	DefaultHTTPPort     = 80
 	SupportedFirmware   = "CR_VDFDEMF289FV1.0.0B08"
 	chkRequestSize      = 2049
 	chkResponseSize     = 1025
@@ -42,6 +45,7 @@ type Config struct {
 	RouterIP       string
 	LocalIP        string
 	ChkSvrPort     int
+	HTTPPort       int
 	CommandTimeout time.Duration
 }
 
@@ -76,6 +80,9 @@ func NewClient(cfg Config) *Client {
 	cfg.LocalIP = strings.TrimSpace(cfg.LocalIP)
 	if cfg.ChkSvrPort <= 0 {
 		cfg.ChkSvrPort = DefaultChkSvrPort
+	}
+	if cfg.HTTPPort <= 0 {
+		cfg.HTTPPort = DefaultHTTPPort
 	}
 	if cfg.CommandTimeout <= 0 {
 		cfg.CommandTimeout = 30 * time.Minute
@@ -120,7 +127,7 @@ func (c *Client) ReadParameter(ctx context.Context, name string) (string, error)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	reqCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	resp, err := c.request(reqCtx, 0xe6, []byte(name))
 	if err != nil {
@@ -142,6 +149,146 @@ func cString(b []byte) string {
 	return string(b)
 }
 
+func md5Hex(s string) string {
+	sum := md5.Sum([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+func (c *Client) httpBaseURL() string {
+	if c.cfg.HTTPPort == DefaultHTTPPort {
+		return "http://" + c.cfg.RouterIP
+	}
+	return "http://" + net.JoinHostPort(c.cfg.RouterIP, strconv.Itoa(c.cfg.HTTPPort))
+}
+
+func (c *Client) goformGet(ctx context.Context, httpClient *http.Client, cmd string) (string, error) {
+	u := c.httpBaseURL() + "/goform/goform_get_cmd_process?isTest=false&cmd=" + url.QueryEscape(cmd)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Referer", c.httpBaseURL()+"/index.html")
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("HTTP %d reading %s", resp.StatusCode, cmd)
+	}
+	var payload map[string]string
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return "", fmt.Errorf("decode %s JSON response: %w", cmd, err)
+	}
+	val := strings.TrimSpace(payload[cmd])
+	if val == "" {
+		return "", fmt.Errorf("missing %s in stock web API response", cmd)
+	}
+	return val, nil
+}
+
+// EnableFactoryMode activates chkSvr (TCP 3535) via the unauthenticated stock
+// goahead CHANGE_MODE HTTP API on a router still in normal mode (fac_mode=0).
+func (c *Client) EnableFactoryMode(ctx context.Context) error {
+	httpCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	httpClient := &http.Client{
+		Transport: &http.Transport{
+			Proxy: nil,
+			DialContext: (&net.Dialer{
+				Timeout: 5 * time.Second,
+			}).DialContext,
+			DisableKeepAlives: true,
+		},
+	}
+
+	waInner, err := c.goformGet(httpCtx, httpClient, "wa_inner_version")
+	if err != nil {
+		return fmt.Errorf("read wa_inner_version: %w", err)
+	}
+	crVersion, err := c.goformGet(httpCtx, httpClient, "cr_version")
+	if err != nil {
+		return fmt.Errorf("read cr_version: %w", err)
+	}
+	if crVersion != SupportedFirmware {
+		return fmt.Errorf("unsupported stock firmware %q, expected %s", crVersion, SupportedFirmware)
+	}
+	rd, err := c.goformGet(httpCtx, httpClient, "RD")
+	if err != nil {
+		return fmt.Errorf("read RD token: %w", err)
+	}
+
+	ad := md5Hex(md5Hex(waInner+crVersion) + rd)
+	formBody := "isTest=false&goformId=CHANGE_MODE&change_mode=1&AD=" + url.QueryEscape(ad)
+	u := c.httpBaseURL() + "/goform/goform_set_cmd_process"
+	req, err := http.NewRequestWithContext(httpCtx, http.MethodPost, u, strings.NewReader(formBody))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Referer", c.httpBaseURL()+"/index.html")
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("POST CHANGE_MODE: %w", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if err != nil {
+		return fmt.Errorf("read CHANGE_MODE response: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("CHANGE_MODE returned HTTP %d", resp.StatusCode)
+	}
+	var res map[string]string
+	if err := json.Unmarshal(body, &res); err != nil {
+		return fmt.Errorf("decode CHANGE_MODE response: %w", err)
+	}
+	if res["result"] != "success" {
+		return fmt.Errorf("CHANGE_MODE returned result %q", res["result"])
+	}
+	return nil
+}
+
+func (c *Client) dialChkSvr(ctx context.Context) (net.Conn, error) {
+	addr := net.JoinHostPort(c.cfg.RouterIP, strconv.Itoa(c.cfg.ChkSvrPort))
+	d := net.Dialer{Timeout: 5 * time.Second}
+	conn, err := d.DialContext(ctx, "tcp4", addr)
+	if err == nil {
+		return conn, nil
+	}
+	if ctx.Err() != nil {
+		return nil, fmt.Errorf("connect chkSvr %s: %w", addr, err)
+	}
+	enableErr := c.EnableFactoryMode(ctx)
+	if enableErr != nil {
+		if strings.Contains(enableErr.Error(), "unsupported stock firmware") {
+			return nil, enableErr
+		}
+		return nil, fmt.Errorf("connect chkSvr %s: %w (auto-enable factory mode failed: %v)", addr, err, enableErr)
+	}
+	waitDeadline := time.Now().Add(6 * time.Second)
+	for {
+		conn, lastErr := d.DialContext(ctx, "tcp4", addr)
+		if lastErr == nil {
+			return conn, nil
+		}
+		if ctx.Err() != nil || time.Now().After(waitDeadline) {
+			return nil, fmt.Errorf("factory mode enabled, but chkSvr %s did not start in time: %w", addr, lastErr)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
 // request sends the exact 2049-byte chkSvr frame and reads its 1025-byte response.
 func (c *Client) request(ctx context.Context, opcode byte, payload []byte) ([]byte, error) {
 	if len(payload)+2 > chkRequestSize {
@@ -151,10 +298,9 @@ func (c *Client) request(ctx context.Context, opcode byte, payload []byte) ([]by
 	frame[0] = opcode
 	copy(frame[1:], payload)
 
-	d := net.Dialer{Timeout: 8 * time.Second}
-	conn, err := d.DialContext(ctx, "tcp4", net.JoinHostPort(c.cfg.RouterIP, strconv.Itoa(c.cfg.ChkSvrPort)))
+	conn, err := c.dialChkSvr(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("connect chkSvr %s:%d: %w", c.cfg.RouterIP, c.cfg.ChkSvrPort, err)
+		return nil, err
 	}
 	defer conn.Close()
 

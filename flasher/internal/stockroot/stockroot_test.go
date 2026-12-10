@@ -6,10 +6,12 @@ import (
 	"crypto/md5"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"regexp"
@@ -275,5 +277,170 @@ func TestUploadBytesServesExactDataAndChecksStatus(t *testing.T) {
 	s := sha256.Sum256(want)
 	if n != int64(len(want)) || md5Hex != hex.EncodeToString(m[:]) || shaHex != hex.EncodeToString(s[:]) {
 		t.Fatalf("unexpected upload metadata: n=%d md5=%s sha=%s", n, md5Hex, shaHex)
+	}
+}
+
+func startFakeChkSvrOnPort(t *testing.T, port int, firmware string, handler func(script string) ([]byte, int, error)) *fakeChkSvr {
+	t.Helper()
+	ln, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeChkSvr{
+		ln:      ln,
+		port:    port,
+		handler: handler,
+		errCh:   make(chan error, 8),
+	}
+	f.wg.Add(1)
+	go func() {
+		defer f.wg.Done()
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			f.wg.Add(1)
+			go func() {
+				defer f.wg.Done()
+				defer conn.Close()
+				if err := f.serveConn(conn, firmware); err != nil {
+					f.errCh <- err
+				}
+			}()
+		}
+	}()
+	t.Cleanup(func() {
+		_ = ln.Close()
+		f.wg.Wait()
+		select {
+		case err := <-f.errCh:
+			t.Errorf("fake chkSvr: %v", err)
+		default:
+		}
+	})
+	return f
+}
+
+func reserveFreePort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	return port
+}
+
+func TestProbeAutoEnablesFactoryModeViaHTTPAPI(t *testing.T) {
+	chkPort := reserveFreePort(t)
+	waInner := "BD_VDFDEMF289FV1.0.0B08"
+	rd := "1234567890abcdef"
+	wantAD := md5Hex(md5Hex(waInner+SupportedFirmware) + rd)
+
+	var mu sync.Mutex
+	var changeModeCalls int
+	var httpPort int
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		wantReferer := fmt.Sprintf("http://127.0.0.1:%d/index.html", httpPort)
+		if got := r.Header.Get("Referer"); got != wantReferer {
+			http.Error(w, "bad referer: "+got, http.StatusForbidden)
+			return
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/goform/goform_get_cmd_process":
+			switch r.URL.Query().Get("cmd") {
+			case "wa_inner_version":
+				_ = json.NewEncoder(w).Encode(map[string]string{"wa_inner_version": waInner})
+			case "cr_version":
+				_ = json.NewEncoder(w).Encode(map[string]string{"cr_version": SupportedFirmware})
+			case "RD":
+				_ = json.NewEncoder(w).Encode(map[string]string{"RD": rd})
+			default:
+				http.Error(w, "unknown cmd", http.StatusBadRequest)
+			}
+		case r.Method == http.MethodPost && r.URL.Path == "/goform/goform_set_cmd_process":
+			if err := r.ParseForm(); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if r.FormValue("goformId") != "CHANGE_MODE" || r.FormValue("change_mode") != "1" || r.FormValue("AD") != wantAD {
+				_ = json.NewEncoder(w).Encode(map[string]string{"result": "failure"})
+				return
+			}
+			mu.Lock()
+			changeModeCalls++
+			mu.Unlock()
+			startFakeChkSvrOnPort(t, chkPort, SupportedFirmware, func(script string) ([]byte, int, error) {
+				return []byte("uid=0(admin) gid=0(admin)\n"), 0, nil
+			})
+			_ = json.NewEncoder(w).Encode(map[string]string{"result": "success"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	httpPort = srv.Listener.Addr().(*net.TCPAddr).Port
+
+	client := NewClient(Config{
+		RouterIP:       "127.0.0.1",
+		LocalIP:        "127.0.0.1",
+		ChkSvrPort:     chkPort,
+		HTTPPort:       httpPort,
+		CommandTimeout: 5 * time.Second,
+	})
+	rep, err := client.Probe(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rep.Root || rep.Firmware != SupportedFirmware {
+		t.Fatalf("unexpected probe report: %+v", rep)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if changeModeCalls != 1 {
+		t.Fatalf("expected 1 CHANGE_MODE call, got %d", changeModeCalls)
+	}
+}
+
+func TestAutoEnableRejectsUnsupportedFirmwareBeforeChangeMode(t *testing.T) {
+	chkPort := reserveFreePort(t)
+	var postSeen bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/goform/goform_get_cmd_process":
+			switch r.URL.Query().Get("cmd") {
+			case "wa_inner_version":
+				_ = json.NewEncoder(w).Encode(map[string]string{"wa_inner_version": "BD_OTHER"})
+			case "cr_version":
+				_ = json.NewEncoder(w).Encode(map[string]string{"cr_version": "CR_VDFITMF289F1V1.0.0B01"})
+			default:
+				http.Error(w, "unexpected cmd", http.StatusBadRequest)
+			}
+		case r.Method == http.MethodPost:
+			postSeen = true
+			http.Error(w, "CHANGE_MODE must not be called", http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClient(Config{
+		RouterIP:       "127.0.0.1",
+		LocalIP:        "127.0.0.1",
+		ChkSvrPort:     chkPort,
+		HTTPPort:       srv.Listener.Addr().(*net.TCPAddr).Port,
+		CommandTimeout: 5 * time.Second,
+	})
+	_, err := client.Probe(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "unsupported stock firmware") {
+		t.Fatalf("expected unsupported firmware error, got %v", err)
+	}
+	if postSeen {
+		t.Fatalf("CHANGE_MODE POST must not run on unsupported firmware")
 	}
 }
