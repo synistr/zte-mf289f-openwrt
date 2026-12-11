@@ -301,10 +301,12 @@ func TestStrictBackendSafetyGatesAndUploads(t *testing.T) {
 }
 
 type fakeStockExec struct {
-	firmware string
-	stageOut string
-	stageRC  int
-	runs     []string
+	firmware   string
+	mtdOut     string
+	supportOut string
+	stageOut   string
+	stageRC    int
+	runs       []string
 }
 
 func (f *fakeStockExec) Mode() string { return "mock-chksvr" }
@@ -327,6 +329,12 @@ func (f *fakeStockExec) Probe(ctx context.Context) (*stockroot.ProbeReport, erro
 }
 func (f *fakeStockExec) Run(ctx context.Context, cmd string) (*transport.ShellResult, error) {
 	f.runs = append(f.runs, cmd)
+	if strings.Contains(cmd, "===MF289F_SEC:") {
+		return &transport.ShellResult{ExitCode: 0, Stdout: f.supportOut}, nil
+	}
+	if strings.TrimSpace(cmd) == "cat /proc/mtd" && f.mtdOut != "" {
+		return &transport.ShellResult{ExitCode: 0, Stdout: f.mtdOut}, nil
+	}
 	if strings.Contains(cmd, "reboot") {
 		return &transport.ShellResult{}, nil
 	}
@@ -569,5 +577,70 @@ func TestEndToEndStage2AndPostInstallAPI(t *testing.T) {
 	snap = waitIdle(t, st)
 	if snap.PostInstall == nil || !snap.PostInstall.AllHealthy || !snap.PostInstall.UBILayoutOK {
 		t.Fatalf("expected PostInstall.AllHealthy=true, got: %+v", snap.PostInstall)
+	}
+}
+
+func TestSupportReportManualAndAutoOnMTDMismatch(t *testing.T) {
+	st, err := NewAppState(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	srv, err := NewServer(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakeStockExec{
+		firmware: "CR_OTHERZTE_V1.0.0B01",
+		mtdOut:   "dev:    size   erasesize  name\nmtd0: 00100000 00020000 \"SBL1\"\nmtd9: 02000000 00020000 \"rootfs\"\n",
+		supportOut: strings.Join([]string{
+			"===MF289F_SEC:UNAME===",
+			"Linux ZTE 3.14.77 armv7l",
+			"===MF289F_SEC:PROC_MTD===",
+			"dev:    size   erasesize  name",
+			`mtd9: 02000000 00020000 "rootfs"`,
+			"===MF289F_SEC:KERNEL_MAGIC===",
+			"ubi0_0 (kernel): d00dfeed",
+			"===MF289F_SEC:END===",
+		}, "\n"),
+	}
+	srv.StockFactory = func(cfg stockroot.Config) stockroot.Executor { return fake }
+
+	// 1. Automatic backup fails on unexpected MTD layout and auto-collects a GitHub support report.
+	rec := doAuthedJSON(t, srv, http.MethodPost, "/api/backup/auto/start", map[string]any{
+		"router_ip": "127.0.0.1",
+		"local_ip":  "127.0.0.1",
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("backup auto start failed: %d %s", rec.Code, rec.Body.String())
+	}
+	snap := waitIdle(t, st)
+	if snap.Gates.BackupReady {
+		t.Fatalf("backup must stay blocked on mismatched MTD layout")
+	}
+	if snap.SupportReport == nil {
+		t.Fatalf("expected support report auto-collected after MTD mismatch, got nil (lastError=%q)", snap.LastError)
+	}
+	if snap.SupportReport.Trigger != "backup" || !strings.Contains(snap.SupportReport.Markdown, "CR_OTHERZTE_V1.0.0B01") || !strings.Contains(snap.SupportReport.Markdown, `mtd9: 02000000 00020000 "rootfs"`) {
+		t.Fatalf("unexpected auto support report: %+v", snap.SupportReport)
+	}
+	if snap.SupportReport.SavedPath == "" {
+		t.Fatalf("expected support report saved in workspace")
+	}
+	if _, err := os.Stat(snap.SupportReport.SavedPath); err != nil {
+		t.Fatalf("expected saved support report file on disk: %v", err)
+	}
+
+	// 2. Manual support report endpoint works directly on demand.
+	rec = doAuthedJSON(t, srv, http.MethodPost, "/api/stock/support-report", map[string]any{
+		"router_ip": "127.0.0.1",
+		"local_ip":  "127.0.0.1",
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("manual support report failed: %d %s", rec.Code, rec.Body.String())
+	}
+	snap = waitIdle(t, st)
+	if snap.SupportReport == nil || snap.SupportReport.Trigger != "manual" || !strings.Contains(snap.SupportReport.IssueURL, "CR_OTHERZTE_V1.0.0B01") {
+		t.Fatalf("unexpected manual support report: %+v", snap.SupportReport)
 	}
 }

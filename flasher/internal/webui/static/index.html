@@ -313,6 +313,7 @@
           <div class="btn-row">
             <button id="btnStockProbe" class="btn btn-secondary" data-i18n="s2.probeBtn">Router und Root-Zugriff prüfen</button>
             <button id="btnBackupAutoStart" class="btn btn-primary" data-i18n="s2.autoStart">Backup automatisch erstellen</button>
+            <button id="btnSupportReport" class="btn btn-ghost" data-i18n="s2.supportBtn">Support-Bericht erstellen</button>
             <span id="stockRootBadge" class="status-text muted" data-i18n="status.open">Offen</span>
           </div>
           <div id="stockRootReport" class="report-box hidden"></div>
@@ -656,6 +657,22 @@
         </button>
         <span class="muted small" data-i18n="s5.ledNote">Power und Network leuchten dauerhaft, die WLAN-Lampe blinkt erst bei Datenverkehr.</span>
       </div>
+    </section>
+
+    <!-- ==================== DEVICE SUPPORT REPORT ==================== -->
+    <section id="supportReportCard" class="card support-card hidden">
+      <div class="card-head">
+        <div>
+          <h3 data-i18n="support.title">Gerätebericht für GitHub-Issue</h3>
+          <p class="muted small" data-i18n="support.desc">Nur lesend gesammelt. Es wurde nichts auf den Flash geschrieben, und MAC-Adressen, IMEI, Passwörter sowie ART-Kalibrierungsdaten sind ausgeschlossen.</p>
+        </div>
+        <div class="btn-row" style="margin:0;">
+          <button class="btn btn-secondary copy-btn" data-copy-target="supportReportText" data-i18n="support.copyBtn">Für GitHub kopieren</button>
+          <a id="supportReportIssueLink" class="btn btn-primary" href="https://github.com/synistr/zte-mf289f-openwrt/issues/new" target="_blank" rel="noopener" data-i18n="support.openIssue">GitHub-Issue öffnen</a>
+        </div>
+      </div>
+      <div id="supportReportSaved" class="muted small mono hidden" style="margin-bottom:8px;"></div>
+      <pre id="supportReportText" class="codebox support-codebox"></pre>
     </section>
 
     <!-- ==================== LIVE LOG CONSOLE ==================== -->

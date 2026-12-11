@@ -21,6 +21,7 @@ import (
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stage1"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stage2"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stockroot"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/support"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/transport"
 )
 
@@ -127,8 +128,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/images/upload", s.handleUploadImage)
 	s.mux.HandleFunc("POST /api/images/select-path", s.handleSelectImagePath)
 
-	// Stock root access through the confirmed DE B08 chkSvr 0xd1 injection
+	// Stock root access and read-only device support report
 	s.mux.HandleFunc("POST /api/stock/probe", s.handleStockProbe)
+	s.mux.HandleFunc("POST /api/stock/support-report", s.handleStockSupportReport)
 
 	// Step 2: 20-Partition Read-Only Backup + Offline Audit
 	s.mux.HandleFunc("POST /api/backup/auto/start", s.handleBackupAutoStart)
@@ -622,6 +624,82 @@ func (s *Server) handleStockProbe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]any{"started": true})
 }
 
+func (s *Server) recordSupportReport(rep *support.Report) {
+	if rep == nil {
+		return
+	}
+	_, _ = support.SaveToWorkspace(s.State.workspaceDir, rep)
+	s.State.mu.Lock()
+	s.State.supportReport = rep
+	s.State.mu.Unlock()
+	s.State.broadcastState()
+}
+
+func (s *Server) collectAndRecordSupportReport(ctx context.Context, runner transport.Runner, probeRep *stockroot.ProbeReport, en bool, trigger, failureReason string) *support.Report {
+	if ctx.Err() != nil || runner == nil {
+		return nil
+	}
+	collectCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	opts := support.CollectOptions{
+		FlasherVersion: AppVersion,
+		Trigger:        trigger,
+		FailureReason:  failureReason,
+	}
+	if probeRep != nil {
+		opts.Firmware = probeRep.Firmware
+		opts.VerifiedFirmware = probeRep.VerifiedFirmware
+	}
+	sr, err := support.Collect(collectCtx, runner, opts)
+	if err != nil {
+		s.State.Log("warn", "support", tr(en,
+			"Gerätebericht konnte nicht automatisch gesammelt werden: ",
+			"Could not collect device support report automatically: ")+err.Error())
+		return nil
+	}
+	s.recordSupportReport(sr)
+	msg := tr(en,
+		"Read-only-Support-Bericht für GitHub erstellt (keine Flash-Änderungen, ohne MAC/IMEI/ART-Daten).",
+		"Read-only GitHub support report created (no flash changes, excludes MAC/IMEI/ART data).")
+	if sr.SavedPath != "" {
+		msg += " " + sr.SavedPath
+	}
+	s.State.Log("info", "support", msg)
+	return sr
+}
+
+func (s *Server) handleStockSupportReport(w http.ResponseWriter, r *http.Request) {
+	en := reqIsEnglish(r)
+	var req stockConnReq
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, err := s.State.startTask(tr(en, "Gerätebericht für GitHub-Issue erstellen", "Collecting device support report"), true)
+	if err != nil {
+		writeJSONError(w, http.StatusConflict, err.Error())
+		return
+	}
+	s.State.broadcastState()
+	client := s.StockFactory(req.toConfig())
+	go func() {
+		rep, pErr := client.Probe(ctx)
+		if pErr != nil {
+			s.State.Log("error", "support", tr(en, "Router-Prüfung fehlgeschlagen: ", "Router check failed: ")+pErr.Error())
+			s.State.finishTask(pErr)
+			return
+		}
+		s.recordStockRoot(rep)
+		sr := s.collectAndRecordSupportReport(ctx, client, rep, en, "manual", "")
+		if sr == nil {
+			s.State.finishTask(errors.New(tr(en, "Support-Bericht fehlgeschlagen", "support report failed")))
+			return
+		}
+		s.State.finishTask(nil)
+	}()
+	writeJSON(w, http.StatusAccepted, map[string]any{"started": true})
+}
+
 // --- Step 2: Backup Handlers ---
 
 type backupAutoReq struct {
@@ -681,6 +759,9 @@ func (s *Server) handleBackupAutoStart(w http.ResponseWriter, r *http.Request) {
 		)
 		if bErr != nil {
 			s.State.Log("error", "backup", tr(en, "Automatisches Backup fehlgeschlagen: ", "Automatic backup failed: ")+bErr.Error())
+			if ctx.Err() == nil {
+				s.collectAndRecordSupportReport(ctx, client, rep, en, "backup", bErr.Error())
+			}
 			s.State.finishTask(bErr)
 			return
 		}
@@ -1088,6 +1169,9 @@ func (s *Server) handleStage1AutoRun(w http.ResponseWriter, r *http.Request) {
 			s.State.finishTask(nil)
 		} else {
 			s.State.Log("error", "stage1", res.Summary)
+			if res.Mode == stage1.ModePreflight && ctx.Err() == nil {
+				s.collectAndRecordSupportReport(ctx, client, rep, en, "stage1-preflight", res.Summary)
+			}
 			s.State.finishTask(errors.New(res.Summary))
 		}
 	}()
@@ -1268,6 +1352,9 @@ func (s *Server) handleStage1SSHRun(w http.ResponseWriter, r *http.Request) {
 			s.State.finishTask(nil)
 		} else {
 			s.State.Log("error", "stage1", res.Summary)
+			if res.Mode == stage1.ModePreflight && ctx.Err() == nil {
+				s.collectAndRecordSupportReport(ctx, exec, nil, en, "stage1-preflight", res.Summary)
+			}
 			s.State.finishTask(errors.New(res.Summary))
 		}
 	}()

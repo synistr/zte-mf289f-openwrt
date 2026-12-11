@@ -21,7 +21,9 @@ import (
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stage1"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stage2"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stockroot"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/support"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/transport"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/webui"
 	"golang.org/x/term"
 )
 
@@ -54,6 +56,7 @@ type wizardHooks struct {
 	verifyPost       func(context.Context, transport.Runner) (*stage2.PostInstallReport, error)
 	installIRQ       func(context.Context, stage2.SSHExecutor) error
 	installWatchcat  func(context.Context, stage2.SSHExecutor) error
+	collectSupport   func(context.Context, transport.Runner, support.CollectOptions) (*support.Report, error)
 	sleep            func(context.Context, time.Duration) error
 }
 
@@ -70,6 +73,7 @@ type wizardApp struct {
 	hooks             wizardHooks
 	stockClient               stockroot.Executor
 	sshClient                 stage2.SSHExecutor
+	lastProbe                 *stockroot.ProbeReport
 	usedBuildrootWiFi         bool
 	untestedFirmwareConfirmed bool
 }
@@ -167,6 +171,7 @@ func newWizardApp(opts wizardOptions, stdin io.Reader, stdout, stderr io.Writer)
 		installWatchcat: func(ctx context.Context, exec stage2.SSHExecutor) error {
 			return stage2.InstallWatchcatLTEReconnect(ctx, exec, func(msg string) { w.log("postinstall", msg) })
 		},
+		collectSupport: support.Collect,
 		sleep: func(ctx context.Context, d time.Duration) error {
 			select {
 			case <-ctx.Done():
@@ -314,6 +319,7 @@ func (w *wizardApp) probeStock(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	w.lastProbe = rep
 	if rep.VerifiedFirmware {
 		w.log("stockroot", fmt.Sprintf(w.tr("%s bestätigt: %s", "%s confirmed: %s"), rep.Firmware, rep.Identity))
 		return nil
@@ -339,6 +345,47 @@ func (w *wizardApp) probeStock(ctx context.Context) error {
 		w.untestedFirmwareConfirmed = true
 	}
 	return nil
+}
+
+func (w *wizardApp) emitSupportReport(ctx context.Context, runner transport.Runner, trigger, failureReason string) {
+	if ctx.Err() != nil || runner == nil || w.hooks.collectSupport == nil {
+		return
+	}
+	collectCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	opts := support.CollectOptions{
+		FlasherVersion: webui.AppVersion,
+		Trigger:        trigger,
+		FailureReason:  failureReason,
+	}
+	if w.lastProbe != nil {
+		opts.Firmware = w.lastProbe.Firmware
+		opts.VerifiedFirmware = w.lastProbe.VerifiedFirmware
+	}
+	sr, err := w.hooks.collectSupport(collectCtx, runner, opts)
+	if err != nil {
+		w.log("support", w.tr(
+			"Hinweis: Gerätebericht konnte nicht gesammelt werden: ",
+			"Note: could not collect device support report: ",
+		)+err.Error())
+		return
+	}
+	if w.opts.workDir != "" {
+		if savedPath, saveErr := support.SaveToWorkspace(w.opts.workDir, sr); saveErr == nil {
+			w.log("support", w.tr(
+				"Read-only-Gerätebericht gespeichert unter: ",
+				"Read-only device support report saved to: ",
+			)+savedPath)
+		}
+	}
+	fmt.Fprintln(w.stdout)
+	fmt.Fprintln(w.stdout, w.tr(
+		"=== Gerätebericht zum Kopieren für ein GitHub-Issue (nur lesend, ohne MAC/IMEI/ART) ===",
+		"=== Copyable device report for a GitHub issue (read-only, excludes MAC/IMEI/ART) ===",
+	))
+	fmt.Fprint(w.stdout, sr.Markdown)
+	fmt.Fprintln(w.stdout, "=======================================================================================")
+	fmt.Fprintf(w.stdout, "%s %s\n", w.tr("GitHub-Issue erstellen:", "Open GitHub issue:"), sr.IssueURL)
 }
 
 func (w *wizardApp) ssh() stage2.SSHExecutor {
@@ -558,6 +605,7 @@ func (w *wizardApp) prepareBackup(ctx context.Context, preferExisting bool) (*ba
 	dir := filepath.Join(w.opts.workDir, "backup-mtd00-mtd19")
 	manifest, err := w.hooks.runBackup(ctx, client, w.opts.stock.localIP, w.opts.stock.routerIP, dir)
 	if err != nil {
+		w.emitSupportReport(ctx, client, "backup", err.Error())
 		return nil, fmt.Errorf("%s: %w", w.tr("automatisches Backup", "automatic backup"), err)
 	}
 	w.opts.backupDir = dir
@@ -576,6 +624,7 @@ func (w *wizardApp) runStage1(ctx context.Context, initRep *fit.InitramfsReport,
 		return fmt.Errorf("Stage-1-Preflight: %w", err)
 	}
 	if preflight.Status != stage1.StatusPreflightOK {
+		w.emitSupportReport(ctx, client, "stage1-preflight", preflight.Summary)
 		return fmt.Errorf("%s: %s", w.tr("Stage-1-Preflight abgelehnt", "Stage 1 preflight rejected"), preflight.Summary)
 	}
 	for _, warn := range preflight.Warnings {

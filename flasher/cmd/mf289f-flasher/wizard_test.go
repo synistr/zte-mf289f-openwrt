@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +23,7 @@ type wizardFakeStock struct {
 	probeCalls int
 	runCalls   int
 	firmware   string
+	runOut     string
 }
 
 func (f *wizardFakeStock) Mode() string { return "mock-chksvr" }
@@ -40,7 +43,7 @@ func (f *wizardFakeStock) Probe(ctx context.Context) (*stockroot.ProbeReport, er
 }
 func (f *wizardFakeStock) Run(ctx context.Context, cmd string) (*transport.ShellResult, error) {
 	f.runCalls++
-	return &transport.ShellResult{}, nil
+	return &transport.ShellResult{Stdout: f.runOut}, nil
 }
 func (f *wizardFakeStock) Stream(ctx context.Context, cmd string, dst io.Writer) (*transport.ShellResult, error) {
 	return &transport.ShellResult{}, nil
@@ -600,5 +603,58 @@ func TestWizardUntestedFirmwarePromptsAndAllowsContinueOrAbort(t *testing.T) {
 	}
 	if strings.Count(trCont.stdout.String(), "Continue anyway and attempt on this untested firmware?") != 1 {
 		t.Fatalf("expected untested firmware prompt exactly once, got:\n%s", trCont.stdout.String())
+	}
+}
+
+func TestWizardEmitsSupportReportOnBackupPartitionMismatch(t *testing.T) {
+	input := strings.Join([]string{
+		"",    // backup: create automatically
+		"",    // router IP
+		"",    // local IP
+		"yes", // confirm untested firmware
+		"",
+	}, "\n")
+	tr := newWizardTestRunWithOpts(t, wizardOptions{
+		fromStep:       "backup",
+		lang:           "en",
+		initramfsPath:  "initramfs.itb",
+		sysupgradePath: "sysupgrade.bin",
+	}, input)
+	tr.stock.firmware = "CR_VDFITMF289F1V1.0.0B10"
+	tr.stock.runOut = strings.Join([]string{
+		"===MF289F_SEC:UNAME===",
+		"Linux MF289F 3.14.77 armv7l",
+		"===MF289F_SEC:PROC_MTD===",
+		"dev:    size   erasesize  name",
+		`mtd9: 02000000 00020000 "rootfs"`,
+		"===MF289F_SEC:KERNEL_MAGIC===",
+		"ubi0_0 (kernel): d00dfeed",
+		"===MF289F_SEC:END===",
+	}, "\n")
+	tr.app.hooks.runBackup = func(ctx context.Context, runner transport.Runner, localIP, routerIP, dir string) (*backup.Manifest, error) {
+		return nil, errors.New(`ABORT: mtd9 is "rootfs" (looks like ZTE MF286D, NOT MF289F where mtd9 is 0:ART!)`)
+	}
+
+	err := tr.app.execute(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "mtd9") {
+		t.Fatalf("expected backup partition mismatch error, got %v", err)
+	}
+	if len(tr.stage1Mode) != 0 {
+		t.Fatalf("stage1 must never run after backup mismatch: %v", tr.stage1Mode)
+	}
+	out := tr.stdout.String()
+	for _, want := range []string{
+		"### Device Support Report",
+		"CR_VDFITMF289F1V1.0.0B10 (untested)",
+		`mtd9: 02000000 00020000 "rootfs"`,
+		"https://github.com/synistr/zte-mf289f-openwrt/issues/new",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("expected %q in wizard stdout:\n%s", want, out)
+		}
+	}
+	savedPath := filepath.Join(tr.app.opts.workDir, "device-support-report.md")
+	if _, statErr := os.Stat(savedPath); statErr != nil {
+		t.Fatalf("expected saved support report at %s: %v", savedPath, statErr)
 	}
 }

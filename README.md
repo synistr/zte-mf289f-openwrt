@@ -16,7 +16,7 @@ If you need serial recovery or your stock firmware does not expose the factory-m
 
 You can check the hardware revision on the router's bottom label and the firmware version in the stock web interface at http://192.168.0.1. Running the connection check in mf289f-flasher reads `cr_version`, warns on builds other than Vodafone DE "CR_VDFDEMF289FV1.0.0B08", and lets you decide whether to proceed — the CLI wizard asks for explicit confirmation and the Web UI highlights the build as untested. If your firmware lacks the factory API or fails the hardware/Secure Boot checks, use the [OpenWrt Wiki 3.3 V UART/TFTP guide](https://openwrt.org/toh/zte/mf289f).
 
-If you test a Ver.A(T1) unit, another regional or firmware build, or run the flasher from Windows or macOS, reporting your check/audit output or migration results in a [GitHub issue](https://github.com/synistr/zte-mf289f-openwrt/issues) helps expand verified coverage.
+If you test a Ver.A(T1) unit, another regional or firmware build, or run the flasher from Windows or macOS, reporting your check/audit output or migration results in a [GitHub issue](https://github.com/synistr/zte-mf289f-openwrt/issues) helps expand verified coverage. If a partition or preflight guard stops on an untested build, `mf289f-flasher` automatically prepares a sanitized, read-only device support report ready to copy into a GitHub issue (also available anytime via `./mf289f-flasher report` or the Step 2 button).
 
 ## Before you start
 
@@ -83,7 +83,7 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o mf289f-flasher ./cmd/mf289f
 ./mf289f-flasher wizard
 ```
 
-Single-step Go subcommands such as `root`, `backup`, `stage1`, `stage2`, `verify-initramfs`, `verify-sysupgrade`, and `audit-backup` are documented in [flasher/README.md](flasher/README.md).
+Single-step Go subcommands such as `root`, `report`, `backup`, `stage1`, `stage2`, `verify-initramfs`, `verify-sysupgrade`, and `audit-backup` are documented in [flasher/README.md](flasher/README.md).
 
 ### Prefer minimal auditable scripts?
 

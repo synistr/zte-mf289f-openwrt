@@ -14,10 +14,11 @@ import (
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stage1"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stage2"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stockroot"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/support"
 )
 
 const (
-	AppVersion  = "1.0.0"
+	AppVersion  = "1.0.2"
 	maxLogLines = 2000
 )
 
@@ -71,6 +72,7 @@ type StateSnapshot struct {
 	Stage2Inspect   *stage2.InitramfsInspectReport `json:"stage2_inspect,omitempty"`
 	Stage2Result    *stage2.SysupgradeRunResult    `json:"stage2_result,omitempty"`
 	PostInstall     *stage2.PostInstallReport      `json:"post_install,omitempty"`
+	SupportReport   *support.Report                `json:"support_report,omitempty"`
 	Gates           Gates                          `json:"gates"`
 }
 
@@ -117,6 +119,7 @@ type AppState struct {
 	stage2Inspect *stage2.InitramfsInspectReport
 	stage2Result  *stage2.SysupgradeRunResult
 	postInstall   *stage2.PostInstallReport
+	supportReport *support.Report
 
 	nextLogID int64
 	logs      []LogEntry
@@ -291,6 +294,7 @@ func (s *AppState) snapshotLocked() StateSnapshot {
 		Stage2Inspect:   s.stage2Inspect,
 		Stage2Result:    s.stage2Result,
 		PostInstall:     s.postInstall,
+		SupportReport:   s.supportReport,
 		Gates:           s.computeGatesLocked(),
 	}
 	if s.progress != nil {

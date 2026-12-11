@@ -23,6 +23,7 @@ import (
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stage1"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stage2"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stockroot"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/support"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/transport"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/webui"
 )
@@ -50,6 +51,8 @@ func runWithInput(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 			return cmdWizard(args[1:], stdin, stdout, stderr)
 		case "root":
 			return cmdRoot(args[1:], stdout, stderr)
+		case "report":
+			return cmdReport(args[1:], stdout, stderr)
 		case "backup":
 			return cmdBackup(args[1:], stdout, stderr)
 		case "stage1":
@@ -80,6 +83,7 @@ Verwendung:
   mf289f-flasher [Optionen]                  Startet die localhost-Web-UI und öffnet den Browser
   mf289f-flasher wizard [Optionen]           Geführter CLI-Ablauf wie in der Web-UI (--from, --lang de|en)
   mf289f-flasher root [Optionen] [command]   Führt einen Befehl über chkSvr als root aus (Standard: id)
+  mf289f-flasher report [Optionen]           Erstellt einen Read-only-Gerätebericht für ein GitHub-Issue
   mf289f-flasher backup [Optionen]           Automatisches 20-Partitionen-Backup über chkSvr
   mf289f-flasher stage1 [Optionen]           Stage-1-Preflight oder Flash über chkSvr
   mf289f-flasher stage2 [Optionen]           Stage-2-Prüfung oder sysupgrade über OpenWrt-SSH
@@ -113,6 +117,7 @@ Usage:
   mf289f-flasher [options]                   Start the localhost Web UI and open the browser
   mf289f-flasher wizard [options]            Guided CLI workflow matching the Web UI (--from, --lang en|de)
   mf289f-flasher root [options] [command]    Run a root command through chkSvr (default: id)
+  mf289f-flasher report [options]            Collect a read-only device support report for GitHub Issues
   mf289f-flasher backup [options]            Automated 20-partition full backup through chkSvr
   mf289f-flasher stage1 [options]            Stage 1 preflight or ubi0_0 flash through chkSvr
   mf289f-flasher stage2 [options]            Stage 2 initramfs inspect or sysupgrade over OpenWrt SSH
@@ -290,10 +295,10 @@ func (o *stockCLIFlags) client() *stockroot.Client {
 	return stockroot.NewClient(o.clientConfig())
 }
 
-func probeStockTarget(ctx context.Context, lang string, client *stockroot.Client, stderr io.Writer) error {
+func probeStockTarget(ctx context.Context, lang string, client *stockroot.Client, stderr io.Writer) (*stockroot.ProbeReport, error) {
 	rep, err := client.Probe(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if rep.VerifiedFirmware {
 		fmt.Fprintf(stderr, trLang(lang,
@@ -306,7 +311,103 @@ func probeStockTarget(ctx context.Context, lang string, client *stockroot.Client
 			"[mf289f] WARNING: untested firmware %q at %s (%s) — only %s was live-verified; continuing (MTD/UBI/FIT checks remain active)\n"),
 			rep.Firmware, rep.RouterIP, rep.Identity, stockroot.SupportedFirmware)
 	}
-	return nil
+	return rep, nil
+}
+
+func emitCLISupportReport(ctx context.Context, lang string, runner transport.Runner, probeRep *stockroot.ProbeReport, saveDir, trigger, failureReason string, stdout, stderr io.Writer) {
+	if ctx.Err() != nil || runner == nil {
+		return
+	}
+	collectCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	opts := support.CollectOptions{
+		FlasherVersion: webui.AppVersion,
+		Trigger:        trigger,
+		FailureReason:  failureReason,
+	}
+	if probeRep != nil {
+		opts.Firmware = probeRep.Firmware
+		opts.VerifiedFirmware = probeRep.VerifiedFirmware
+	}
+	sr, err := support.Collect(collectCtx, runner, opts)
+	if err != nil {
+		fmt.Fprintf(stderr, trLang(lang,
+			"[mf289f] Hinweis: Support-Bericht konnte nicht gesammelt werden: %v\n",
+			"[mf289f] Note: could not collect device support report: %v\n"), err)
+		return
+	}
+	if saveDir != "" {
+		if savedPath, saveErr := support.SaveToWorkspace(saveDir, sr); saveErr == nil {
+			fmt.Fprintf(stderr, trLang(lang,
+				"[mf289f] Read-only-Support-Bericht gespeichert unter: %s\n",
+				"[mf289f] Read-only support report saved to: %s\n"), savedPath)
+		}
+	}
+	fmt.Fprintln(stdout)
+	fmt.Fprintln(stdout, trLang(lang,
+		"=== Gerätebericht zum Kopieren für ein GitHub-Issue (nur lesend, ohne MAC/IMEI/ART) ===",
+		"=== Copyable device report for a GitHub issue (read-only, excludes MAC/IMEI/ART) ==="))
+	fmt.Fprint(stdout, sr.Markdown)
+	fmt.Fprintln(stdout, "=======================================================================================")
+	fmt.Fprintf(stderr, trLang(lang,
+		"[mf289f] GitHub-Issue erstellen: %s\n",
+		"[mf289f] Open GitHub issue: %s\n"), sr.IssueURL)
+}
+
+func cmdReport(args []string, stdout, stderr io.Writer) int {
+	lang := detectSystemLang()
+	fs := flag.NewFlagSet("report", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	o := addStockCLIFlags(fs)
+	outPath := fs.String("output", "", "Write Markdown report to file instead of stdout")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 0 {
+		fmt.Fprintln(stderr, trLang(lang,
+			"Verwendung: mf289f-flasher report [--output device-support-report.md] [Live-Optionen]",
+			"Usage: mf289f-flasher report [--output device-support-report.md] [live options]"))
+		return 2
+	}
+	client := o.client()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	probeRep, err := probeStockTarget(ctx, lang, client, stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, trLang(lang,
+			"FEHLER: Zielprüfung: %v\n",
+			"ERROR: target check: %v\n"), err)
+		return 1
+	}
+	sr, err := support.Collect(ctx, client, support.CollectOptions{
+		FlasherVersion:   webui.AppVersion,
+		Trigger:          "manual",
+		Firmware:         probeRep.Firmware,
+		VerifiedFirmware: probeRep.VerifiedFirmware,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, trLang(lang,
+			"FEHLER: Support-Bericht: %v\n",
+			"ERROR: support report: %v\n"), err)
+		return 1
+	}
+	if *outPath != "" {
+		if err := os.WriteFile(*outPath, []byte(sr.Markdown), 0600); err != nil {
+			fmt.Fprintf(stderr, trLang(lang,
+				"FEHLER: Datei schreiben: %v\n",
+				"ERROR: write report file: %v\n"), err)
+			return 1
+		}
+		fmt.Fprintf(stderr, trLang(lang,
+			"[mf289f] Support-Bericht gespeichert: %s\n",
+			"[mf289f] Support report saved: %s\n"), *outPath)
+	} else {
+		fmt.Fprint(stdout, sr.Markdown)
+	}
+	fmt.Fprintf(stderr, trLang(lang,
+		"[mf289f] GitHub-Issue erstellen: %s\n",
+		"[mf289f] Open GitHub issue: %s\n"), sr.IssueURL)
+	return 0
 }
 
 func cmdRoot(args []string, stdout, stderr io.Writer) int {
@@ -397,7 +498,8 @@ func cmdBackup(args []string, stdout, stderr io.Writer) int {
 	client := o.client()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := probeStockTarget(ctx, lang, client, stderr); err != nil {
+	probeRep, err := probeStockTarget(ctx, lang, client, stderr)
+	if err != nil {
 		fmt.Fprintf(stderr, trLang(lang,
 			"FEHLER: Zielprüfung: %v\n",
 			"ERROR: target check: %v\n"), err)
@@ -411,6 +513,7 @@ func cmdBackup(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, trLang(lang,
 			"FEHLER: Vollbackup: %v\n",
 			"ERROR: full backup: %v\n"), err)
+		emitCLISupportReport(ctx, lang, client, probeRep, filepath.Dir(*dir), "backup", err.Error(), stdout, stderr)
 		return 1
 	}
 	fmt.Fprintf(stdout, "Backup     : %s\n", *dir)
@@ -557,7 +660,8 @@ func cmdStage1(args []string, stdout, stderr io.Writer) int {
 	client := o.client()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := probeStockTarget(ctx, lang, client, stderr); err != nil {
+	probeRep, err := probeStockTarget(ctx, lang, client, stderr)
+	if err != nil {
 		fmt.Fprintf(stderr, trLang(lang,
 			"FEHLER: Zielprüfung: %v\n",
 			"ERROR: target check: %v\n"), err)
@@ -572,6 +676,7 @@ func cmdStage1(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	if preflight.Status != stage1.StatusPreflightOK {
+		emitCLISupportReport(ctx, lang, client, probeRep, filepath.Dir(*backupDir), "stage1-preflight", preflight.Summary, stdout, stderr)
 		return 1
 	}
 	if *mode == stage1.ModePreflight {

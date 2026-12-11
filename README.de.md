@@ -16,7 +16,7 @@ Für eine serielle Wiederherstellung oder falls deine Originalfirmware die Facto
 
 Die Hardware-Revision steht auf dem Aufkleber an der Unterseite des Routers, und die Firmwareversion lässt sich in der Original-Oberfläche unter http://192.168.0.1 nachsehen. Die Verbindungsprüfung in mf289f-flasher liest `cr_version`, warnt bei anderen Builds als Vodafone DE "CR_VDFDEMF289FV1.0.0B08" und lässt dich selbst entscheiden, ob du es versuchst — der CLI-Wizard fragt ausdrücklich nach, und die Web-UI markiert den Build als ungetestet. Falls deine Firmware die Factory-API nicht bietet oder die Hardware-/Secure-Boot-Prüfungen fehlschlagen, nutze die [OpenWrt-Wiki-Anleitung per 3,3-V-UART und TFTP](https://openwrt.org/toh/zte/mf289f).
 
-Wenn du ein Ver.A(T1)-Gerät, eine andere Länder- oder Firmware-Version oder den Flasher unter Windows bzw. macOS testest, hilft ein kurzes Feedback mit der Prüf-/Audit-Ausgabe oder dem Ergebnis als [GitHub-Issue](https://github.com/synistr/zte-mf289f-openwrt/issues), die getestete Abdeckung zu erweitern.
+Wenn du ein Ver.A(T1)-Gerät, eine andere Länder- oder Firmware-Version oder den Flasher unter Windows bzw. macOS testest, hilft ein kurzes Feedback mit der Prüf-/Audit-Ausgabe oder dem Ergebnis als [GitHub-Issue](https://github.com/synistr/zte-mf289f-openwrt/issues), die getestete Abdeckung zu erweitern. Stoppt auf einem ungetesteten Build eine Partitions- oder Preflight-Prüfung, erstellt `mf289f-flasher` automatisch einen bereinigten Read-only-Gerätebericht zum Kopieren für ein GitHub-Issue (jederzeit auch über `./mf289f-flasher report` oder den Button in Schritt 2).
 
 ## Vorab lesen
 
@@ -83,7 +83,7 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o mf289f-flasher ./cmd/mf289f
 ./mf289f-flasher wizard
 ```
 
-Einzelne Go-Unterbefehle wie `root`, `backup`, `stage1`, `stage2`, `verify-initramfs`, `verify-sysupgrade` und `audit-backup` sind in [flasher/README.md](flasher/README.md) beschrieben.
+Einzelne Go-Unterbefehle wie `root`, `report`, `backup`, `stage1`, `stage2`, `verify-initramfs`, `verify-sysupgrade` und `audit-backup` sind in [flasher/README.md](flasher/README.md) beschrieben.
 
 ### Lieber minimale, schnell prüfbare Skripte?
 

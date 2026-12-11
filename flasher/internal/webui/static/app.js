@@ -160,6 +160,7 @@
         "Verbinde diesen PC mit dem WLAN oder LAN des Routers. Das Tool prüft die Originalfirmware und den Root-Zugriff und erstellt danach das komplette Backup ohne manuelle Befehle.",
       "s2.probeBtn": "Router und Root-Zugriff prüfen",
       "s2.autoStart": "Backup automatisch erstellen",
+      "s2.supportBtn": "Support-Bericht erstellen",
       "s2.autoDetails":
         "Falls TCP 3535 im Normalmodus (<code>fac_mode=0</code>) noch geschlossen ist, aktiviert das Tool zuerst den Factory-Modus über die unauthentifizierte Stock-Web-API (<code>CHANGE_MODE</code>). Danach liest Opcode <code>0xe6</code> auf <code>chkSvr</code> (TCP 3535) <code>cr_version</code> (warnt bei ungetesteten Builds statt zu blockieren) und <code>0xd1</code> führt ein kurzes <code>curl|sh</code> als root aus. Ausgaben laufen über einen temporären HTTP-Rückkanal mit zufälligem Token; MTD-, UBI- und Secure-Boot-Prüfungen bleiben aktiv und es wird kein dauerhafter Dienst installiert.",
       "s2.relayNote":
@@ -266,6 +267,12 @@
       "log.autoScroll": "Auto-Scroll",
       "log.collapse": "Einklappen",
       "log.expand": "Ausklappen",
+      "support.title": "Gerätebericht für GitHub-Issue",
+      "support.desc":
+        "Nur lesend gesammelt. Es wurde nichts auf den Flash geschrieben, und MAC-Adressen, IMEI, Passwörter sowie ART-Kalibrierungsdaten sind ausgeschlossen.",
+      "support.copyBtn": "Für GitHub kopieren",
+      "support.openIssue": "GitHub-Issue öffnen",
+      "support.savedAs": "Gespeichert unter: {path}",
 
       "rep.file": "Datei",
       "rep.firmware": "Originalfirmware",
@@ -503,6 +510,7 @@
         "Connect this PC to the router over Wi-Fi or LAN. The tool checks the stock firmware and root access, then creates the full backup without manual commands.",
       "s2.probeBtn": "Check router and root access",
       "s2.autoStart": "Create backup automatically",
+      "s2.supportBtn": "Create support report",
       "s2.autoDetails":
         "If TCP 3535 is closed in normal mode (<code>fac_mode=0</code>), the tool first enables factory mode via the unauthenticated stock web API (<code>CHANGE_MODE</code>). It then reads <code>cr_version</code> on <code>chkSvr</code> (TCP 3535) via read-only opcode <code>0xe6</code> (warning on untested builds instead of blocking) and uses <code>0xd1</code> to run a short <code>curl|sh</code> as root. Output returns through a temporary HTTP listener with a random token; MTD, UBI, and Secure Boot checks remain enforced and no persistent service is installed.",
       "s2.relayNote":
@@ -609,6 +617,12 @@
       "log.autoScroll": "Auto-scroll",
       "log.collapse": "Collapse",
       "log.expand": "Expand",
+      "support.title": "Device Support Report for GitHub Issue",
+      "support.desc":
+        "Collected read-only. Nothing was written to flash, and MAC addresses, IMEI, passwords, and raw ART calibration data are excluded.",
+      "support.copyBtn": "Copy for GitHub",
+      "support.openIssue": "Open GitHub Issue",
+      "support.savedAs": "Saved to: {path}",
 
       "rep.file": "File",
       "rep.firmware": "Stock firmware",
@@ -1119,6 +1133,24 @@
       setStatus($("stockRootBadge"), t("status.open"), "muted");
       $("stockRootReport").classList.add("hidden");
     }
+    $("btnSupportReport").disabled = st.busy;
+
+    if (st.support_report && st.support_report.markdown) {
+      const sr = st.support_report;
+      $("supportReportText").textContent = sr.markdown;
+      if (sr.issue_url) {
+        $("supportReportIssueLink").href = sr.issue_url;
+      }
+      if (sr.saved_path) {
+        $("supportReportSaved").textContent = t("support.savedAs", { path: sr.saved_path });
+        $("supportReportSaved").classList.remove("hidden");
+      } else {
+        $("supportReportSaved").classList.add("hidden");
+      }
+      $("supportReportCard").classList.remove("hidden");
+    } else {
+      $("supportReportCard").classList.add("hidden");
+    }
 
     if (st.backup_relay) {
       $("backupRelayBox").classList.remove("hidden");
@@ -1567,6 +1599,9 @@
     });
     $("btnStockProbe").addEventListener("click", () =>
       apiPost("/api/stock/probe", getStockConn("backupRouterIP", "backupLocalIP")).catch(() => {})
+    );
+    $("btnSupportReport").addEventListener("click", () =>
+      apiPost("/api/stock/support-report", getStockConn("backupRouterIP", "backupLocalIP")).catch(() => {})
     );
     $("btnBackupAutoStart").addEventListener("click", () =>
       apiPost("/api/backup/auto/start", {

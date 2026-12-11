@@ -661,3 +661,13 @@ input:focus { outline: none; border-color: var(--primary); }
 }
 .toast.ok { border-color: var(--ok); }
 .toast.error { border-color: var(--danger); background: #3b1318; }
+
+.support-card {
+  margin-top: 16px;
+  border-color: rgba(245, 158, 11, 0.45);
+}
+.support-codebox {
+  max-height: 280px;
+  overflow: auto;
+  white-space: pre;
+}
