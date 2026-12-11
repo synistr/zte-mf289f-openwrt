@@ -236,18 +236,36 @@ func TestProbeChecksExactFirmwareAndRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !rep.Root || rep.Firmware != SupportedFirmware || rep.Transport != "chksvr-root" {
+	if !rep.Root || rep.Firmware != SupportedFirmware || !rep.VerifiedFirmware || rep.Transport != "chksvr-root" {
 		t.Fatalf("unexpected probe report: %+v", rep)
 	}
 }
 
-func TestProbeRejectsOtherFirmwareBeforeInjection(t *testing.T) {
-	fake := startFakeChkSvr(t, "CR_VDFDEMF289FV1.0.0B07", func(script string) ([]byte, int, error) {
-		return nil, 0, fmt.Errorf("injection must not run for unsupported firmware")
+func TestProbeAllowsUntestedFirmwareWithFlag(t *testing.T) {
+	const otherFW = "CR_OTHER_DEVICE_V1.0.0B01"
+	fake := startFakeChkSvr(t, otherFW, func(script string) ([]byte, int, error) {
+		return []byte("uid=0(admin) gid=0(admin)\n"), 0, nil
 	})
-	_, err := testClient(fake.port).Probe(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "unsupported stock firmware") {
-		t.Fatalf("expected firmware rejection, got %v", err)
+	rep, err := testClient(fake.port).Probe(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rep.Root || rep.Firmware != otherFW || rep.VerifiedFirmware {
+		t.Fatalf("expected untested firmware probe report, got %+v", rep)
+	}
+}
+
+func TestProbeAcceptsVodafoneITB10(t *testing.T) {
+	const itB10 = "CR_VDFITMF289F1V1.0.0B10"
+	fake := startFakeChkSvr(t, itB10, func(script string) ([]byte, int, error) {
+		return []byte("uid=0(admin) gid=0(admin)\n"), 0, nil
+	})
+	rep, err := testClient(fake.port).Probe(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rep.Root || rep.Firmware != itB10 || rep.VerifiedFirmware {
+		t.Fatalf("unexpected IT B10 probe report: %+v", rep)
 	}
 }
 
@@ -395,7 +413,7 @@ func TestProbeAutoEnablesFactoryModeViaHTTPAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !rep.Root || rep.Firmware != SupportedFirmware {
+	if !rep.Root || rep.Firmware != SupportedFirmware || !rep.VerifiedFirmware {
 		t.Fatalf("unexpected probe report: %+v", rep)
 	}
 	mu.Lock()
@@ -405,24 +423,41 @@ func TestProbeAutoEnablesFactoryModeViaHTTPAPI(t *testing.T) {
 	}
 }
 
-func TestAutoEnableRejectsUnsupportedFirmwareBeforeChangeMode(t *testing.T) {
+func TestAutoEnableAllowsOtherFirmwareViaHTTPAPI(t *testing.T) {
 	chkPort := reserveFreePort(t)
-	var postSeen bool
+	waInner := "BD_VDFITMF289F1V1.0.0B01"
+	crVer := "CR_VDFITMF289F1V1.0.0B01"
+	rd := "abcdef0123456789"
+	wantAD := md5Hex(md5Hex(waInner+crVer) + rd)
 
+	var postSeen bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/goform/goform_get_cmd_process":
 			switch r.URL.Query().Get("cmd") {
 			case "wa_inner_version":
-				_ = json.NewEncoder(w).Encode(map[string]string{"wa_inner_version": "BD_OTHER"})
+				_ = json.NewEncoder(w).Encode(map[string]string{"wa_inner_version": waInner})
 			case "cr_version":
-				_ = json.NewEncoder(w).Encode(map[string]string{"cr_version": "CR_VDFITMF289F1V1.0.0B01"})
+				_ = json.NewEncoder(w).Encode(map[string]string{"cr_version": crVer})
+			case "RD":
+				_ = json.NewEncoder(w).Encode(map[string]string{"RD": rd})
 			default:
 				http.Error(w, "unexpected cmd", http.StatusBadRequest)
 			}
-		case r.Method == http.MethodPost:
+		case r.Method == http.MethodPost && r.URL.Path == "/goform/goform_set_cmd_process":
+			if err := r.ParseForm(); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if r.FormValue("goformId") != "CHANGE_MODE" || r.FormValue("change_mode") != "1" || r.FormValue("AD") != wantAD {
+				_ = json.NewEncoder(w).Encode(map[string]string{"result": "failure"})
+				return
+			}
 			postSeen = true
-			http.Error(w, "CHANGE_MODE must not be called", http.StatusInternalServerError)
+			startFakeChkSvrOnPort(t, chkPort, crVer, func(script string) ([]byte, int, error) {
+				return []byte("uid=0(admin) gid=0(admin)\n"), 0, nil
+			})
+			_ = json.NewEncoder(w).Encode(map[string]string{"result": "success"})
 		default:
 			http.NotFound(w, r)
 		}
@@ -436,11 +471,14 @@ func TestAutoEnableRejectsUnsupportedFirmwareBeforeChangeMode(t *testing.T) {
 		HTTPPort:       srv.Listener.Addr().(*net.TCPAddr).Port,
 		CommandTimeout: 5 * time.Second,
 	})
-	_, err := client.Probe(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "unsupported stock firmware") {
-		t.Fatalf("expected unsupported firmware error, got %v", err)
+	rep, err := client.Probe(context.Background())
+	if err != nil {
+		t.Fatal(err)
 	}
-	if postSeen {
-		t.Fatalf("CHANGE_MODE POST must not run on unsupported firmware")
+	if !postSeen {
+		t.Fatalf("expected CHANGE_MODE POST on untested firmware")
+	}
+	if !rep.Root || rep.Firmware != crVer || rep.VerifiedFirmware {
+		t.Fatalf("unexpected probe report: %+v", rep)
 	}
 }

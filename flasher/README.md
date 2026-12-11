@@ -1,12 +1,12 @@
 # mf289f-flasher
 
-Cross-platform Go application for migrating the Vodafone DE B08 ZTE MF289F Ver.A(T2) to OpenWrt. It compiles to a single static binary for Linux, macOS, and Windows with zero external runtime dependencies: no Python, no dumpimage, and no external SSH client.
+Cross-platform Go application for migrating the ZTE MF289F to OpenWrt (live-verified on Vodafone DE B08 Ver.A(T2)). It compiles to a single static binary for Linux, macOS, and Windows with zero external runtime dependencies: no Python, no dumpimage, and no external SSH client.
 
 The embedded local Web UI automatically switches between German and English based on the browser language, with a manual "DE / EN" toggle in the header. For terminal-only use, `./mf289f-flasher wizard` provides the same guided 5-step workflow and safety gates directly in the CLI. It auto-detects German or English from your locale, and you can override that with `--lang en` or `--lang de`.
 
 ## Safety checks and workflow
 
-- **Automatic stock root access:** Implements the live-verified Vodafone DE B08 chkSvr transport directly in Go. A read-only 0xe6 request first requires exactly "CR_VDFDEMF289FV1.0.0B08". The confirmed 0xd1 injection then runs a short `curl|sh` command as root, returning output through a temporary random-token HTTP callback on the PC. No SSH server, Python, helper file, or persistent service is required on the router.
+- **Automatic stock root access:** Implements the discovered ZTE MF289F factory-mode and chkSvr root transport directly in Go. If TCP 3535 is closed in normal mode (`fac_mode=0`), it enables factory mode automatically via the unauthenticated stock web API (`CHANGE_MODE`) without rebooting and waits for chkSvr to start. A read-only 0xe6 request reads `cr_version`: Vodafone DE "CR_VDFDEMF289FV1.0.0B08" is live-verified, while untested builds warn instead of blocking so the user can choose to continue (with an explicit confirmation prompt in `wizard` and an untested badge in the Web UI). Opcode 0xd1 then runs a temporary root command and returns output through a short-lived random-token HTTP callback on the PC. No admin password, SSH server, Python, helper file, or persistent service is required on the router.
 - **Inverted MTD guard:** Validates that mtd9 is "0:ART" on stock or "ART" on OpenWrt, mtd10 is "mac", mtd17 is "rootfs" with size 0x01d00000, and ubi0 is attached to mtd17. It never modifies SPI-NOR partitions mtd0 to mtd7, mtd9, mtd10, mtd12, or the Snapdragon X24 modem.
 - **DE B08 U-Boot 2012.07 FIT verifier:** Requires raw FIT magic 0xd00dfeed, configuration `config@ap.dk04.1-c1`, load and entry address 0x80208000, and only crc32, sha1, or md5 hashes. It rejects sha256 hashes and external ramdisk-1 overlays, and supports both OpenWrt 25.12.x and 24.10.x.
 - **Step 1, Images:** Lets you choose the OpenWrt version, download the official initramfs-zImage.itb with upstream sha256sums verification, build a custom squashfs-sysupgrade.bin via OpenWrt ASU with race-free Wi-Fi and 4-core speed tuning enabled by default, or upload and verify local files.
@@ -64,7 +64,7 @@ The server binds to loopback only at http://127.0.0.1:18289 by default, protects
 # Start Web UI on custom loopback address or workspace directory
 ./mf289f-flasher --addr 127.0.0.1:18289 --workdir ./mf289f-workspace --no-browser
 
-# Run a root command directly on stock DE B08 through chkSvr (default command: id)
+# Run a root command directly on stock firmware through chkSvr (default command: id)
 ./mf289f-flasher root
 ./mf289f-flasher root 'uname -a; cat /proc/mtd'
 ./mf289f-flasher root --output mtd06.bin 'cat /dev/mtdblock6'
@@ -93,7 +93,7 @@ Flag summary:
 - **`stage2` command:** Accepts `--mode`, `--image`, `--confirm`, `--ssh-host`, `--ssh-port`, `--ssh-user`, `--ssh-password`, and `--timeout`.
 - **Language and networking:** Single-step CLI commands follow your system locale or `MF289F_LANG=en|de`. Your PC and router must be able to reach each other over the stock LAN. The `--local-ip` address is auto-detected normally, so set it explicitly only if multiple interfaces or a VPN are active, and make sure your firewall allows the temporary callback from the router. Stage 1 never reboots automatically.
 
-The standalone Python helper [mf289f_root.py](../scripts/mf289f_root.py) offers the same single-command payload and source-IP and token callback checks for users who prefer a script. It connects directly by default and supports `--local-ip` plus an optional SSH relay via `--relay <ssh-host>`.
+The standalone Python helper [mf289f_root.py](../scripts/mf289f_root.py) offers the same auto-factory activation, non-blocking firmware warning, single-command transport, and source-IP/token callback checks for users who prefer a script. It connects directly by default and supports `--local-ip` plus an optional SSH relay via `--relay <ssh-host>`.
 
 ### Cross-compile binaries
 
@@ -115,6 +115,6 @@ go test -race -v ./...
 
 Test coverage across packages:
 
-- **Stock root transport in internal/stockroot:** Emulates the exact 2049-byte request and 1025-byte response protocol, rejects the wrong firmware before injection, verifies binary output and hashes, and executes a real shell script with chunked curl output.
-- **CLI and wizard in cmd/mf289f-flasher:** Covers the guided wizard flow, local Buildroot Wi-Fi initramfs selection, Stage 1 to Stage 2 wait and retry handoff, post-install settle retries, `--from` resume paths, safe abort before any Stage 1 write without confirmation, and `stage1` and `stage2` flag safety gates.
+- **Stock root transport in internal/stockroot:** Emulates the exact 2049-byte request and 1025-byte response protocol, auto-enables factory mode via `CHANGE_MODE` when TCP 3535 is closed, flags untested builds with `VerifiedFirmware=false` instead of blocking, verifies binary output and hashes, and executes a real shell script with chunked curl output.
+- **CLI and wizard in cmd/mf289f-flasher:** Covers the guided wizard flow, untested-firmware warning and confirmation prompt (decline-to-abort and confirm-to-continue), local Buildroot Wi-Fi initramfs selection, Stage 1 to Stage 2 wait and retry handoff, post-install settle retries, `--from` resume paths, safe abort before any Stage 1 write without confirmation, and `stage1` and `stage2` flag safety gates.
 - **Web UI API in internal/webui:** Covers the automatic root probe, Stage 1 gates, execution results, and reboot authorization.

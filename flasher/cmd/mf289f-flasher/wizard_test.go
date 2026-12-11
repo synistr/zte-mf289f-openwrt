@@ -20,14 +20,22 @@ import (
 type wizardFakeStock struct {
 	probeCalls int
 	runCalls   int
+	firmware   string
 }
 
 func (f *wizardFakeStock) Mode() string { return "mock-chksvr" }
 func (f *wizardFakeStock) Probe(ctx context.Context) (*stockroot.ProbeReport, error) {
 	f.probeCalls++
+	fw := f.firmware
+	if fw == "" {
+		fw = stockroot.SupportedFirmware
+	}
 	return &stockroot.ProbeReport{
-		RouterIP: "192.168.0.1", Firmware: stockroot.SupportedFirmware,
-		Identity: "uid=0(admin) gid=0(admin)", Root: true,
+		RouterIP:         "192.168.0.1",
+		Firmware:         fw,
+		VerifiedFirmware: stockroot.IsVerifiedFirmware(fw),
+		Identity:         "uid=0(admin) gid=0(admin)",
+		Root:             true,
 	}, nil
 }
 func (f *wizardFakeStock) Run(ctx context.Context, cmd string) (*transport.ShellResult, error) {
@@ -540,5 +548,57 @@ func TestWizardLocalOfficialInitramfsUsesEthernetGuidance(t *testing.T) {
 	out := tr.stdout.String()
 	if !strings.Contains(out, "per Ethernet-Kabel direkt mit dem LAN-Port") || strings.Contains(out, "temporären Setup-WLAN") {
 		t.Fatalf("expected Ethernet LAN handoff instructions for non-Wi-Fi local initramfs, got:\n%s", out)
+	}
+}
+
+func TestWizardUntestedFirmwarePromptsAndAllowsContinueOrAbort(t *testing.T) {
+	abortInput := strings.Join([]string{
+		"",   // router IP
+		"",   // local IP
+		"no", // decline untested firmware
+		"",
+	}, "\n")
+	trAbort := newWizardTestRunWithOpts(t, wizardOptions{
+		fromStep:       "stage1",
+		lang:           "en",
+		initramfsPath:  "initramfs.itb",
+		sysupgradePath: "sysupgrade.bin",
+		backupDir:      "existing-backup",
+	}, abortInput)
+	trAbort.stock.firmware = "CR_VDFITMF289F1V1.0.0B10"
+	if err := trAbort.app.execute(context.Background()); err == nil || !strings.Contains(err.Error(), "Aborted due to untested stock firmware") {
+		t.Fatalf("expected abort on declined untested firmware, got %v", err)
+	}
+	if len(trAbort.stage1Mode) != 0 {
+		t.Fatalf("stage1 must not run when untested firmware is declined: %v", trAbort.stage1Mode)
+	}
+
+	contInput := strings.Join([]string{
+		"",    // backup: create automatically
+		"",    // router IP
+		"",    // local IP
+		"yes", // confirm untested firmware once
+		"yes", // Stage 1 write
+		"yes", // Stage 1 reboot
+		"",    // Enter after reboot
+		"yes", // Stage 2 flash
+		"no",  // Watchcat optional
+		"",
+	}, "\n")
+	trCont := newWizardTestRunWithOpts(t, wizardOptions{
+		fromStep:       "backup",
+		lang:           "en",
+		initramfsPath:  "initramfs.itb",
+		sysupgradePath: "sysupgrade.bin",
+	}, contInput)
+	trCont.stock.firmware = "CR_VDFITMF289F1V1.0.0B10"
+	if err := trCont.app.execute(context.Background()); err != nil {
+		t.Fatalf("expected wizard to continue after user confirmed untested firmware: %v\nstdout=%s\nstderr=%s", err, trCont.stdout.String(), trCont.stderr.String())
+	}
+	if !strings.Contains(trCont.stderr.String(), "WARNING: untested stock firmware") {
+		t.Fatalf("expected untested firmware warning on stderr, got:\n%s", trCont.stderr.String())
+	}
+	if strings.Count(trCont.stdout.String(), "Continue anyway and attempt on this untested firmware?") != 1 {
+		t.Fatalf("expected untested firmware prompt exactly once, got:\n%s", trCont.stdout.String())
 	}
 }

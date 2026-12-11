@@ -68,9 +68,10 @@ type wizardApp struct {
 	stockFactory      func(stockroot.Config) stockroot.Executor
 	sshFactory        func(transport.SSHConfig) stage2.SSHExecutor
 	hooks             wizardHooks
-	stockClient       stockroot.Executor
-	sshClient         stage2.SSHExecutor
-	usedBuildrootWiFi bool
+	stockClient               stockroot.Executor
+	sshClient                 stage2.SSHExecutor
+	usedBuildrootWiFi         bool
+	untestedFirmwareConfirmed bool
 }
 
 func parseWizardStartStep(raw string) (int, error) {
@@ -313,7 +314,30 @@ func (w *wizardApp) probeStock(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	w.log("stockroot", fmt.Sprintf(w.tr("%s bestätigt: %s", "%s confirmed: %s"), rep.Firmware, rep.Identity))
+	if rep.VerifiedFirmware {
+		w.log("stockroot", fmt.Sprintf(w.tr("%s bestätigt: %s", "%s confirmed: %s"), rep.Firmware, rep.Identity))
+		return nil
+	}
+	w.log("stockroot", fmt.Sprintf(w.tr(
+		"WARNUNG: Ungetestete Originalfirmware %q (%s). Live geprüft wurde bisher nur %s auf Ver.A(T2); MTD-, UBI- und Secure-Boot-Prüfungen laufen vor jedem Schreibzugriff weiter.",
+		"WARNING: untested stock firmware %q (%s). Only %s on Ver.A(T2) has been live-verified; MTD, UBI, and Secure Boot checks still run before any write.",
+	), rep.Firmware, rep.Identity, stockroot.SupportedFirmware))
+	if !w.untestedFirmwareConfirmed {
+		ok, confirmErr := w.confirm(w.tr(
+			"Trotzdem fortfahren und den Ablauf auf dieser ungetesteten Firmware versuchen?",
+			"Continue anyway and attempt on this untested firmware?",
+		))
+		if confirmErr != nil {
+			return confirmErr
+		}
+		if !ok {
+			return errors.New(w.tr(
+				"Abgebrochen wegen ungetesteter Originalfirmware",
+				"Aborted due to untested stock firmware",
+			))
+		}
+		w.untestedFirmwareConfirmed = true
+	}
 	return nil
 }
 

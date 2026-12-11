@@ -301,6 +301,7 @@ func TestStrictBackendSafetyGatesAndUploads(t *testing.T) {
 }
 
 type fakeStockExec struct {
+	firmware string
 	stageOut string
 	stageRC  int
 	runs     []string
@@ -311,12 +312,17 @@ func (f *fakeStockExec) Stream(ctx context.Context, cmd string, dst io.Writer) (
 	return &transport.ShellResult{}, nil
 }
 func (f *fakeStockExec) Probe(ctx context.Context) (*stockroot.ProbeReport, error) {
+	fw := f.firmware
+	if fw == "" {
+		fw = stockroot.SupportedFirmware
+	}
 	return &stockroot.ProbeReport{
-		RouterIP:  "127.0.0.1",
-		Firmware:  stockroot.SupportedFirmware,
-		Identity:  "uid=0(admin) gid=0(admin)",
-		Root:      true,
-		Transport: "mock-chksvr",
+		RouterIP:         "127.0.0.1",
+		Firmware:         fw,
+		VerifiedFirmware: stockroot.IsVerifiedFirmware(fw),
+		Identity:         "uid=0(admin) gid=0(admin)",
+		Root:             true,
+		Transport:        "mock-chksvr",
 	}, nil
 }
 func (f *fakeStockExec) Run(ctx context.Context, cmd string) (*transport.ShellResult, error) {
@@ -348,7 +354,7 @@ func TestStockRootProbeAndAutomaticStage1API(t *testing.T) {
 		t.Fatalf("stock probe failed: %d %s", rec.Code, rec.Body.String())
 	}
 	snap := waitIdle(t, st)
-	if !snap.Gates.StockRootReady || snap.StockRoot == nil || !snap.StockRoot.Root {
+	if !snap.Gates.StockRootReady || snap.StockRoot == nil || !snap.StockRoot.Root || !snap.StockRoot.VerifiedFirmware {
 		t.Fatalf("expected verified stock root state: %+v", snap)
 	}
 

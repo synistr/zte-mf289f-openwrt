@@ -318,7 +318,7 @@
           <div id="stockRootReport" class="report-box hidden"></div>
           <details class="tech-details">
             <summary><svg class="details-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg><span data-i18n="common.moreDetails">Weitere Details</span></summary>
-            <p class="muted small" data-i18n-html="s2.autoDetails">Nutzt die auf Vodafone DE B08 bestätigte Command-Injection im unauthentifizierten Werkdienst <code>chkSvr</code> auf TCP 3535. Opcode <code>0xe6</code> prüft zuerst exakt <code>CR_VDFDEMF289FV1.0.0B08</code>, danach führt <code>0xd1</code> ein kurzes <code>curl|sh</code> als root aus. Ausgaben laufen über einen temporären HTTP-Rückkanal mit zufälligem Token. Es wird kein dauerhafter Dienst installiert.</p>
+            <p class="muted small" data-i18n-html="s2.autoDetails">Falls TCP 3535 im Normalmodus (<code>fac_mode=0</code>) noch geschlossen ist, aktiviert das Tool zuerst den Factory-Modus über die unauthentifizierte Stock-Web-API (<code>CHANGE_MODE</code>). Danach liest Opcode <code>0xe6</code> auf <code>chkSvr</code> (TCP 3535) <code>cr_version</code> (warnt bei ungetesteten Builds statt zu blockieren) und <code>0xd1</code> führt ein kurzes <code>curl|sh</code> als root aus. Ausgaben laufen über einen temporären HTTP-Rückkanal mit zufälligem Token; MTD-, UBI- und Secure-Boot-Prüfungen bleiben aktiv und es wird kein dauerhafter Dienst installiert.</p>
           </details>
         </div>
 

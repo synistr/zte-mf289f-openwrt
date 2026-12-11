@@ -243,7 +243,7 @@ func (s *AppState) savePersistedLocked() {
 
 func (s *AppState) computeGatesLocked() Gates {
 	g := Gates{}
-	g.StockRootReady = s.stockRoot != nil && s.stockRoot.Root && s.stockRoot.Firmware == stockroot.SupportedFirmware
+	g.StockRootReady = s.stockRoot != nil && s.stockRoot.Root
 	g.ImagesReady = s.initramfs != nil && s.sysupgrade != nil
 	g.BackupReady = s.backupManifest != nil &&
 		s.backupManifest.Verified &&

@@ -606,10 +606,17 @@ func (s *Server) handleStockProbe(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.recordStockRoot(rep)
-		s.State.Log("ok", "stockroot", fmt.Sprintf(tr(en,
-			"%s bestätigt, Root-Zugriff aktiv: %s",
-			"%s confirmed, root access active: %s",
-		), rep.Firmware, rep.Identity))
+		if rep.VerifiedFirmware {
+			s.State.Log("ok", "stockroot", fmt.Sprintf(tr(en,
+				"%s bestätigt, Root-Zugriff aktiv: %s",
+				"%s confirmed, root access active: %s",
+			), rep.Firmware, rep.Identity))
+		} else {
+			s.State.Log("warn", "stockroot", fmt.Sprintf(tr(en,
+				"Ungetestete Firmware %q, Root-Zugriff aktiv: %s. Live geprüft wurde nur %s; du kannst trotzdem fortfahren, die MTD-, UBI- und Secure-Boot-Prüfungen bleiben aktiv.",
+				"Untested firmware %q, root access active: %s. Only %s was live-verified; you can still continue, and MTD, UBI, and Secure Boot checks remain enforced.",
+			), rep.Firmware, rep.Identity, stockroot.SupportedFirmware))
+		}
 		s.State.finishTask(nil)
 	}()
 	writeJSON(w, http.StatusAccepted, map[string]any{"started": true})
@@ -650,6 +657,12 @@ func (s *Server) handleBackupAutoStart(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.recordStockRoot(rep)
+		if !rep.VerifiedFirmware {
+			s.State.Log("warn", "stockroot", fmt.Sprintf(tr(en,
+				"Ungetestete Firmware %q (live geprüft nur auf %s); fahre mit Backup und Hardware-Prüfungen fort.",
+				"Untested firmware %q (live-verified only on %s); continuing with backup and hardware checks.",
+			), rep.Firmware, stockroot.SupportedFirmware))
+		}
 		manifest, bErr := backup.RunRelayBackup(ctx, client, cfg.LocalIP, cfg.RouterIP, dir,
 			func(p backup.Progress) {
 				s.State.mu.Lock()
@@ -1037,6 +1050,12 @@ func (s *Server) handleStage1AutoRun(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.recordStockRoot(rep)
+		if !rep.VerifiedFirmware {
+			s.State.Log("warn", "stockroot", fmt.Sprintf(tr(en,
+				"Ungetestete Firmware %q (live geprüft nur auf %s); MTD-, UBI- und Secure-Boot-Prüfungen bleiben aktiv.",
+				"Untested firmware %q (live-verified only on %s); MTD, UBI, and Secure Boot checks remain enforced.",
+			), rep.Firmware, stockroot.SupportedFirmware))
+		}
 		res, runErr := stage1.RunRelay(ctx, client, cfg.LocalIP, cfg.RouterIP, req.Mode, itbPath, itbMD5,
 			func(line string) {
 				lvl := "info"

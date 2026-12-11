@@ -295,10 +295,17 @@ func probeStockTarget(ctx context.Context, lang string, client *stockroot.Client
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(stderr, trLang(lang,
-		"[mf289f] %s bei %s bestätigt: %s\n",
-		"[mf289f] Confirmed %s at %s: %s\n"),
-		rep.Firmware, rep.RouterIP, rep.Identity)
+	if rep.VerifiedFirmware {
+		fmt.Fprintf(stderr, trLang(lang,
+			"[mf289f] %s bei %s bestätigt: %s\n",
+			"[mf289f] Confirmed %s at %s: %s\n"),
+			rep.Firmware, rep.RouterIP, rep.Identity)
+	} else {
+		fmt.Fprintf(stderr, trLang(lang,
+			"[mf289f] WARNUNG: Ungetestete Firmware %q bei %s (%s) — live geprüft wurde nur %s; fahre fort (MTD/UBI/FIT-Prüfungen bleiben aktiv)\n",
+			"[mf289f] WARNING: untested firmware %q at %s (%s) — only %s was live-verified; continuing (MTD/UBI/FIT checks remain active)\n"),
+			rep.Firmware, rep.RouterIP, rep.Identity, stockroot.SupportedFirmware)
+	}
 	return nil
 }
 
@@ -334,12 +341,11 @@ func cmdRoot(args []string, stdout, stderr io.Writer) int {
 			"ERROR: target check: %v\n"), err)
 		return 1
 	}
-	if firmware != stockroot.SupportedFirmware {
+	if !stockroot.IsVerifiedFirmware(firmware) {
 		fmt.Fprintf(stderr, trLang(lang,
-			"FEHLER: Nicht unterstützte Firmware %q, erwartet %s\n",
-			"ERROR: unsupported firmware %q, expected %s\n"),
+			"[mf289f] WARNUNG: Ungetestete Firmware %q (live geprüft nur auf %s); fahre fort\n",
+			"[mf289f] WARNING: untested firmware %q (live-verified only on %s); continuing\n"),
 			firmware, stockroot.SupportedFirmware)
-		return 1
 	}
 
 	dst := stdout

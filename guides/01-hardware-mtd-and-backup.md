@@ -53,7 +53,7 @@ On stock Linux 3.14.77, gluebi also exposes the two UBI volumes inside mtd17 dyn
 
 ## 3. Full read-only backup of mtd0 to mtd19, 130 MiB
 
-Before modifying any flash partition, dump all 20 partitions and verify every single file. [mf289f-flasher](../flasher/README.md) automates this in Step 2 through the Web UI, the guided CLI wizard, or `mf289f-flasher backup`: it verifies the exact stock firmware through read-only chkSvr opcode 0xe6, opens root access through the confirmed 0xd1 injection, and streams the partitions to the PC. If you prefer minimal standalone tooling instead of the Go binary, use [scripts/mf289f_root.py](../scripts/mf289f_root.py) below (an already open root shell also works).
+Before modifying any flash partition, dump all 20 partitions and verify every single file. [mf289f-flasher](../flasher/README.md) automates this in Step 2 through the Web UI, the guided CLI wizard, or `mf289f-flasher backup`: if TCP 3535 is closed in normal mode, it enables factory mode automatically via the unauthenticated stock web API (`CHANGE_MODE`), reads `cr_version` through read-only chkSvr opcode 0xe6 (warning on untested builds instead of blocking), opens temporary root access through opcode 0xd1, and streams all 20 partitions to the PC. If you prefer minimal standalone tooling instead of the Go binary, use [scripts/mf289f_root.py](../scripts/mf289f_root.py) below (an already open root shell also works).
 
 ### Dump commands
 
@@ -75,7 +75,7 @@ Before modifying any flash partition, dump all 20 partitions and verify every si
 
 ### Manual full backup with `scripts/mf289f_root.py`
 
-On stock Vodafone DE B08 (which has no SSH server), you can run the entire 20-partition backup and dual-read MD5 verification from your PC using only [scripts/mf289f_root.py](../scripts/mf289f_root.py). Pass `--timeout 600` (the default is 60 seconds, which can be too short for 50 MiB mtd19):
+On stock MF289F firmware (which has no SSH server; live-verified on Vodafone DE B08), you can run the entire 20-partition backup and dual-read MD5 verification from your PC using only [scripts/mf289f_root.py](../scripts/mf289f_root.py). Pass `--timeout 600` (the default is 60 seconds, which can be too short for 50 MiB mtd19):
 
 ```bash
 # 1. Read-only MTD and UBI sanity check first (verify mtd9="0:ART", mtd10="mac", mtd17="rootfs")

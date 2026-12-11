@@ -47,6 +47,7 @@
       "status.ready": "Bereit",
       "status.running": "Läuft",
       "status.connected": "Verbunden",
+      "status.connectedUntested": "Verbunden (ungetestet)",
       "status.oneOfTwo": "1 von 2 bereit",
       "status.backupDone": "20 von 20 fertig",
       "status.backupVerified": "20 von 20 geprüft",
@@ -160,7 +161,7 @@
       "s2.probeBtn": "Router und Root-Zugriff prüfen",
       "s2.autoStart": "Backup automatisch erstellen",
       "s2.autoDetails":
-        "Nutzt die auf Vodafone DE B08 bestätigte Command-Injection im unauthentifizierten Werkdienst <code>chkSvr</code> auf TCP 3535. Opcode <code>0xe6</code> prüft zuerst exakt <code>CR_VDFDEMF289FV1.0.0B08</code>, danach führt <code>0xd1</code> ein kurzes <code>curl|sh</code> als root aus. Ausgaben laufen über einen temporären HTTP-Rückkanal mit zufälligem Token. Es wird kein dauerhafter Dienst installiert.",
+        "Falls TCP 3535 im Normalmodus (<code>fac_mode=0</code>) noch geschlossen ist, aktiviert das Tool zuerst den Factory-Modus über die unauthentifizierte Stock-Web-API (<code>CHANGE_MODE</code>). Danach liest Opcode <code>0xe6</code> auf <code>chkSvr</code> (TCP 3535) <code>cr_version</code> (warnt bei ungetesteten Builds statt zu blockieren) und <code>0xd1</code> führt ein kurzes <code>curl|sh</code> als root aus. Ausgaben laufen über einen temporären HTTP-Rückkanal mit zufälligem Token; MTD-, UBI- und Secure-Boot-Prüfungen bleiben aktiv und es wird kein dauerhafter Dienst installiert.",
       "s2.relayNote":
         "Nur falls du bereits eine Root-Shell auf dem Router geöffnet hast: Starte den Backup-Empfänger und führe den angezeigten Befehl dort aus. Alle 20 Dateien werden automatisch auf diesen PC übertragen und geprüft.",
       "s2.relayStart": "Backup-Empfänger starten",
@@ -268,6 +269,8 @@
 
       "rep.file": "Datei",
       "rep.firmware": "Originalfirmware",
+      "rep.untestedFirmwareWarn":
+        "Ungetestete Firmware — live geprüft wurde nur Vodafone DE CR_VDFDEMF289FV1.0.0B08. Du kannst trotzdem fortfahren und Backup sowie Sicherheitsprüfungen versuchen; MTD-Layout-, UBI- und Secure-Boot-Prüfungen bleiben aktiv.",
       "rep.rootAccess": "Root-Zugriff",
       "rep.rootConfirmed": "Bestätigt, uid 0",
       "rep.transport": "Verbindung",
@@ -387,6 +390,7 @@
       "status.ready": "Ready",
       "status.running": "Running",
       "status.connected": "Connected",
+      "status.connectedUntested": "Connected (untested)",
       "status.oneOfTwo": "1 of 2 ready",
       "status.backupDone": "20 of 20 done",
       "status.backupVerified": "20 of 20 verified",
@@ -500,7 +504,7 @@
       "s2.probeBtn": "Check router and root access",
       "s2.autoStart": "Create backup automatically",
       "s2.autoDetails":
-        "Uses the command injection confirmed on Vodafone DE B08 in the unauthenticated <code>chkSvr</code> factory daemon on TCP 3535. Opcode <code>0xe6</code> first requires exactly <code>CR_VDFDEMF289FV1.0.0B08</code>, then <code>0xd1</code> runs a short <code>curl|sh</code> as root. Output returns through a temporary HTTP listener with a random token. No persistent service is installed.",
+        "If TCP 3535 is closed in normal mode (<code>fac_mode=0</code>), the tool first enables factory mode via the unauthenticated stock web API (<code>CHANGE_MODE</code>). It then reads <code>cr_version</code> on <code>chkSvr</code> (TCP 3535) via read-only opcode <code>0xe6</code> (warning on untested builds instead of blocking) and uses <code>0xd1</code> to run a short <code>curl|sh</code> as root. Output returns through a temporary HTTP listener with a random token; MTD, UBI, and Secure Boot checks remain enforced and no persistent service is installed.",
       "s2.relayNote":
         "Only if you already have a root shell open on the router: start the backup receiver and run the generated command there. All 20 files are transferred to this PC and verified automatically.",
       "s2.relayStart": "Start backup receiver",
@@ -608,6 +612,8 @@
 
       "rep.file": "File",
       "rep.firmware": "Stock firmware",
+      "rep.untestedFirmwareWarn":
+        "Untested firmware — live-verified only on Vodafone DE CR_VDFDEMF289FV1.0.0B08. You can still continue and attempt backup and safety checks; MTD layout, UBI, and Secure Boot checks remain enforced.",
       "rep.rootAccess": "Root access",
       "rep.rootConfirmed": "Confirmed, uid 0",
       "rep.transport": "Transport",
@@ -1093,13 +1099,20 @@
 
     if (st.stock_root) {
       const r = st.stock_root;
-      setStatus($("stockRootBadge"), t("status.connected"), "text-ok", true);
+      const untested = r.verified_firmware === false;
+      setStatus(
+        $("stockRootBadge"),
+        untested ? t("status.connectedUntested") : t("status.connected"),
+        untested ? "text-warn" : "text-ok",
+        !untested
+      );
       const box = $("stockRootReport");
-      box.className = "report-box ok";
+      box.className = untested ? "report-box warn" : "report-box ok";
       box.innerHTML = renderKV([
-        [t("rep.firmware"), esc(r.firmware)],
+        [t("rep.firmware"), esc(r.firmware || t("common.unknown"))],
         [t("rep.rootAccess"), esc(r.root ? `${t("rep.rootConfirmed")}: ${r.identity}` : t("common.no"))],
         [t("rep.transport"), esc(`${r.transport}, ${r.router_ip}`)],
+        ...(untested ? [[t("rep.warnings"), esc(t("rep.untestedFirmwareWarn"))]] : []),
       ]);
       box.classList.remove("hidden");
     } else {

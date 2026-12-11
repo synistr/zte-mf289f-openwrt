@@ -1,7 +1,8 @@
-// Package stockroot implements the confirmed Vodafone DE B08 chkSvr root transport.
-// It uses the unauthenticated 0xd1 shell injection only to download a temporary
-// command script. Command output returns over a short-lived, source-restricted
-// HTTP listener. No files or services are installed persistently on the router.
+// Package stockroot implements the ZTE MF289F chkSvr root transport.
+// When chkSvr (TCP 3535) is not yet running, it enables factory mode via the
+// unauthenticated stock HTTP API, then uses the 0xd1 shell injection only to
+// download a temporary command script. Command output returns over a short-lived,
+// source-restricted HTTP listener. No files or services are installed persistently.
 package stockroot
 
 import (
@@ -40,6 +41,13 @@ const (
 	resultTailSize      = 128
 )
 
+// IsVerifiedFirmware reports whether a stock cr_version matches the live-tested
+// Vodafone DE B08 reference build. Other builds are not blocked here; callers
+// warn and let the user choose to continue while MTD/UBI/FIT guards still apply.
+func IsVerifiedFirmware(firmware string) bool {
+	return strings.TrimSpace(firmware) == SupportedFirmware
+}
+
 // Config selects the stock router and the PC address reachable from its LAN.
 type Config struct {
 	RouterIP       string
@@ -55,14 +63,15 @@ type Executor interface {
 	Probe(ctx context.Context) (*ProbeReport, error)
 }
 
-// ProbeReport describes a verified live Vodafone DE B08 root connection.
+// ProbeReport describes a verified live chkSvr root connection.
 type ProbeReport struct {
-	RouterIP  string `json:"router_ip"`
-	Firmware  string `json:"firmware"`
-	Identity  string `json:"identity"`
-	Root      bool   `json:"root"`
-	Transport string `json:"transport"`
-	CheckedAt string `json:"checked_at"`
+	RouterIP         string `json:"router_ip"`
+	Firmware         string `json:"firmware"`
+	VerifiedFirmware bool   `json:"verified_firmware"`
+	Identity         string `json:"identity"`
+	Root             bool   `json:"root"`
+	Transport        string `json:"transport"`
+	CheckedAt        string `json:"checked_at"`
 }
 
 // Client implements transport.Runner and transport.Uploader over chkSvr TCP 3535.
@@ -93,14 +102,13 @@ func NewClient(cfg Config) *Client {
 // Mode identifies this transport in backup manifests and diagnostics.
 func (c *Client) Mode() string { return "chksvr-root" }
 
-// Probe verifies the exact supported firmware and uid 0 before any migration action.
+// Probe reads cr_version via read-only 0xe6 and verifies uid 0 via 0xd1.
+// Untested firmware strings are reported via VerifiedFirmware=false instead of
+// being hard-blocked so users can attempt other MF289F/ZTE builds safely.
 func (c *Client) Probe(ctx context.Context) (*ProbeReport, error) {
 	firmware, err := c.ReadParameter(ctx, "cr_version")
 	if err != nil {
 		return nil, fmt.Errorf("read stock firmware version: %w", err)
-	}
-	if firmware != SupportedFirmware {
-		return nil, fmt.Errorf("unsupported stock firmware %q, expected %s", firmware, SupportedFirmware)
 	}
 	res, err := c.Run(ctx, "id")
 	if err != nil {
@@ -111,12 +119,13 @@ func (c *Client) Probe(ctx context.Context) (*ProbeReport, error) {
 		return nil, fmt.Errorf("chkSvr command did not return uid 0 (exit %d): %s", res.ExitCode, identity)
 	}
 	return &ProbeReport{
-		RouterIP:  c.cfg.RouterIP,
-		Firmware:  firmware,
-		Identity:  identity,
-		Root:      true,
-		Transport: c.Mode(),
-		CheckedAt: time.Now().UTC().Format(time.RFC3339),
+		RouterIP:         c.cfg.RouterIP,
+		Firmware:         firmware,
+		VerifiedFirmware: IsVerifiedFirmware(firmware),
+		Identity:         identity,
+		Root:             true,
+		Transport:        c.Mode(),
+		CheckedAt:        time.Now().UTC().Format(time.RFC3339),
 	}, nil
 }
 
@@ -215,9 +224,6 @@ func (c *Client) EnableFactoryMode(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("read cr_version: %w", err)
 	}
-	if crVersion != SupportedFirmware {
-		return fmt.Errorf("unsupported stock firmware %q, expected %s", crVersion, SupportedFirmware)
-	}
 	rd, err := c.goformGet(httpCtx, httpClient, "RD")
 	if err != nil {
 		return fmt.Errorf("read RD token: %w", err)
@@ -267,9 +273,6 @@ func (c *Client) dialChkSvr(ctx context.Context) (net.Conn, error) {
 	}
 	enableErr := c.EnableFactoryMode(ctx)
 	if enableErr != nil {
-		if strings.Contains(enableErr.Error(), "unsupported stock firmware") {
-			return nil, enableErr
-		}
 		return nil, fmt.Errorf("connect chkSvr %s: %w (auto-enable factory mode failed: %v)", addr, err, enableErr)
 	}
 	waitDeadline := time.Now().Add(6 * time.Second)
