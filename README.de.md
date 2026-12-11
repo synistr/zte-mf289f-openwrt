@@ -1,8 +1,8 @@
-# ZTE MF289F OpenWrt-Flasher & Anleitung
+# ZTE MF289F / MF286D / MF289D / MF297D: OpenWrt-Flasher & Anleitung ohne UART
 
 English version & full technical guides: [README.md](README.md)
 
-Software-Umstieg von der ZTE-Originalfirmware zu dauerhaftem OpenWrt — ohne UART-Adapter, ohne Löten und ohne Öffnen des Gehäuses. Live geprüft auf dem **ZTE MF289F** (Vodafone DE B08, Ver.A(T2)), und über reine Read-only-Geräteberichte aktiv auf dem Weg zu **ZTE MF286D** und weiteren ZTE-LTE-Routern.
+Software-Umstieg von der ZTE-Originalfirmware zu dauerhaftem OpenWrt — ohne UART-Adapter, ohne Löten und ohne Öffnen des Gehäuses. Live geprüft auf dem **ZTE MF289F** (Vodafone DE B08, Ver.A(T2)), mit einsatzbereiten Read-only-Geräteberichten für den **ZTE MF286D** und aktiver Erweiterung auf **MF289D**, **MF297D** sowie weitere ZTE-LTE-Router.
 
 ## Unterstützte Modelle & weitere ZTE-Router
 

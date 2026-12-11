@@ -1,8 +1,8 @@
-# ZTE MF289F OpenWrt Flasher & Guide
+# ZTE MF289F / MF286D / MF289D / MF297D: No-UART OpenWrt Flasher & Guide
 
 Deutsche Version: [README.de.md](README.de.md)
 
-Software-only OpenWrt migration from stock ZTE firmware — no UART adapter, no soldering, and no opening the case. Live-verified on the **ZTE MF289F** (Vodafone DE B08, Ver.A(T2)), and actively expanding to the **ZTE MF286D** and other ZTE LTE routers through read-only device reports.
+Software-only OpenWrt migration from stock ZTE firmware — no UART adapter, no soldering, and no opening the case. Live-verified on the **ZTE MF289F** (Vodafone DE B08, Ver.A(T2)), with read-only device reports ready for the **ZTE MF286D** and actively expanding to **MF289D**, **MF297D**, and other ZTE LTE routers.
 
 ## Supported models & other ZTE routers
 
