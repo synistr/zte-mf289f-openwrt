@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -121,6 +123,11 @@ type fakeRouter struct {
 	release         string
 	mounts          string
 	procMTD         string
+	boardName       string
+	editUBI         func(string) string
+	imageCheck      *transport.ShellResult
+	failRemoval     bool
+	steps           []string
 	badPEBs         int
 	hasStockRootfs  bool
 	permanentUBI    bool
@@ -128,8 +135,6 @@ type fakeRouter struct {
 	failTestRC      int
 	disconnectFlash bool
 	flashSyncFailRC int
-	ubirmvolCalled  bool
-	sysupgradeCalls []string
 	uploaded        map[string][]byte
 }
 
@@ -142,8 +147,9 @@ DISTRIB_REVISION='r29233-443ec4032a'
 DISTRIB_TARGET='ipq40xx/generic'
 DISTRIB_TAINTS=''
 `,
-		mounts:          "rootfs / rootfs rw 0 0\ntmpfs /tmp tmpfs rw 0 0\n",
+		mounts:          "tmpfs / tmpfs rw 0 0\ntmpfs /tmp tmpfs rw 0 0\n",
 		procMTD:         testdata.OpenWrtMTD,
+		boardName:       "zte,mf289f",
 		badPEBs:         0,
 		hasStockRootfs:  true,
 		disconnectFlash: true,
@@ -180,8 +186,8 @@ func (f *fakeRouter) Run(ctx context.Context, cmd string) (*transport.ShellResul
 	switch {
 	case strings.Contains(cmd, "===UNAME===") && strings.Contains(cmd, "===RADIOS==="):
 		out := fmt.Sprintf(
-			"===UNAME===\n%s\n===RELEASE===\n%s\n===MOUNTS===\n%s\n===TMPFREE===\n110000\n===MTD===\n%s\n===RADIOS===\nphy0\nphy1\n===MODEM===\n/dev/cdc-wdm0\n/dev/ttyUSB0\n===USBID===\n19d2:1432\n===DMESG===\nath10k_ahb ok\n",
-			f.uname, f.release, f.mounts, f.procMTD,
+			"===UNAME===\n%s\n===RELEASE===\n%s\n===BOARD===\n%s\n===MOUNTS===\n%s\n===TMPFREE===\n110000\n===MTD===\n%s\n===RADIOS===\nphy0\nphy1\n===MODEM===\n/dev/cdc-wdm0\n/dev/ttyUSB0\n===USBID===\n19d2:1432\n===DMESG===\nath10k_ahb ok\n",
+			f.uname, f.release, f.boardName, f.mounts, f.procMTD,
 		)
 		return &transport.ShellResult{ExitCode: 0, Stdout: out}, nil
 
@@ -194,6 +200,7 @@ func (f *fakeRouter) Run(ctx context.Context, cmd string) (*transport.ShellResul
 		return &transport.ShellResult{ExitCode: 0, Stdout: out}, nil
 
 	case strings.Contains(cmd, "===UBINFO==="):
+		f.steps = append(f.steps, "ubi")
 		avail := int64(24)
 		var vols strings.Builder
 		if f.permanentUBI {
@@ -209,10 +216,14 @@ func (f *fakeRouter) Run(ctx context.Context, cmd string) (*transport.ShellResul
 				avail = 148
 			}
 		}
-		out := fmt.Sprintf("MTD_NUM=17\nBAD_PEBS=%d\nAVAIL_LEBS=%d\nEB_SIZE=126976\n%s===UBINFO===\nubi0 ok\n", f.badPEBs, avail, vols.String())
+		out := fmt.Sprintf("MTD_NUM=17\nBAD_PEBS=%d\nAVAIL_LEBS=%d\nEB_SIZE=126976\nVOL_COUNT=%d\n%s===UBINFO===\nubi0 ok\n", f.badPEBs, avail, strings.Count(vols.String(), "VOL="), vols.String())
+		if f.editUBI != nil {
+			out = f.editUBI(out)
+		}
 		return &transport.ShellResult{ExitCode: 0, Stdout: out}, nil
 
 	case strings.HasPrefix(cmd, "md5sum "):
+		f.steps = append(f.steps, "md5")
 		b := f.uploaded[RemoteSysupgradePath]
 		sum := md5.Sum(b)
 		return &transport.ShellResult{ExitCode: 0, Stdout: hex.EncodeToString(sum[:]) + "  " + RemoteSysupgradePath + "\n"}, nil
@@ -221,20 +232,37 @@ func (f *fakeRouter) Run(ctx context.Context, cmd string) (*transport.ShellResul
 		delete(f.uploaded, RemoteSysupgradePath)
 		return &transport.ShellResult{ExitCode: 0}, nil
 
+	case strings.Contains(cmd, "fwtool_check_image") && strings.Contains(cmd, "fwtool_check_signature"):
+		f.steps = append(f.steps, "fwtool")
+		if f.imageCheck != nil {
+			return f.imageCheck, nil
+		}
+		return &transport.ShellResult{Stdout: "MF289F_IMAGE_OK\n"}, nil
+
 	case cmd == "ubirmvol /dev/ubi0 -N ubi_rootfs":
-		f.ubirmvolCalled = true
+		f.steps = append(f.steps, "remove")
+		if !f.hasStockRootfs || f.failRemoval {
+			return &transport.ShellResult{ExitCode: 1, Stderr: "volume busy"}, nil
+		}
 		f.hasStockRootfs = false
 		return &transport.ShellResult{ExitCode: 0}, nil
 
 	case strings.HasPrefix(cmd, "sysupgrade -T "):
-		f.sysupgradeCalls = append(f.sysupgradeCalls, "test")
+		f.steps = append(f.steps, "test")
+		if cmd != "sysupgrade -T -n "+transport.ShellQuote(RemoteSysupgradePath) {
+			return nil, fmt.Errorf("expected a clean install test, got %q", cmd)
+		}
+		// OpenWrt ipq40xx platform_check_image rejects the stock volume even for -T.
+		if f.hasStockRootfs {
+			return &transport.ShellResult{ExitCode: 1, Stderr: "ubi_rootfs partition is still present.\nImage check failed."}, nil
+		}
 		if f.failTestRC != 0 {
 			return &transport.ShellResult{ExitCode: f.failTestRC, Stderr: "Image check failed"}, nil
 		}
 		return &transport.ShellResult{ExitCode: 0, Stdout: "Image check passed\n"}, nil
 
 	case strings.HasPrefix(cmd, "sysupgrade -n "):
-		f.sysupgradeCalls = append(f.sysupgradeCalls, "flash")
+		f.steps = append(f.steps, "flash")
 		if f.flashSyncFailRC != 0 {
 			return &transport.ShellResult{ExitCode: f.flashSyncFailRC, Stderr: "Cannot flash"}, nil
 		}
@@ -325,58 +353,193 @@ func TestInspectInitramfsAndSafetyBlocks(t *testing.T) {
 	}
 }
 
-func TestExecuteSysupgradeFlowAndSafetyAborts(t *testing.T) {
-	sysPath := writeValidSysupgradeFixture(t)
-
-	// 1. Corrupt upload MD5 must abort BEFORE ubirmvol
-	rBadMD5 := newInitramfsRouter()
-	rBadMD5.corruptUpload = true
-	if _, err := ExecuteSysupgrade(context.Background(), rBadMD5, sysPath, nil, nil); err == nil || !strings.Contains(err.Error(), "MD5 mismatch") {
-		t.Fatalf("expected MD5 mismatch abort, got: %v", err)
-	}
-	if rBadMD5.ubirmvolCalled {
-		t.Fatal("ubirmvol must NOT be called after upload MD5 mismatch")
-	}
-
-	// 2. sysupgrade -T failure must abort BEFORE ubirmvol
-	rBadTest := newInitramfsRouter()
-	rBadTest.failTestRC = 1
-	if _, err := ExecuteSysupgrade(context.Background(), rBadTest, sysPath, nil, nil); err == nil || !strings.Contains(err.Error(), "sysupgrade -T") {
-		t.Fatalf("expected sysupgrade -T abort, got: %v", err)
-	}
-	if rBadTest.ubirmvolCalled {
-		t.Fatal("ubirmvol must NOT be called when pre-check sysupgrade -T fails")
-	}
-
-	// 3. Full happy path with expected SSH EOF disconnect during sysupgrade -n
-	rOK := newInitramfsRouter()
-	res, err := ExecuteSysupgrade(context.Background(), rOK, sysPath, nil, nil)
+// Run the actual shell guard with stand-ins for the OpenWrt libraries. Either
+// fwtool failure must stop the script before it emits the success marker.
+func TestUploadedImageGuard(t *testing.T) {
+	sh, err := exec.LookPath("sh")
 	if err != nil {
-		t.Fatalf("ExecuteSysupgrade happy path failed: %v", err)
+		t.Skip("sh unavailable")
 	}
-	if !res.RemovedStockVol || !res.TestPassed || !res.FlashInitiated || res.AvailLEBsAfterRM != 148 {
-		t.Fatalf("unexpected Stage 2 result: %+v", res)
+	const functions = `
+include() { :; }
+sysupgrade() { exit 90; }
+platform_check_image() { exit 91; }
+board_name() { echo zte,mf289f; }
+fwtool_check_signature() {
+	[ "$1" = "$IMAGE" ] && [ "$FAIL" != signature ]
+}
+fwtool_check_image() {
+	[ "$1" = "$IMAGE" ] && [ "$FAIL" != metadata ] &&
+	[ "$REQUIRE_IMAGE_METADATA:$SAVE_CONFIG:$IGNORE_MINOR_COMPAT:$FORCE" = "1:0:0:0" ]
+}
+`
+	script := strings.NewReplacer(
+		". /lib/functions.sh", functions,
+		". /lib/functions/system.sh", "",
+		". /usr/share/libubox/jshn.sh", "",
+		"/usr/libexec/validate_firmware_image", `"$VALIDATOR"`,
+	).Replace(checkUploadedImage)
+	for _, tc := range []struct{ fail, wantError string }{
+		{"validator", "validator unavailable"},
+		{"signature", "signature check failed"},
+		{"metadata", "metadata or device check failed"},
+		{"none", ""},
+	} {
+		t.Run(tc.fail, func(t *testing.T) {
+			validator := "/bin/sh"
+			if tc.fail == "validator" {
+				validator = "./missing"
+			}
+			cmd := exec.CommandContext(t.Context(), sh, "-c", script)
+			cmd.Dir = t.TempDir()
+			cmd.Env = []string{"PATH=/nonexistent", "IMAGE=" + RemoteSysupgradePath, "VALIDATOR=" + validator, "FAIL=" + tc.fail}
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
+			if tc.wantError == "" {
+				if err != nil || strings.TrimSpace(string(out)) != "MF289F_IMAGE_OK" {
+					t.Fatalf("check failed: %v, stdout=%q, stderr=%q", err, out, stderr.String())
+				}
+			} else if err == nil || len(out) != 0 || !strings.Contains(stderr.String(), tc.wantError) {
+				t.Fatalf("expected %q: %v, stdout=%q, stderr=%q", tc.wantError, err, out, stderr.String())
+			}
+		})
 	}
-	if !rOK.ubirmvolCalled || len(rOK.sysupgradeCalls) != 3 {
-		t.Fatalf("expected pre-test, ubirmvol, post-test, flash; got calls=%v", rOK.sysupgradeCalls)
-	}
+}
 
-	// 4. Nonzero bad_peb_count must warn and proceed when free LEBs remain sufficient
-	rWarnPEB := newInitramfsRouter()
-	rWarnPEB.badPEBs = 2
-	var logs []string
-	resWarn, err := ExecuteSysupgrade(context.Background(), rWarnPEB, sysPath, nil, func(msg string) {
-		logs = append(logs, msg)
-	})
-	if err != nil {
-		t.Fatalf("ExecuteSysupgrade with nonzero bad PEBs failed: %v", err)
+func TestExecuteSysupgradeOrder(t *testing.T) {
+	path := writeValidSysupgradeFixture(t)
+	for _, release := range []string{"24.10.8", "25.12.6"} {
+		t.Run(release, func(t *testing.T) {
+			r := newInitramfsRouter()
+			r.release = "DISTRIB_RELEASE='" + release + "'\n"
+			r.badPEBs = 2
+			var logs []string
+			res, err := ExecuteSysupgrade(t.Context(), r, path, nil, func(msg string) { logs = append(logs, msg) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !res.RemovedStockVol || !res.TestAttempted || !res.TestPassed || !res.FlashInitiated || res.AvailLEBsBefore != 24 || res.AvailLEBsAfterRM != 148 {
+				t.Fatalf("unexpected result: %+v", res)
+			}
+			if got := strings.Join(r.steps, " "); got != "ubi md5 fwtool ubi remove ubi test flash" {
+				t.Fatalf("unexpected Stage 2 sequence: %s", got)
+			}
+			if !strings.Contains(strings.Join(logs, "\n"), "WARN: ubi0 reports bad_peb_count=2") {
+				t.Fatalf("missing bad block warning: %v", logs)
+			}
+		})
 	}
-	if !resWarn.FlashInitiated || !resWarn.RemovedStockVol {
-		t.Fatalf("expected Stage 2 flash initiated despite nonzero bad PEBs, got: %+v", resWarn)
+}
+
+func TestStage2PreservesStockOnPreflightError(t *testing.T) {
+	path := writeValidSysupgradeFixture(t)
+	for _, tc := range []struct {
+		name   string
+		modify func(*fakeRouter)
+		want   string
+	}{
+		{"wrong board", func(r *fakeRouter) { r.boardName = "zte,mf286d" }, "zte,mf286d"},
+		{"missing mounts", func(r *fakeRouter) { r.mounts = "" }, "initramfs root"},
+		{"flash root", func(r *fakeRouter) { r.mounts = "/dev/root / squashfs ro 0 0\n" }, "initramfs root"},
+		{"corrupt upload", func(r *fakeRouter) { r.corruptUpload = true }, "MD5 mismatch"},
+		{"image rejected", func(r *fakeRouter) {
+			r.imageCheck = &transport.ShellResult{ExitCode: 1, Stderr: "Device not supported by this image"}
+		}, "Device not supported"},
+		{"missing validation result", func(r *fakeRouter) { r.imageCheck = &transport.ShellResult{} }, "image pre-check failed"},
+		{"extra stock data", func(r *fakeRouter) {
+			r.editUBI = func(s string) string {
+				return strings.NewReplacer("VOL_COUNT=2", "VOL_COUNT=3", "===UBINFO===", "VOL=ubi0_2|ubi_rootfs_data|2|253952|0|0|126976\n===UBINFO===").Replace(s)
+			}
+		}, "ubi_rootfs_data"},
+		{"incomplete probe", func(r *fakeRouter) {
+			r.editUBI = func(s string) string { return strings.Replace(s, "VOL_COUNT=2", "VOL_COUNT=3", 1) }
+		}, "volume count"},
+		{"permanent volumes", func(r *fakeRouter) { r.permanentUBI = true }, "unexpected UBI volume"},
+		{"inconsistent LEB sizes", func(r *fakeRouter) {
+			r.editUBI = func(s string) string { return strings.Replace(s, "EB_SIZE=126976", "EB_SIZE=131072", 1) }
+		}, "inconsistent LEB size"},
+		{"unhealthy kernel", func(r *fakeRouter) {
+			r.editUBI = func(s string) string { return strings.Replace(s, "7529680|0|0", "7529680|0|1", 1) }
+		}, "kernel"},
+		{"unreadable available space", func(r *fakeRouter) {
+			r.editUBI = func(s string) string { return strings.Replace(s, "AVAIL_LEBS=24", "AVAIL_LEBS=?", 1) }
+		}, "avail_eraseblocks"},
+		{"insufficient projected space", func(r *fakeRouter) {
+			r.editUBI = func(s string) string {
+				return strings.NewReplacer("AVAIL_LEBS=24", "AVAIL_LEBS=0", "kernel|60|7529680", "kernel|8|1015808", "ubi_rootfs|124|15745024", "ubi_rootfs|9|1142784").Replace(s)
+			}
+		}, "insufficient UBI"},
+		{"attachment changed during upload", func(r *fakeRouter) {
+			r.editUBI = func(s string) string {
+				if len(r.uploaded) > 0 {
+					return strings.Replace(s, "MTD_NUM=17", "MTD_NUM=9", 1)
+				}
+				return s
+			}
+		}, "mtd9"},
+		{"removal failed", func(r *fakeRouter) { r.failRemoval = true }, "volume busy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newInitramfsRouter()
+			tc.modify(r)
+			res, err := ExecuteSysupgrade(t.Context(), r, path, nil, nil)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("wanted %q, got %v (steps %v)", tc.want, err, r.steps)
+			}
+			if !r.hasStockRootfs || slices.Contains(r.steps, "remove") != r.failRemoval ||
+				slices.Contains(r.steps, "test") || slices.Contains(r.steps, "flash") ||
+				(res != nil && (res.RemovedStockVol || res.TestAttempted || res.TestPassed || res.FlashInitiated)) {
+				t.Fatalf("advanced after error: steps=%v, result=%+v", r.steps, res)
+			}
+		})
 	}
-	joinedLogs := strings.Join(logs, "\n")
-	if !strings.Contains(joinedLogs, "WARN: ubi0 reports bad_peb_count=2") {
-		t.Fatalf("expected bad_peb_count warning in Stage 2 logs, got:\n%s", joinedLogs)
+}
+
+func TestStage2ChecksRemoval(t *testing.T) {
+	r := newInitramfsRouter()
+	var before string
+	r.editUBI = func(s string) string {
+		if r.hasStockRootfs {
+			before = s
+		}
+		return before // The device still reports the old layout despite exit code 0.
+	}
+	res, err := ExecuteSysupgrade(t.Context(), r, writeValidSysupgradeFixture(t), nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "unexpected ubi_rootfs state") || res.RemovedStockVol || res.TestAttempted || res.FlashInitiated {
+		t.Fatalf("expected stop on unconfirmed removal: steps=%v, result=%+v, err=%v", r.steps, res, err)
+	}
+}
+
+func TestStage2ChecksActualSpaceAfterRemoval(t *testing.T) {
+	r := newInitramfsRouter()
+	r.editUBI = func(s string) string {
+		if r.hasStockRootfs {
+			return s
+		}
+		return strings.NewReplacer("AVAIL_LEBS=148", "AVAIL_LEBS=0", "kernel|60|7529680", "kernel|8|1015808").Replace(s)
+	}
+	res, err := ExecuteSysupgrade(t.Context(), r, writeValidSysupgradeFixture(t), nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "insufficient UBI") || !res.RemovedStockVol ||
+		res.TestAttempted || res.FlashInitiated || strings.Join(r.steps, " ") != "ubi md5 fwtool ubi remove ubi" {
+		t.Fatalf("expected stop after cleanup: steps=%v, result=%+v, err=%v", r.steps, res, err)
+	}
+}
+
+func TestStage2FinalRejectionAndRetry(t *testing.T) {
+	path := writeValidSysupgradeFixture(t)
+	r := newInitramfsRouter()
+	r.failTestRC = 1
+	res, err := ExecuteSysupgrade(t.Context(), r, path, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "sysupgrade -T -n") || !res.RemovedStockVol ||
+		!res.TestAttempted || res.TestPassed || res.FlashInitiated || res.TestOutput != "Image check failed" || r.steps[len(r.steps)-1] != "test" {
+		t.Fatalf("expected rejection before flash: steps=%v, result=%+v, err=%v", r.steps, res, err)
+	}
+	r.steps = nil
+	r.failTestRC = 0
+	res, err = ExecuteSysupgrade(t.Context(), r, path, nil, nil)
+	if err != nil || res.RemovedStockVol || !res.TestPassed || !res.FlashInitiated || strings.Join(r.steps, " ") != "ubi md5 ubi test flash" {
+		t.Fatalf("retry on kernel-only layout: steps=%v, result=%+v, err=%v", r.steps, res, err)
 	}
 }
 

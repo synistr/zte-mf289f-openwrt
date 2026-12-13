@@ -131,6 +131,8 @@ Wait 60 to 90 seconds after reboot. Power and Network LEDs will stay solid while
 
 ## 5. Stage 2: permanent OpenWrt flash over LAN Ethernet
 
+[Flasher Step 4](../flasher/README.md) automates these checks. If you are installing manually, stop at the first failed check. Removing the stock filesystem is irreversible without a backup. Keep the router powered and running initramfs if you need to retry.
+
 1. Connect your PC directly to the MF289F LAN Ethernet port, not the WAN port. Your PC gets a 192.168.1.x IP via DHCP, or you can set static 192.168.1.50/24. If 192.168.1.1 does not respond, move the cable to the other Ethernet port on the back of the router. If you flashed the optional Buildroot Wi-Fi setup initramfs, connect to its temporary setup SSID instead to reach the same 192.168.1.1 address.
 2. Connect over SSH with no password initially:
    ```bash
@@ -140,11 +142,13 @@ Wait 60 to 90 seconds after reboot. Power and Network LEDs will stay solid while
    ```sh
    uname -a
    cat /etc/openwrt_release
+   cat /tmp/sysinfo/board_name /proc/mounts /proc/mtd
+   cat /sys/class/ubi/ubi0/mtd_num
    dmesg | grep -E 'ath10k|qmi_wwan|19d2'
    ls -l /dev/cdc-wdm0 /dev/ttyUSB*
    ubinfo -a
    ```
-4. Upload your verified squashfs-sysupgrade.bin to /tmp:
+4. Confirm the board is `zte,mf289f`, the root filesystem is in RAM and there is no `/overlay` or `/rom` mount. From your PC, upload the verified image to the router.
    ```bash
    scp -O openwrt-25.12.6-*-ipq40xx-generic-zte_mf289f-squashfs-sysupgrade.bin \
      root@192.168.1.1:/tmp/openwrt-sysupgrade.bin
@@ -153,12 +157,30 @@ Wait 60 to 90 seconds after reboot. Power and Network LEDs will stay solid while
    ```sh
    md5sum /tmp/openwrt-sysupgrade.bin
    ```
-6. Remove stock ubi_rootfs, test the image, and run `sysupgrade -n`:
+6. Confirm that `ubi0` is on `mtd17` and contains only healthy `ubi0_0` (`kernel`) and `ubi0_1` (`ubi_rootfs`). Stop if you see any other volume, including `ubi_rootfs_data`. For a retry after successful removal, expect only `kernel`. Check that free space plus the volumes to be replaced covers the kernel and root filesystem, each rounded up to 126,976-byte blocks, plus 16 blocks for the overlay.
+7. Run OpenWrt's image checks in the SSH session. Continue only if this prints `Image checks passed`. The full platform test rejects the stock volume even for a valid image.
    ```sh
-   ubirmvol /dev/ubi0 -N ubi_rootfs
-   ubinfo -a
-   sysupgrade -T /tmp/openwrt-sysupgrade.bin
-   sysupgrade -n /tmp/openwrt-sysupgrade.bin
+   (
+     . /lib/functions.sh
+     . /lib/functions/system.sh
+     . /usr/share/libubox/jshn.sh
+     include /lib/upgrade
+     export VERBOSE=1 SAVE_CONFIG=0 IGNORE_MINOR_COMPAT=0 FORCE=0 REQUIRE_IMAGE_METADATA=1
+     image=/tmp/openwrt-sysupgrade.bin
+     command -v sysupgrade >/dev/null &&
+       [ -x /usr/libexec/validate_firmware_image ] &&
+       type platform_check_image >/dev/null &&
+       [ "$(board_name)" = "zte,mf289f" ] &&
+       fwtool_check_signature "$image" &&
+       fwtool_check_image "$image" &&
+       echo "Image checks passed"
+   )
+   ```
+8. Only if the verified stock volume is present, remove it with `ubirmvol /dev/ubi0 -N ubi_rootfs`. Run `ubinfo -a` again. Confirm only `kernel` remains and that free blocks plus the reusable kernel blocks meet the same space requirement.
+9. Test and install with matching clean-install options. The second command runs only if the first succeeds. On failure, read the diagnostic and correct the problem before retrying Stage 2. Never force the upgrade.
+   ```sh
+   sysupgrade -T -n /tmp/openwrt-sysupgrade.bin &&
+     sysupgrade -n /tmp/openwrt-sysupgrade.bin
    ```
 
 > [!CAUTION]

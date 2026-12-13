@@ -38,7 +38,7 @@ type SSHExecutor interface {
 	transport.Uploader
 }
 
-// UBIVolumeInfo describes one UBI volume under /sys/class/ubi/ubi0/.
+// UBIVolumeInfo describes one UBI volume under /sys/class/ubi/.
 type UBIVolumeInfo struct {
 	Device      string `json:"device"`
 	Name        string `json:"name"`
@@ -88,6 +88,7 @@ type SysupgradeRunResult struct {
 	RemovedStockVol  bool   `json:"removed_stock_ubi_rootfs"`
 	AvailLEBsBefore  int64  `json:"avail_lebs_before"`
 	AvailLEBsAfterRM int64  `json:"avail_lebs_after_rm"`
+	TestAttempted    bool   `json:"sysupgrade_test_attempted"`
 	TestPassed       bool   `json:"sysupgrade_test_passed"`
 	FlashInitiated   bool   `json:"flash_initiated"`
 	TestOutput       string `json:"test_output,omitempty"`
@@ -155,81 +156,6 @@ func parseOpenWrtRelease(text string) (release, rev, target, taints string) {
 	return
 }
 
-func readUBIState(ctx context.Context, runner transport.Runner) (mtdNum int, badPEBs int, availLEBs int64, ebSize int64, vols []UBIVolumeInfo, ubinfoOut string, err error) {
-	mtdNum = -1
-	badPEBs = -1
-
-	const probeCmd = `
-printf 'MTD_NUM=%s\n' "$(cat /sys/class/ubi/ubi0/mtd_num 2>/dev/null || echo -1)"
-printf 'BAD_PEBS=%s\n' "$(cat /sys/class/ubi/ubi0/bad_peb_count 2>/dev/null || echo -1)"
-printf 'AVAIL_LEBS=%s\n' "$(cat /sys/class/ubi/ubi0/avail_eraseblocks 2>/dev/null || echo 0)"
-printf 'EB_SIZE=%s\n' "$(cat /sys/class/ubi/ubi0/eraseblock_size 2>/dev/null || echo 0)"
-for v in /sys/class/ubi/ubi0/ubi0_*; do
-  [ -d "$v" ] || continue
-  dev="$(basename "$v")"
-  name="$(cat "$v/name" 2>/dev/null || true)"
-  rebs="$(cat "$v/reserved_ebs" 2>/dev/null || echo 0)"
-  dbytes="$(cat "$v/data_bytes" 2>/dev/null || echo 0)"
-  corr="$(cat "$v/corrupted" 2>/dev/null || echo 1)"
-  upd="$(cat "$v/upd_marker" 2>/dev/null || echo 0)"
-  ues="$(cat "$v/usable_eb_size" 2>/dev/null || echo 0)"
-  printf 'VOL=%s|%s|%s|%s|%s|%s|%s\n' "$dev" "$name" "$rebs" "$dbytes" "$corr" "$upd" "$ues"
-done
-printf '===UBINFO===\n'
-ubinfo -a 2>&1 || true
-`
-	res, runErr := runner.Run(ctx, probeCmd)
-	if runErr != nil {
-		return mtdNum, badPEBs, 0, 0, nil, "", runErr
-	}
-
-	parts := strings.SplitN(res.Stdout, "===UBINFO===\n", 2)
-	header := parts[0]
-	if len(parts) == 2 {
-		ubinfoOut = strings.TrimSpace(parts[1])
-	}
-
-	for _, line := range strings.Split(strings.ReplaceAll(header, "\r\n", "\n"), "\n") {
-		line = strings.TrimSpace(line)
-		switch {
-		case strings.HasPrefix(line, "MTD_NUM="):
-			mtdNum, _ = strconv.Atoi(strings.TrimPrefix(line, "MTD_NUM="))
-		case strings.HasPrefix(line, "BAD_PEBS="):
-			badPEBs, _ = strconv.Atoi(strings.TrimPrefix(line, "BAD_PEBS="))
-		case strings.HasPrefix(line, "AVAIL_LEBS="):
-			availLEBs, _ = strconv.ParseInt(strings.TrimPrefix(line, "AVAIL_LEBS="), 10, 64)
-		case strings.HasPrefix(line, "EB_SIZE="):
-			v, _ := strconv.ParseInt(strings.TrimPrefix(line, "EB_SIZE="), 10, 64)
-			if v > 0 {
-				ebSize = v
-			}
-		case strings.HasPrefix(line, "VOL="):
-			cols := strings.Split(strings.TrimPrefix(line, "VOL="), "|")
-			if len(cols) >= 6 {
-				rebs, _ := strconv.ParseInt(cols[2], 10, 64)
-				dbytes, _ := strconv.ParseInt(cols[3], 10, 64)
-				corr, _ := strconv.Atoi(cols[4])
-				upd, _ := strconv.Atoi(cols[5])
-				if len(cols) >= 7 {
-					if ues, _ := strconv.ParseInt(cols[6], 10, 64); ues > 0 {
-						ebSize = ues
-					}
-				}
-				vols = append(vols, UBIVolumeInfo{
-					Device:      cols[0],
-					Name:        cols[1],
-					ReservedEBs: rebs,
-					DataBytes:   dbytes,
-					Corrupted:   corr,
-					UpdMarker:   upd,
-				})
-			}
-		}
-	}
-	sort.Slice(vols, func(i, j int) bool { return vols[i].Device < vols[j].Device })
-	return mtdNum, badPEBs, availLEBs, ebSize, vols, ubinfoOut, nil
-}
-
 // InspectInitramfs runs read-only hardware, MTD, UBI, Wi-Fi, and X24 modem checks inside OpenWrt initramfs.
 func InspectInitramfs(ctx context.Context, runner transport.Runner, onLog func(string)) (*InitramfsInspectReport, error) {
 	emit := func(msg string) {
@@ -248,6 +174,7 @@ func InspectInitramfs(ctx context.Context, runner transport.Runner, onLog func(s
 	// 1. uname, openwrt_release, mounts, /tmp space
 	sysRes, err := runner.Run(ctx, `
 printf '===UNAME===\n'; uname -a 2>&1 || true
+printf '===BOARD===\n'; cat /tmp/sysinfo/board_name 2>/dev/null || true
 printf '===RELEASE===\n'; cat /etc/openwrt_release 2>/dev/null || true
 printf '===MOUNTS===\n'; cat /proc/mounts 2>/dev/null || true
 printf '===TMPFREE===\n'; df -k /tmp 2>/dev/null | awk 'NR==2 {print $4}'
@@ -263,12 +190,16 @@ printf '===DMESG===\n'; dmesg 2>/dev/null | grep -E 'ath10k|qmi_wwan|19d2|ubi0' 
 
 	sections := parseTaggedSections(sysRes.Stdout)
 	rep.Uname = strings.TrimSpace(sections["UNAME"])
+	if board := strings.TrimSpace(sections["BOARD"]); board != "zte,mf289f" {
+		rep.Errors = append(rep.Errors, fmt.Sprintf("unexpected OpenWrt board %q (expected zte,mf289f)", board))
+	}
 	rep.OpenWrtRelease, rep.OpenWrtRev, rep.OpenWrtTarget, rep.OpenWrtTaints = parseOpenWrtRelease(sections["RELEASE"])
 
 	mounts := sections["MOUNTS"]
 	rep.HasOverlay = strings.Contains(mounts, " /overlay ") || strings.Contains(mounts, "ubifs") && strings.Contains(mounts, "/overlay")
-	// In OpenWrt initramfs, /overlay is not mounted and root is rootfs/tmpfs (no /rom squashfs).
-	rep.IsInitramfs = rep.OpenWrtRelease != "" && !rep.HasOverlay && !strings.Contains(mounts, " /rom ")
+	// Both supported initramfs releases switch to tmpfs at boot.
+	ramRoot := strings.Contains(mounts, " / tmpfs ") || strings.Contains(mounts, " / rootfs ") || strings.Contains(mounts, " / ramfs ")
+	rep.IsInitramfs = rep.OpenWrtRelease != "" && ramRoot && !rep.HasOverlay && !strings.Contains(mounts, " /rom ")
 
 	rep.TmpFreeKiB, _ = strconv.ParseInt(strings.TrimSpace(sections["TMPFREE"]), 10, 64)
 
@@ -301,22 +232,18 @@ printf '===DMESG===\n'; dmesg 2>/dev/null | grep -E 'ath10k|qmi_wwan|19d2|ubi0' 
 	rep.DmesgExcerpt = strings.TrimSpace(sections["DMESG"])
 
 	// 2. UBI state
-	mtdNum, badPEBs, availLEBs, ebSize, vols, ubinfoOut, ubiErr := readUBIState(ctx, runner)
+	ubi, ubiErr := readUBIState(ctx, runner)
 	if ubiErr != nil {
 		return nil, fmt.Errorf("SSH UBI probe failed: %w", ubiErr)
 	}
-	rep.UBI0MTDNum = mtdNum
-	rep.UBI0OnMTD17 = mtdNum == 17
-	rep.BadPEBs = badPEBs
-	rep.AvailLEBs = availLEBs
-	rep.UsableEBSize = ebSize
-	rep.Volumes = vols
-	rep.UBInfoOutput = ubinfoOut
-	for _, v := range vols {
-		if v.Name == "ubi_rootfs" {
-			rep.HasStockRootfs = true
-		}
-	}
+	rep.UBI0MTDNum = ubi.mtdNum
+	rep.UBI0OnMTD17 = ubi.mtdNum == 17
+	rep.BadPEBs = ubi.badPEBs
+	rep.AvailLEBs = ubi.availLEBs
+	rep.UsableEBSize = ubi.ebSize
+	rep.Volumes = ubi.vols
+	rep.UBInfoOutput = ubi.ubinfo
+	rep.HasStockRootfs = ubi.hasStockRootfs()
 
 	// Evaluate hard requirements & warnings
 	if rep.OpenWrtRelease == "" {
@@ -327,14 +254,16 @@ printf '===DMESG===\n'; dmesg 2>/dev/null | grep -E 'ath10k|qmi_wwan|19d2|ubi0' 
 	}
 	if rep.HasOverlay {
 		rep.Warnings = append(rep.Warnings, "Router is already running permanent OpenWrt (/overlay mounted), not initramfs.")
+	} else if !rep.IsInitramfs && rep.OpenWrtRelease != "" {
+		rep.Errors = append(rep.Errors, "Cannot confirm an initramfs root mount.")
 	}
-	if !rep.UBI0OnMTD17 {
-		rep.Errors = append(rep.Errors, fmt.Sprintf("ubi0 is attached to mtd%d (expected mtd17)", rep.UBI0MTDNum))
+	if rep.IsInitramfs {
+		if err := ubi.checkStage2Layout(); err != nil {
+			rep.Errors = append(rep.Errors, err.Error())
+		}
 	}
-	if rep.BadPEBs < 0 {
-		rep.Errors = append(rep.Errors, fmt.Sprintf("could not read ubi0 bad_peb_count (got %d)", rep.BadPEBs))
-	} else if rep.BadPEBs > 0 {
-		rep.Warnings = append(rep.Warnings, fmt.Sprintf("ubi0 reports bad_peb_count=%d on mtd17 (factory or worn NAND blocks). UBI handles bad blocks automatically as long as free LEBs are sufficient; continuing is allowed after reviewing this warning.", rep.BadPEBs))
+	if rep.BadPEBs > 0 {
+		rep.Warnings = append(rep.Warnings, fmt.Sprintf("ubi0 reports bad_peb_count=%d on mtd17. Stage 2 will check the remaining capacity before installation.", rep.BadPEBs))
 	}
 	if rep.TmpFreeKiB < MinTmpFreeKiB {
 		rep.Errors = append(rep.Errors, fmt.Sprintf("/tmp only has %d KiB free (need >= %d KiB)", rep.TmpFreeKiB, MinTmpFreeKiB))
@@ -353,15 +282,31 @@ printf '===DMESG===\n'; dmesg 2>/dev/null | grep -E 'ath10k|qmi_wwan|19d2|ubi0' 
 	return rep, nil
 }
 
-// ExecuteSysupgrade performs the complete Stage-2 permanent flash sequence over SSH:
-//  1. Re-verifies sysupgrade.bin strictly offline (DE B08 U-Boot 2012.07 rules).
-//  2. Re-checks live initramfs MTD/UBI safety gates.
-//  3. Uploads sysupgrade.bin to /tmp/openwrt-sysupgrade.bin via pure-Go SSH (`cat >`).
-//  4. Verifies exact remote MD5 match before touching flash.
-//  5. Runs read-only `sysupgrade -T` BEFORE touching `ubi_rootfs`.
-//  6. Removes stock `ubi_rootfs` via `ubirmvol /dev/ubi0 -N ubi_rootfs` (if present) and confirms free LEBs.
-//  7. Re-runs `sysupgrade -T` cleanly (must exit 0).
-//  8. Runs `sysupgrade -n` (handles expected Dropbear disconnect during NAND flash + reboot).
+// OpenWrt's validate_firmware_image runs these two fwtool checks before its
+// platform check. On ipq40xx the latter always rejects the stock volume.
+// Match the clean install (-n) for both checks. A config migration check
+// would reject a compatible image on a different minor compat version.
+const checkUploadedImage = `
+. /lib/functions.sh
+. /lib/functions/system.sh
+. /usr/share/libubox/jshn.sh
+include /lib/upgrade
+export VERBOSE=1 SAVE_CONFIG=0 IGNORE_MINOR_COMPAT=0 FORCE=0
+REQUIRE_IMAGE_METADATA=1
+command -v sysupgrade >/dev/null && [ -x /usr/libexec/validate_firmware_image ] && type platform_check_image >/dev/null || {
+    echo 'OpenWrt sysupgrade validator unavailable' >&2
+    exit 1
+}
+[ "$(board_name)" = "zte,mf289f" ] || { echo 'Expected zte,mf289f' >&2; exit 1; }
+image=` + RemoteSysupgradePath + `
+fwtool_check_signature "$image" >&2 || { echo 'Image signature check failed' >&2; exit 1; }
+fwtool_check_image "$image" >&2 || { echo 'Image metadata or device check failed' >&2; exit 1; }
+echo MF289F_IMAGE_OK
+`
+
+// ExecuteSysupgrade validates the uploaded image and available space before
+// removing the stock rootfs. Only a successful full OpenWrt test can start
+// the permanent install, including on retries where cleanup is already done.
 func ExecuteSysupgrade(
 	ctx context.Context,
 	exec SSHExecutor,
@@ -431,82 +376,71 @@ func ExecuteSysupgrade(
 	}
 	emit("Remote MD5 verified: " + sysRep.MD5)
 
-	// 5. Read-only `sysupgrade -T` BEFORE removing stock `ubi_rootfs`
-	emit("Running read-only pre-check 'sysupgrade -T' (before removing ubi_rootfs)...")
-	preTestCmd := fmt.Sprintf("sysupgrade -T %s", transport.ShellQuote(RemoteSysupgradePath))
-	preTestRes, err := exec.Run(ctx, preTestCmd)
-	if err != nil {
-		return out, fmt.Errorf("pre-check sysupgrade -T failed: %w", err)
-	}
-	if preTestRes.ExitCode != 0 {
-		return out, fmt.Errorf("pre-check sysupgrade -T rejected image (exit %d): %s %s",
-			preTestRes.ExitCode, strings.TrimSpace(preTestRes.Stdout), strings.TrimSpace(preTestRes.Stderr))
-	}
-	emit("Pre-check 'sysupgrade -T' passed.")
-
-	// 6. Remove stock `ubi_rootfs` volume if present (required by OpenWrt ipq40xx platform.sh)
+	// 5. Validate independently of the platform check before any UBI change.
 	if inspect.HasStockRootfs {
-		emit("Removing stock UBI volume 'ubi_rootfs' (ubirmvol /dev/ubi0 -N ubi_rootfs)...")
+		emit("Checking the uploaded image against OpenWrt's signature policy and device metadata...")
+		check, err := exec.Run(ctx, checkUploadedImage)
+		if err != nil {
+			return out, fmt.Errorf("OpenWrt image pre-check failed before UBI cleanup: %w", err)
+		}
+		if check.ExitCode != 0 {
+			return out, fmt.Errorf("OpenWrt image pre-check failed before UBI cleanup (exit %d): %s", check.ExitCode, strings.TrimSpace(check.Stdout+"\n"+check.Stderr))
+		}
+		if strings.TrimSpace(check.Stdout) != "MF289F_IMAGE_OK" {
+			return out, errors.New("OpenWrt image pre-check failed before UBI cleanup: missing or unexpected validation result")
+		}
+	}
+
+	// 6. Re-read UBI after the upload, then verify the actual layout and space
+	// again after cleanup. A kernel-only retry never runs ubirmvol.
+	ubi, err := readStage2UBI(ctx, exec, inspect.HasStockRootfs)
+	if err != nil {
+		return out, fmt.Errorf("UBI preflight failed: %w", err)
+	}
+	out.AvailLEBsBefore = ubi.availLEBs
+	if err := ubi.checkUpgradeSpace(sysRep); err != nil {
+		return out, fmt.Errorf("UBI preflight failed: %w", err)
+	}
+	if inspect.HasStockRootfs {
+		emit("Image and projected UBI space verified. Removing stock ubi_rootfs...")
 		rmRes, err := exec.Run(ctx, "ubirmvol /dev/ubi0 -N ubi_rootfs")
 		if err != nil {
 			return out, fmt.Errorf("ubirmvol ubi_rootfs failed: %w", err)
 		}
 		if rmRes.ExitCode != 0 {
-			return out, fmt.Errorf("ubirmvol ubi_rootfs exited with %d: %s %s",
-				rmRes.ExitCode, strings.TrimSpace(rmRes.Stdout), strings.TrimSpace(rmRes.Stderr))
+			return out, fmt.Errorf("ubirmvol ubi_rootfs exited with %d: %s", rmRes.ExitCode, strings.TrimSpace(rmRes.Stdout+"\n"+rmRes.Stderr))
+		}
+		emit("Checking that ubi_rootfs was removed and enough space is available...")
+		ubi, err = readStage2UBI(ctx, exec, false)
+		if err != nil {
+			return out, fmt.Errorf("could not confirm stock removal: %w", err)
 		}
 		out.RemovedStockVol = true
-		emit("Stock 'ubi_rootfs' removed.")
-	} else {
-		emit("Stock ubi_rootfs is already absent; skipping ubirmvol.")
-	}
-
-	// Verify UBI free LEBs after ubirmvol
-	_, badPEBsAfter, availAfter, ebSizeAfter, volsAfter, _, err := readUBIState(ctx, exec)
-	if err != nil {
-		return out, fmt.Errorf("re-check UBI after ubirmvol failed: %w", err)
-	}
-	if badPEBsAfter < 0 {
-		return out, fmt.Errorf("could not read bad_peb_count after ubirmvol (got %d) — refusing sysupgrade", badPEBsAfter)
-	}
-	if badPEBsAfter > inspect.BadPEBs {
-		emit(fmt.Sprintf("WARN: bad_peb_count increased from %d to %d after ubirmvol; verifying sufficient free LEBs remain before sysupgrade.", inspect.BadPEBs, badPEBsAfter))
-	} else if badPEBsAfter > 0 {
-		emit(fmt.Sprintf("WARN: ubi0 reports bad_peb_count=%d on mtd17; continuing because sufficient free LEBs remain.", badPEBsAfter))
-	}
-	out.AvailLEBsAfterRM = availAfter
-	var kernelLEBsNow int64
-	for _, v := range volsAfter {
-		if v.Name == "kernel" {
-			kernelLEBsNow = v.ReservedEBs
+		if err := ubi.checkUpgradeSpace(sysRep); err != nil {
+			return out, fmt.Errorf("UBI check after stock removal failed: %w", err)
 		}
+	} else {
+		emit("Stock ubi_rootfs is already absent. Skipping removal.")
 	}
-	lebSize := ebSizeAfter
-	if lebSize <= 0 {
-		lebSize = fit.ExpectedLEBSize
+	out.AvailLEBsAfterRM = ubi.availLEBs
+	if ubi.badPEBs > 0 {
+		emit(fmt.Sprintf("WARN: ubi0 reports bad_peb_count=%d on mtd17. UBI has sufficient usable space.", ubi.badPEBs))
 	}
-	needKernelLEBs := (sysRep.KernelSize + lebSize - 1) / lebSize
-	needRootLEBs := (sysRep.RootSize + lebSize - 1) / lebSize
-	minRequiredLEBs := needKernelLEBs + needRootLEBs + 16 // headroom for rootfs_data
-	if availAfter+kernelLEBsNow < minRequiredLEBs {
-		return out, fmt.Errorf("insufficient UBI LEBs for sysupgrade: avail=%d + kernel=%d < required=%d",
-			availAfter, kernelLEBsNow, minRequiredLEBs)
-	}
-	emit(fmt.Sprintf("UBI space confirmed: %d free LEBs (+ %d current kernel LEBs; need ~%d LEBs for kernel+rootfs+overlay), bad_pebs=%d.",
-		availAfter, kernelLEBsNow, minRequiredLEBs, badPEBsAfter))
+	emit(fmt.Sprintf("UBI space confirmed: %d free LEBs plus %d reusable kernel LEBs.", ubi.availLEBs, ubi.vols[0].ReservedEBs))
 
-	// 7. Final `sysupgrade -T` check immediately prior to `sysupgrade -n`
-	emit("Running final 'sysupgrade -T' check...")
-	testRes, err := exec.Run(ctx, preTestCmd)
+	// 7. The full platform check must pass unconditionally before installation.
+	emit("Running the full OpenWrt image check (sysupgrade -T -n)...")
+	out.TestAttempted = true
+	testRes, err := exec.Run(ctx, "sysupgrade -T -n "+transport.ShellQuote(RemoteSysupgradePath))
 	if err != nil {
-		return out, fmt.Errorf("final sysupgrade -T failed: %w", err)
+		return out, fmt.Errorf("sysupgrade -T -n failed: %w", err)
 	}
 	out.TestOutput = strings.TrimSpace(testRes.Stdout + "\n" + testRes.Stderr)
 	if testRes.ExitCode != 0 {
-		return out, fmt.Errorf("final sysupgrade -T failed (exit %d): %s", testRes.ExitCode, out.TestOutput)
+		return out, fmt.Errorf("sysupgrade -T -n failed (exit %d): %s", testRes.ExitCode, out.TestOutput)
 	}
 	out.TestPassed = true
-	emit("Final 'sysupgrade -T' passed (exit 0).")
+	emit("sysupgrade -T -n passed.")
 
 	// 8. Launch `sysupgrade -n` (expected to terminate Dropbear and reboot router autonomously)
 	emit("Starting permanent flash: sysupgrade -n " + RemoteSysupgradePath + ". Do not unplug power!")
@@ -600,16 +534,16 @@ printf '===CRASHES===\n'; dmesg 2>/dev/null | grep -Ei 'ath10k.*(crash|panic|fir
 		rep.Errors = append(rep.Errors, "MTD validation failed")
 	}
 
-	mtdNum, badPEBs, _, _, vols, _, ubiErr := readUBIState(ctx, runner)
+	ubi, ubiErr := readUBIState(ctx, runner)
 	if ubiErr != nil {
 		return nil, fmt.Errorf("post-install UBI check failed: %w", ubiErr)
 	}
-	rep.UBI0OnMTD17 = mtdNum == 17
-	rep.BadPEBs = badPEBs
-	rep.Volumes = vols
+	rep.UBI0OnMTD17 = ubi.mtdNum == 17
+	rep.BadPEBs = ubi.badPEBs
+	rep.Volumes = ubi.vols
 
 	var hasKernel, hasRootfs, hasData, anyCorrupt bool
-	for _, v := range vols {
+	for _, v := range ubi.vols {
 		if v.Corrupted != 0 {
 			anyCorrupt = true
 		}
@@ -622,7 +556,7 @@ printf '===CRASHES===\n'; dmesg 2>/dev/null | grep -Ei 'ath10k.*(crash|panic|fir
 			hasData = true
 		}
 	}
-	rep.UBILayoutOK = rep.UBI0OnMTD17 && badPEBs >= 0 && !anyCorrupt && hasKernel && hasRootfs && hasData
+	rep.UBILayoutOK = rep.UBI0OnMTD17 && rep.BadPEBs >= 0 && !anyCorrupt && hasKernel && hasRootfs && hasData
 
 	rep.Radios = parseWifiStatusJSON(sec["WIFI"])
 

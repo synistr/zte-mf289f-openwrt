@@ -575,7 +575,7 @@
 
         <details class="tech-details">
           <summary><svg class="details-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg><span data-i18n="common.moreDetails">Weitere Details</span></summary>
-          <p class="muted small" data-i18n-html="s4.details">Verbindet sich per Pure-Go-SSH mit <code>root@192.168.1.1</code>, prüft <code>/proc/mtd</code>, <code>ath10k</code>-Radios, <code>/dev/cdc-wdm0</code> und <code>bad_peb_count</code> (warnt bei &gt; 0, erlaubt aber das Fortfahren bei genügend freien LEBs), überträgt <code>sysupgrade.bin</code> mit MD5-Kontrolle, testet per <code>sysupgrade -T</code>, entfernt das Stock-Volume <code>ubi_rootfs</code> per <code>ubirmvol</code>, prüft erneut mit <code>sysupgrade -T</code> und führt <code>sysupgrade -n</code> aus.</p>
+          <p class="muted small" data-i18n-html="s4.details">Der Flasher prüft per SSH das Gerät, die MD5-Prüfsumme der Übertragung, die Image-Metadaten, die OpenWrt-Signaturvorgaben und den UBI-Speicherplatz. Dann entfernt er das Stock-Volume <code>ubi_rootfs</code>, falls vorhanden, und prüft den Platz erneut. Erst wenn <code>sysupgrade -T -n</code> erfolgreich ist, startet die Installation mit <code>sysupgrade -n</code>.</p>
         </details>
       </div>
 

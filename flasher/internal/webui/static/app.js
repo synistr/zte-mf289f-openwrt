@@ -233,7 +233,7 @@
       "s4.stepB.flashBtn": "OK, jetzt installieren",
       "s4.stepB.waitBtn": "Auf Neustart warten",
       "s4.details":
-        "Verbindet sich per Pure-Go-SSH mit <code>root@192.168.1.1</code>, prüft <code>/proc/mtd</code>, <code>ath10k</code>-Radios, <code>/dev/cdc-wdm0</code> und <code>bad_peb_count</code> (warnt bei &gt; 0, erlaubt aber das Fortfahren bei genügend freien LEBs), überträgt <code>sysupgrade.bin</code> mit MD5-Kontrolle, testet per <code>sysupgrade -T</code>, entfernt das Stock-Volume <code>ubi_rootfs</code> per <code>ubirmvol</code>, prüft erneut mit <code>sysupgrade -T</code> und führt <code>sysupgrade -n</code> aus.",
+        "Der Flasher prüft per SSH das Gerät, die MD5-Prüfsumme der Übertragung, die Image-Metadaten, die OpenWrt-Signaturvorgaben und den UBI-Speicherplatz. Dann entfernt er das Stock-Volume <code>ubi_rootfs</code>, falls vorhanden, und prüft den Platz erneut. Erst wenn <code>sysupgrade -T -n</code> erfolgreich ist, startet die Installation mit <code>sysupgrade -n</code>.",
 
       "s5.title": "5) Abschluss & volle Geschwindigkeit",
       "s5.desc":
@@ -335,8 +335,8 @@
       "rep.started": "Gestartet",
       "rep.aborted": "Abgebrochen",
       "rep.imageMd5": "Image MD5",
-      "rep.ubiRootfsRemoved": "ubi_rootfs entfernt",
-      "rep.alreadyRemoved": "Bereits entfernt",
+      "rep.ubiRootfsRemoved": "Entfernung von ubi_rootfs in diesem Durchlauf bestätigt",
+      "rep.notRun": "Nicht ausgeführt",
       "rep.freeLebs": "Freie LEBs",
       "rep.passed": "Bestanden",
       "rep.failed": "Fehlgeschlagen",
@@ -583,7 +583,7 @@
       "s4.stepB.flashBtn": "OK, install now",
       "s4.stepB.waitBtn": "Wait for reboot",
       "s4.details":
-        "Connects via pure-Go SSH to <code>root@192.168.1.1</code>, checks <code>/proc/mtd</code>, <code>ath10k</code> radios, <code>/dev/cdc-wdm0</code>, and <code>bad_peb_count</code> (warns if &gt; 0 while allowing you to continue when enough free LEBs remain), uploads <code>sysupgrade.bin</code> with MD5 verification, validates with <code>sysupgrade -T</code>, removes stock <code>ubi_rootfs</code> via <code>ubirmvol</code>, re-validates with <code>sysupgrade -T</code>, and runs <code>sysupgrade -n</code>.",
+        "Over SSH, the flasher checks the device, upload MD5, image metadata, OpenWrt signature policy and UBI space. It then removes the stock <code>ubi_rootfs</code> volume if present and checks space again. Installation with <code>sysupgrade -n</code> starts only if <code>sysupgrade -T -n</code> passes.",
 
       "s5.title": "5) Finish & full speed",
       "s5.desc":
@@ -685,8 +685,8 @@
       "rep.started": "Started",
       "rep.aborted": "Aborted",
       "rep.imageMd5": "Image MD5",
-      "rep.ubiRootfsRemoved": "ubi_rootfs removed",
-      "rep.alreadyRemoved": "Already removed",
+      "rep.ubiRootfsRemoved": "ubi_rootfs removal confirmed this run",
+      "rep.notRun": "Not run",
       "rep.freeLebs": "Free LEBs",
       "rep.passed": "Passed",
       "rep.failed": "Failed",
@@ -1289,9 +1289,14 @@
       box.innerHTML = renderKV([
         [t("rep.status"), esc(r.message || (r.flash_initiated ? t("rep.started") : t("rep.aborted")))],
         [t("rep.imageMd5"), esc(r.image_md5)],
-        [t("rep.ubiRootfsRemoved"), esc(r.removed_stock_ubi_rootfs ? t("common.yes") : t("rep.alreadyRemoved"))],
-        [t("rep.freeLebs"), esc(String(r.avail_lebs_after_rm))],
-        ["sysupgrade -T", esc(r.sysupgrade_test_passed ? t("rep.passed") : t("rep.failed"))],
+        [t("rep.ubiRootfsRemoved"), esc(yn(r.removed_stock_ubi_rootfs))],
+        ...(r.sysupgrade_test_attempted || r.sysupgrade_test_passed
+          ? [[t("rep.freeLebs"), esc(String(r.avail_lebs_after_rm))]]
+          : []),
+        [
+          "sysupgrade -T -n",
+          esc(r.sysupgrade_test_passed ? t("rep.passed") : r.sysupgrade_test_attempted ? t("rep.failed") : t("rep.notRun")),
+        ],
       ]);
       box.classList.remove("hidden");
     } else {

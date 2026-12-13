@@ -466,26 +466,31 @@ func (f *fakeStage2Exec) Run(ctx context.Context, cmd string) (*transport.ShellR
 	}
 	switch {
 	case strings.Contains(cmd, "===RADIOS==="):
-		out := fmt.Sprintf("===UNAME===\nLinux OpenWrt 6.6.144 armv7l\n===RELEASE===\nDISTRIB_RELEASE='24.10.8'\nDISTRIB_REVISION='r29233'\n===MOUNTS===\n%s===TMPFREE===\n100000\n===MTD===\n%s===RADIOS===\nphy0\nphy1\n===MODEM===\n/dev/cdc-wdm0\n===USBID===\n19d2:1432\n===DMESG===\n", mounts, testdata.OpenWrtMTD)
+		out := fmt.Sprintf("===UNAME===\nLinux OpenWrt 6.6.144 armv7l\n===RELEASE===\nDISTRIB_RELEASE='24.10.8'\nDISTRIB_REVISION='r29233'\n===BOARD===\nzte,mf289f\n===MOUNTS===\n%s===TMPFREE===\n100000\n===MTD===\n%s===RADIOS===\nphy0\nphy1\n===MODEM===\n/dev/cdc-wdm0\n===USBID===\n19d2:1432\n===DMESG===\n", mounts, testdata.OpenWrtMTD)
 		return &transport.ShellResult{Stdout: out}, nil
 	case strings.Contains(cmd, "===OVERLAY==="):
 		out := fmt.Sprintf("===UNAME===\nLinux MF289F 6.6.144 armv7l\n===RELEASE===\nDISTRIB_RELEASE='24.10.8'\nDISTRIB_REVISION='r29233'\n===MOUNTS===\n%s===MTD===\n%s===OVERLAY===\n/dev/ubi0_2 13.3M 0.7M 12.6M 5%% /overlay\n===WIFI===\n{\"radio0\":{\"up\":true,\"config\":{\"band\":\"2g\",\"channel\":1}},\"radio1\":{\"up\":true,\"config\":{\"band\":\"5g\",\"channel\":36}}}\n===MODEM===\n/dev/cdc-wdm0\n===CRASHES===\n", mounts, testdata.OpenWrtMTD)
 		return &transport.ShellResult{Stdout: out}, nil
 	case strings.Contains(cmd, "===UBINFO==="):
 		if f.permanent {
-			return &transport.ShellResult{Stdout: "MTD_NUM=17\nBAD_PEBS=0\nAVAIL_LEBS=0\nEB_SIZE=126976\nVOL=ubi0_0|kernel|27|3343104|0|0|126976\nVOL=ubi0_1|rootfs|45|5667840|0|0|126976\nVOL=ubi0_2|rootfs_data|136|17268736|0|0|126976\n===UBINFO===\nok\n"}, nil
+			return &transport.ShellResult{Stdout: "MTD_NUM=17\nBAD_PEBS=0\nAVAIL_LEBS=0\nEB_SIZE=126976\nVOL_COUNT=3\nVOL=ubi0_0|kernel|27|3343104|0|0|126976\nVOL=ubi0_1|rootfs|45|5667840|0|0|126976\nVOL=ubi0_2|rootfs_data|136|17268736|0|0|126976\n===UBINFO===\nok\n"}, nil
 		}
 		if f.hasStockRootfs {
-			return &transport.ShellResult{Stdout: "MTD_NUM=17\nBAD_PEBS=0\nAVAIL_LEBS=24\nEB_SIZE=126976\nVOL=ubi0_0|kernel|60|7529680|0|0|126976\nVOL=ubi0_1|ubi_rootfs|124|15745024|0|0|126976\n===UBINFO===\nok\n"}, nil
+			return &transport.ShellResult{Stdout: "MTD_NUM=17\nBAD_PEBS=0\nAVAIL_LEBS=24\nEB_SIZE=126976\nVOL_COUNT=2\nVOL=ubi0_0|kernel|60|7529680|0|0|126976\nVOL=ubi0_1|ubi_rootfs|124|15745024|0|0|126976\n===UBINFO===\nok\n"}, nil
 		}
-		return &transport.ShellResult{Stdout: "MTD_NUM=17\nBAD_PEBS=0\nAVAIL_LEBS=148\nEB_SIZE=126976\nVOL=ubi0_0|kernel|60|7529680|0|0|126976\n===UBINFO===\nok\n"}, nil
+		return &transport.ShellResult{Stdout: "MTD_NUM=17\nBAD_PEBS=0\nAVAIL_LEBS=148\nEB_SIZE=126976\nVOL_COUNT=1\nVOL=ubi0_0|kernel|60|7529680|0|0|126976\n===UBINFO===\nok\n"}, nil
 	case strings.HasPrefix(cmd, "md5sum "):
 		m := md5.Sum(f.uploaded[stage2.RemoteSysupgradePath])
 		return &transport.ShellResult{Stdout: hex.EncodeToString(m[:]) + "  file\n"}, nil
+	case strings.Contains(cmd, "fwtool_check_image") && strings.Contains(cmd, "fwtool_check_signature"):
+		return &transport.ShellResult{Stdout: "MF289F_IMAGE_OK\n"}, nil
 	case cmd == "ubirmvol /dev/ubi0 -N ubi_rootfs":
 		f.hasStockRootfs = false
 		return &transport.ShellResult{}, nil
 	case strings.HasPrefix(cmd, "sysupgrade -T "):
+		if f.hasStockRootfs {
+			return &transport.ShellResult{ExitCode: 1, Stderr: "ubi_rootfs partition is still present."}, nil
+		}
 		return &transport.ShellResult{Stdout: "OK\n"}, nil
 	case strings.HasPrefix(cmd, "sysupgrade -n "):
 		return &transport.ShellResult{ExitCode: -1, Stdout: "Commencing upgrade\n"}, io.EOF
@@ -556,12 +561,25 @@ func TestEndToEndStage2AndPostInstallAPI(t *testing.T) {
 		t.Fatalf("stage2 flash failed: %d %s", rec.Code, rec.Body.String())
 	}
 	snap = waitIdle(t, st)
-	if snap.Stage2Result == nil || !snap.Stage2Result.FlashInitiated || !snap.Stage2Result.RemovedStockVol {
-		t.Fatalf("expected Stage 2 FlashInitiated=true, got: %+v", snap.Stage2Result)
+	if r := snap.Stage2Result; r == nil || !r.RemovedStockVol || !r.TestAttempted || !r.TestPassed || !r.FlashInitiated {
+		t.Fatalf("expected cleanup, a successful test and install start, got: %+v", r)
 	}
 
-	// Simulate router rebooted into permanent OpenWrt -> Post-Install Verify
+	// A repeated submission after reboot must fail the fresh inspection and
+	// must not keep reporting the previous installation as started.
 	fake.permanent = true
+	rec = doAuthedJSON(t, srv, http.MethodPost, "/api/stage2/flash", map[string]any{
+		"host": "192.168.1.1", "confirm": true,
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("stage2 retry request failed: %d %s", rec.Code, rec.Body.String())
+	}
+	snap = waitIdle(t, st)
+	if snap.Stage2Result != nil || !strings.Contains(snap.LastError, "permanent OpenWrt") {
+		t.Fatalf("stale Stage 2 status after failed preflight: %+v, error=%q", snap.Stage2Result, snap.LastError)
+	}
+
+	// Verify permanent OpenWrt.
 	rec = doAuthedJSON(t, srv, http.MethodPost, "/api/postinstall/verify", map[string]any{"host": "192.168.1.1"})
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("postinstall verify failed: %d %s", rec.Code, rec.Body.String())

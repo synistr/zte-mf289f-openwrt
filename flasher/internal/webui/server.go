@@ -1539,11 +1539,10 @@ func (s *Server) handleStage2Flash(w http.ResponseWriter, r *http.Request) {
 			},
 			func(msg string) { s.State.Log("info", "stage2", msg) },
 		)
-		if res != nil {
-			s.State.mu.Lock()
-			s.State.stage2Result = res
-			s.State.mu.Unlock()
-		}
+		// A failed preflight can return nil. Clear any earlier install status.
+		s.State.mu.Lock()
+		s.State.stage2Result = res
+		s.State.mu.Unlock()
 		if fErr != nil {
 			s.State.Log("error", "stage2", tr(en, "Stage-2 Flash fehlgeschlagen: ", "Stage 2 install failed: ")+fErr.Error())
 			s.State.finishTask(fErr)

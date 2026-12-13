@@ -18,10 +18,10 @@ This document summarizes the main traps encountered or prevented during live tes
 ## 3. Why direct single-stage flashing from stock Linux 3.14.77 fails
 
 - Trap: trying to pivot_root into tmpfs from stock Linux 3.14.77, unmount /mnt, remove ubi_rootfs, and flash final OpenWrt kernel and rootfs in one pass.
-- Live result: pivot_root and a clean non-lazy `umount /mnt` succeeded, but stock kernel 3.14.77's gluebi driver kept an exclusive reference on ubi_rootfs, causing `ubirmvol /dev/ubi0 -N ubi_rootfs` to fail with error 16, "Device or resource busy". Because our fail-safe deleted ubi_rootfs before touching kernel, the router aborted cleanly before any flash write.
+- Live result: pivot_root and a clean non-lazy `umount /mnt` succeeded, but stock kernel 3.14.77's gluebi driver kept an exclusive reference on ubi_rootfs, causing `ubirmvol /dev/ubi0 -N ubi_rootfs` to fail with error 16, "Device or resource busy". The failed removal stopped the procedure before any flash write.
 - Why ubi_rootfs cannot simply be overwritten in place: OpenWrt's ipq40xx DTS sets `root=/dev/ubiblock0_1` and its kernel ubiblock auto-attach code expects volume 1 to be named "rootfs", not "ubi_rootfs".
 - Stock `/sbin/upgraded` quirk: stock `/sbin/upgraded` does not register its child process with `uloop_process_add`, so a helper exiting without calling `reboot -f` can stall until watchdog timeout.
-- Protection: use the two-stage method. Boot OpenWrt initramfs in Stage 1 without the gluebi lock, then run `ubirmvol /dev/ubi0 -N ubi_rootfs` and `sysupgrade -n` in Stage 2.
+- Boot OpenWrt initramfs in Stage 1 to release the gluebi lock. On [24.10.8](https://github.com/openwrt/openwrt/blob/v24.10.8/target/linux/ipq40xx/base-files/lib/upgrade/platform.sh#L26-L54) and [25.12.6](https://github.com/openwrt/openwrt/blob/v25.12.6/target/linux/ipq40xx/base-files/lib/upgrade/platform.sh#L27-L55), even a test run of sysupgrade rejects a layout containing `ubi_rootfs` or `ubi_rootfs_data`. [Stage 2](02-openwrt-installation.md#5-stage-2-permanent-openwrt-flash-over-lan-ethernet) checks the image and space before removing only the expected `ubi_rootfs`. It then tests the clean install with `sysupgrade -T -n`. A failed test stops installation. Never force it with `-F`.
 
 ## 4. DE B08 U-Boot 2012.07 FIT limits and ramdisk-1 stack overwrite
 
