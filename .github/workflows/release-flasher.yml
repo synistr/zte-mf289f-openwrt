@@ -56,6 +56,8 @@ jobs:
 
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -95,10 +97,25 @@ jobs:
         run: |
           set -euo pipefail
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+          CURRENT_REF="$GITHUB_SHA"
+          if git rev-parse --verify "${TAG}^{commit}" >/dev/null 2>&1; then
+            CURRENT_REF="${TAG}^{commit}"
+          fi
+          PREVIOUS_TAG="$(git describe --tags --abbrev=0 "${CURRENT_REF}^" 2>/dev/null || true)"
           {
             echo "## mf289f-flasher ${TAG}"
             echo ""
             echo "Single static binaries for migrating the ZTE MF289F or MF286D to OpenWrt without UART. MF289F Vodafone DE B08 Ver.A(T2) is live-verified. The experimental MF286D profile uses a Nordic B14 reference report. An end-to-end MF286D hardware test is still pending. No external runtime dependencies (no Python, no dumpimage, no external SSH client)."
+            echo ""
+            echo "### What's changed"
+            echo ""
+            if [[ -n "$PREVIOUS_TAG" ]]; then
+              git log --no-merges --reverse --pretty='- %s (`%h`)' "${PREVIOUS_TAG}..${CURRENT_REF}"
+              echo ""
+              echo "[Full changes](https://github.com/${GITHUB_REPOSITORY}/compare/${PREVIOUS_TAG}...${TAG})"
+            else
+              git log --no-merges --reverse --max-count=20 --pretty='- %s (`%h`)' "$CURRENT_REF"
+            fi
             echo ""
             echo "### Downloads"
             echo ""
