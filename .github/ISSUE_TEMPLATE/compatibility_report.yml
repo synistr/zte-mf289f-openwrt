@@ -1,0 +1,33 @@
+name: ZTE router compatibility report
+description: Submit a read-only mf289f-flasher report to help add support for another model or firmware.
+title: "[Compatibility]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping extend support to more ZTE routers.
+
+        The `report` command is read-only and automatically removes MAC addresses, IMEI, credentials, and raw ART calibration bytes. Never attach raw MTD dumps, especially `mtd09.bin`, `mtd10.bin`, or `mtd12.bin`.
+
+  - type: textarea
+    id: report
+    attributes:
+      label: Generated device support report
+      description: Paste the complete Markdown produced by `mf289f-flasher report` or the Web UI's Create support report button.
+      placeholder: Paste the generated report here.
+    validations:
+      required: true
+
+  - type: textarea
+    id: notes
+    attributes:
+      label: Additional notes
+      description: Add the router model, operator, hardware revision, or anything unusual that was not captured in the report.
+
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy check
+      options:
+        - label: I have not attached raw MTD dumps, credentials, or Wi-Fi passphrases.
+          required: true

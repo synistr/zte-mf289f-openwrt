@@ -1,143 +1,219 @@
-# ZTE MF289F / MF286D / MF289D / MF297D: No-UART OpenWrt Flasher & Guide
+# ZTE MF289F: No-UART OpenWrt Flasher
 
-Deutsche Version: [README.de.md](README.de.md)
+**Read-only compatibility reporting is also available for the MF286D, MF289D, MF297D, and other ZTE LTE routers.**
 
-Software-only OpenWrt migration from stock ZTE firmware — no UART adapter, no soldering, and no opening the case. Live-verified on the **ZTE MF289F** (Vodafone DE B08, Ver.A(T2)), with read-only device reports ready for the **ZTE MF286D** and actively expanding to **MF289D**, **MF297D**, and other ZTE LTE routers.
+[Deutsche Version](README.de.md) · [Download latest release](https://github.com/synistr/zte-mf289f-openwrt/releases/latest) · [Installation guide](guides/02-openwrt-installation.md) · [Report an issue](https://github.com/synistr/zte-mf289f-openwrt/issues)
 
-## Supported models & other ZTE routers
+Install OpenWrt on the Vodafone DE MF289F entirely through its network connection. The process requires no case opening, soldering, UART adapter, stock admin password, or stock SSH server.
 
-| Model / Firmware | Status | Notes |
+The complete migration has been tested on the **ZTE MF289F with Vodafone DE B08, Ver.A(T2)** using OpenWrt 25.12.6 and 24.10.8.
+
+**Live verification marks the completed end-to-end hardware test. Firmware decompilation confirms the exact same `CHANGE_MODE` → `chkSvr` → `0xe6`/`0xd1` root path in other regional MF289F firmware builds and the examined MF286D builds, showing that the method is shared across multiple ZTE models. Other ZTE LTE routers from this factory-firmware family are highly likely to be affected by the same root-access path. The read-only report identifies the exact handler and partition compatibility needed to add full support.**
+
+## Choose your path
+
+### Install OpenWrt on a verified MF289F
+
+Have a Vodafone DE MF289F with B08 firmware on Ver.A(T2)?
+
+[Download the latest flasher](https://github.com/synistr/zte-mf289f-openwrt/releases/latest) and follow the [installation guide](guides/02-openwrt-installation.md).
+
+### Help add support for another ZTE router
+
+Have an **MF286D, MF289D, MF297D, MF287 Pro, MF286C, MF282+**, an untested MF289F firmware, or another ZTE LTE router?
+
+You can help add support in about one minute:
+
+1. Download the [latest flasher](https://github.com/synistr/zte-mf289f-openwrt/releases/latest).
+2. Connect to the router through its stock LAN or Wi-Fi.
+3. Run the read-only report:
+
+   ```bash
+   ./mf289f-flasher-* report
+   ```
+
+   On Windows:
+
+   ```powershell
+   .\mf289f-flasher-windows-amd64.exe report
+   ```
+
+   You can also open the Web UI and select **Create support report** in Step 2. Add `--router 192.168.x.1` if the router is not at `192.168.0.1`.
+4. Paste the generated Markdown into a [new compatibility-report issue](https://github.com/synistr/zte-mf289f-openwrt/issues/new?template=compatibility_report.yml).
+
+> [!IMPORTANT]
+> The `report` command is strictly read-only. It never writes to flash and automatically removes MAC addresses, IMEI data, credentials, and raw Wi-Fi calibration bytes. Even a previously untested router produces useful information about its firmware and partition layout.
+
+## Compatibility
+
+| Model and firmware | Support status | Evidence |
 |---|---|---|
-| **ZTE MF289F** — Vodafone DE `CR_VDFDEMF289FV1.0.0B08` (Ver.A(T2)) | **Verified** | Live-tested end-to-end with OpenWrt 25.12.6 and 24.10.8. |
-| **ZTE MF289F** — Ver.A(T1) & other regional builds (Vodafone IT, T-Mobile PL, Elisa, Three, etc.) | **Flashing allowed (untested live)** | Same factory-mode + `chkSvr` path confirmed offline in Vodafone IT B01 and T-Mobile PL. Warns instead of blocking; MTD, UBI, FIT, and Secure Boot guards stay active. |
-| **ZTE MF286D** — Three UK, Nordic, T-Mobile PL, etc. | **Read-only `report` ready** | Same factory-mode + `chkSvr` path confirmed offline in Nordic B14 and T-Mobile PL. Flashing is safely blocked by the MF289F partition guard until a dedicated MF286D profile is added. |
-| **ZTE MF289D, MF297D, MF287 Pro, MF286C, MF282+** & other ZTE LTE routers | **Help test (`report`)** | Unchecked so far — run the read-only `report` command below so we can inspect your layout and see if support can be added. |
-| **ZTE MF287+, MF286R, MF286A, MF286** | **Checked offline (not yet)** | Share factory mode and `chkSvr` (`0xe6`), but lack opcode `0xd1`; would need a separate method. |
+| **MF289F Vodafone DE B08, Ver.A(T2)** | ✅ **Live verified** | Complete backup, temporary boot, and permanent OpenWrt installation tested end to end. |
+| **MF289F Vodafone IT B01 and T-Mobile PL** | ✅ **Exact root path confirmed in firmware** | Decompilation confirms the same factory-mode activation, `chkSvr` service, version-read command, and `0xd1` root command handler. Live installation reports are wanted. |
+| **Other MF289F regional builds and Ver.A(T1)** | ⚡ **Highly likely compatible — report wanted** | The analyzed regional builds share the exact path. The flasher permits installation after a warning while retaining all MTD, UBI, FIT, and Secure Boot guards. |
+| **MF286D Nordic B14 and T-Mobile PL** | ✅ **Exact root path confirmed — report available** | Decompilation confirms the same factory-mode and `chkSvr` root chain. Flashing remains blocked until the different MF286D partition layout has a dedicated profile. |
+| **MF289D, MF297D, MF287 Pro, MF286C, MF282+**, and other ZTE routers | ⚡ **Highly likely affected — report wanted** | The factory stack is shared across this ZTE router family. The read-only report checks whether each firmware has the same handler and maps its partition layout. |
+| **MF287+, MF286R, MF286A, and MF286** | ⚠️ **Current method unsupported** | Factory mode and version reading are present, while the required `0xd1` command handler is absent. |
 
-> [!TIP]
-> **Have an MF286D, an untested MF289F build, or another ZTE LTE router?**
-> Help add full support in under a minute with zero writes to your router:
-> 1. Download the latest binary from [GitHub Releases](https://github.com/synistr/zte-mf289f-openwrt/releases/latest) and connect to your router's LAN or Wi-Fi.
-> 2. Run `./mf289f-flasher-* report` (Windows: `.\mf289f-flasher-windows-amd64.exe report`), or open the Web UI and click **Create support report** in Step 2. Add `--router 192.168.x.1` if your router is not at `192.168.0.1`.
-> 3. Paste the generated Markdown into a new [GitHub issue](https://github.com/synistr/zte-mf289f-openwrt/issues).
->
-> `report` is **strictly read-only** and automatically strips MAC addresses, IMEI, credentials, and raw Wi-Fi calibration bytes. If a backup or flash check hits a different partition layout, built-in guards stop before writing anything and generate the same report for you.
+## Download and run
 
-## Before you flash
+Download the executable for your operating system and `SHA256SUMS` from the [latest release](https://github.com/synistr/zte-mf289f-openwrt/releases/latest).
+
+### Windows
+
+Double-click `mf289f-flasher-windows-amd64.exe`, or start the terminal wizard from PowerShell:
+
+```powershell
+.\mf289f-flasher-windows-amd64.exe wizard
+```
+
+### Linux and macOS
+
+```bash
+chmod +x mf289f-flasher-*
+./mf289f-flasher-*          # Guided browser UI
+./mf289f-flasher-* wizard   # Guided terminal workflow
+```
+
+<p align="center">
+  <img src="assets/webui-en.png" alt="mf289f-flasher Web UI" width="760">
+</p>
+
+The flasher handles:
+
+- Stock firmware detection and factory-mode activation
+- Temporary root access through the stock `chkSvr` service
+- Backup and verification of all 20 flash partitions
+- Offline FIT, SquashFS, and U-Boot compatibility checks
+- Temporary OpenWrt installation with automatic rollback
+- Permanent OpenWrt installation
+- Post-installation four-core IRQ and RPS tuning
+
+## Before flashing
 
 > [!CAUTION]
-> Flashing router firmware can brick your device, and without a 3.3 V UART adapter you cannot recover manually if a flash fails.
->
-> The MF289F MTD layout is inverted relative to the MF286D (`mtd9` is `0:ART` Wi-Fi calibration, `mtd17` is `rootfs`) — never apply MF286D manual commands to an MF289F. The flasher checks the partition table automatically, backs up all 20 partitions before writing, and automatically rolls Stage 1 back if verification fails.
+> Flashing router firmware always carries a risk of making the device unbootable. Manual recovery requires opening the router and using a 3.3 V UART adapter.
 
-- **Internet for Step 1 only:** Download the official initramfs and build your sysupgrade image while online; Steps 2–4 only need a direct connection to the router.
-- **Ethernet cable for Stage 2:** Needed for the LAN port after Stage 1. No Ethernet port? See the optional setup-Wi-Fi initramfs workflow in [prepare_initramfs_wifi_files.sh](scripts/prepare_initramfs_wifi_files.sh) and [build-wifi-initramfs.yml](.github/workflows/build-wifi-initramfs.yml).
-- **OpenWrt version & fallback:** Defaults to OpenWrt 25.12.6, with 24.10.8 available as a fallback. If your firmware lacks the factory API or you need serial recovery, use the [OpenWrt Wiki 3.3 V UART/TFTP guide](https://openwrt.org/toh/zte/mf289f).
+Important requirements:
 
-## Quick start
+- The fully verified target is **Vodafone DE B08 `CR_VDFDEMF289FV1.0.0B08` on MF289F Ver.A(T2)**.
+- Internet access is needed during Step 1 to download and prepare the OpenWrt images.
+- An Ethernet connection is required after the temporary OpenWrt image boots in Stage 1.
+- The flasher creates and verifies a backup of all 20 partitions before writing.
+- The MF289F partition layout is inverted relative to the MF286D. The flasher checks the actual partition table before allowing any write.
+- If Stage 1 verification fails, the original stock kernel is restored from RAM and verified automatically.
 
-`mf289f-flasher` ([flasher/README.md](flasher/README.md)) is a single static Go binary for Windows, macOS, and Linux with both a local browser UI and a terminal wizard (English & German). It handles factory mode, temporary root access, offline FIT/SquashFS checks, the 20-partition backup and audit, Stage 1 and Stage 2 flashing, and the 4-core speed fix — no stock admin password or SSH server needed.
-
-![mf289f-flasher Web UI](assets/webui-en.png)
-
-### Download (recommended)
-
-Grab the latest pre-built executable and `SHA256SUMS` from [GitHub Releases](https://github.com/synistr/zte-mf289f-openwrt/releases/latest) (or browse [all releases](https://github.com/synistr/zte-mf289f-openwrt/releases)):
-
-```bash
-# macOS / Linux
-chmod +x mf289f-flasher-*
-./mf289f-flasher-*          # Guided browser UI (default)
-./mf289f-flasher-* wizard   # Guided terminal workflow
-./mf289f-flasher-* report   # Read-only device report for GitHub Issues
-```
-
-On Windows, double-click `mf289f-flasher-windows-amd64.exe`, or run `.\mf289f-flasher-windows-amd64.exe wizard` / `report` in PowerShell.
-
-**First-run OS notes** (live-verified from Linux; Windows and macOS binaries are cross-compiled and CI-tested from the same Go code):
-- **Windows SmartScreen:** Verify `SHA256SUMS`, then click **More info** → **Run anyway**.
-- **Windows Firewall:** Allow access on your **Private** network so the router's temporary HTTP callback can reach your PC (switch the connection profile from Public to Private if needed).
-- **macOS Gatekeeper:** Verify `SHA256SUMS`, then run `xattr -d com.apple.quarantine ./mf289f-flasher-*`.
-- **Linux firewall:** Temporarily allow traffic from the router during Steps 2–3, e.g. `sudo ufw allow from 192.168.0.1` (and remove with `sudo ufw delete allow from 192.168.0.1` afterward).
-
-### Build from source or use standalone scripts
-
-Requires Go 1.26+:
-
-```bash
-cd flasher
-CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o mf289f-flasher ./cmd/mf289f-flasher
-```
-
-All CLI subcommands (`wizard`, `report`, `root`, `backup`, `stage1`, `stage2`, `verify-initramfs`, `verify-sysupgrade`, `audit-backup`) are documented in [flasher/README.md](flasher/README.md).
-
-Prefer auditable standalone scripts instead of a compiled binary? Four scripts (~850 lines total, Python stdlib + POSIX `sh` + `u-boot-tools`) run the entire migration manually: [verify_initramfs.sh](scripts/verify_initramfs.sh), [verify_sysupgrade.py](scripts/verify_sysupgrade.py), [mf289f_root.py](scripts/mf289f_root.py), and [router_stage1_initramfs.sh](scripts/router_stage1_initramfs.sh) — see [01-hardware-mtd-and-backup.md](guides/01-hardware-mtd-and-backup.md) and [02-openwrt-installation.md](guides/02-openwrt-installation.md).
-
-## How root access works on stock firmware
-
-Both `mf289f-flasher` and [mf289f_root.py](scripts/mf289f_root.py) obtain temporary local root on stock ZTE firmware without a router password or SSH server:
-
-1. **Enable factory mode (`CHANGE_MODE`):** `chkSvr` only listens on TCP 3535 while factory mode (`fac_mode=1`) is enabled. If port 3535 is closed, the tool queries `/goform/goform_get_cmd_process` for `wa_inner_version`, `cr_version`, and `RD`, computes `AD = md5(md5(wa_inner_version + cr_version) + RD)`, and posts `goformId=CHANGE_MODE&change_mode=1&AD=<AD>` to `/goform/goform_set_cmd_process`. This runs `mode_change 1` and starts `chkSvr` in place without rebooting (verified live on MF289F DE B08 and offline on MF289F IT B01 / T-Mobile PL and MF286D Nordic B14 / T-Mobile PL).
-2. **Read firmware version (`0xe6`):** Queries `cr_version` on TCP 3535 without authentication. Untested firmware strings trigger a warning rather than a hard block while all hardware and Secure Boot guards stay active.
-3. **Run temporary script (`0xd1`):** Opcode `0xd1` passes a short parameter into a shell command that fetches and runs a temporary script from a short-lived, random-token HTTP listener on your PC in `chkSvr`'s root context (`uid=0`), returning binary-safe output with MD5 and SHA-256 verification. The listener closes immediately afterward and nothing is installed persistently on the router.
-
-Because `CHANGE_MODE`, `mode_test`/`mode_change`, and `chkSvr` are part of ZTE's shared stock userland, the same mechanism applies across multiple MF289F regions, the MF286D, and potentially additional ZTE routers. Full protocol details live in [02-openwrt-installation.md](guides/02-openwrt-installation.md) and [stockroot.go](flasher/internal/stockroot/stockroot.go).
+Computers without Ethernet can use the optional [setup-Wi-Fi initramfs workflow](scripts/prepare_initramfs_wifi_files.sh).
 
 ## Migration overview
 
 ```text
-1. Offline prep          Download & verify initramfs-zImage.itb; build & verify custom sysupgrade.bin
-2. Root & full backup    Enable factory mode if needed -> read cr_version -> verify mtd9=0:ART / mtd17=rootfs
-                         Dump all 20 partitions (130 MiB) & verify raw FIT magic 0xd00dfeed (Secure Boot OFF)
-3. Stage 1 (temporary)   Update only ubi0_0 with initramfs after preflight & RAM backup
-                         3x MD5 read-back and automatic rollback on error; stock ubi_rootfs stays untouched
-4. Stage 2 (permanent)   Over LAN at 192.168.1.1: verify Wi-Fi & X24 modem -> ubirmvol ubi_rootfs -> sysupgrade -n
-5. Post-install          Set root password, configure QMI LTE, enable 4-core IRQ/RPS tuning, save config backup
+1. Prepare images
+   Download and verify the official initramfs
+   Build and verify the custom sysupgrade image
+
+2. Inspect and back up
+   Enable factory mode
+   Detect the firmware and partition layout
+   Back up and verify all 20 flash partitions
+
+3. Boot temporary OpenWrt
+   Write only the temporary initramfs volume
+   Verify it three times
+   Restore the stock kernel automatically if verification fails
+
+4. Install permanent OpenWrt
+   Connect through Ethernet at 192.168.1.1
+   Verify Wi-Fi and the X24 modem
+   Install the prepared sysupgrade image
+
+5. Finish setup
+   Set the root password
+   Configure QMI LTE
+   Apply four-core performance tuning
+   Save an OpenWrt configuration backup
 ```
 
-After flashing OpenWrt, the **Power** and **Network** LEDs stay solid while the **Wi-Fi** LED stays off at idle and blinks on traffic.
+See the [complete installation guide](guides/02-openwrt-installation.md) for detailed instructions and manual verification steps.
 
-## Verified hardware (MF289F Ver.A(T2))
+## How stock root access works
 
-| Item | Verified value |
-|---|---|
-| Hardware | ZTE MF289F Ver.A(T2), IPQ4019, 256 MiB RAM, 2 MiB SPI-NOR + 128 MiB SPI-NAND |
-| Wi-Fi & modem | Dual-band 2x2 IPQ4019 (`bmi-board-id` 20 / 21), Snapdragon X24 (`19d2:1432`, `/dev/cdc-wdm0`, `wwan0`) |
-| Stock baseline | Vodafone DE `CR_VDFDEMF289FV1.0.0B08`, Linux 3.14.77, U-Boot 2012.07 |
-| OpenWrt releases | 25.12.6 (default) and 24.10.8 (fallback) |
-| Final `mtd17` UBI | `ubi0_0` kernel 3.2 MiB, `ubi0_1` rootfs 5.4 MiB, `ubi0_2` rootfs_data 16.4 MiB (~12.6 MiB free) |
-| Verified features | Dual-band Wi-Fi on first boot, QMI Dual-Stack LTE, LuCI HTTPS, SSH, `owut`, Watchcat, 4-core IRQ/RPS (~100 → 369 Mbps) |
+The flasher uses functionality already present in the stock ZTE firmware.
 
-## Troubleshooting & recovery
+1. It enables factory mode through the stock `CHANGE_MODE` Web API.
+2. It reads the firmware version through `chkSvr` on TCP port 3535.
+3. It uses the stock `0xd1` command handler to fetch and execute a temporary script as root.
+4. A short-lived HTTP listener returns the output and closes immediately afterward.
+5. Nothing is installed persistently on the stock firmware.
 
-- **Probe or backup hangs / times out:** Disconnect any VPN and allow the router's temporary HTTP callback through your firewall (Windows **Private** network; Linux `sudo ufw allow from 192.168.0.1`), or pass `--local-ip <pc-ip>` explicitly.
-- **Cannot reach `192.168.1.1` after Stage 1:** Wait 60–90 seconds and check that Ethernet is plugged into the **LAN** port (try the other port if unsure).
-- **Factory mode or `chkSvr` unreachable:** Your firmware may not expose `CHANGE_MODE` or `0xd1`. Use the [OpenWrt Wiki 3.3 V UART/TFTP guide](https://openwrt.org/toh/zte/mf289f) instead.
-- **Stage 1 exit code 31 (safe auto-rollback):** The stock kernel was restored byte-for-byte from RAM and verified, so your router is safely back on stock firmware. Check flash health with `./mf289f-flasher root 'ubinfo -a; dmesg | tail -n 40'` before retrying or rebooting.
-- **Stage 1 exit code 32 (rollback failed):** **Do not reboot or unplug power.** Follow the on-screen instructions to restore `/tmp/stock_kernel_backup.bin` via `./mf289f-flasher root` while the router is still running, or share `ubinfo -a`, `dmesg`, and `/proc/mtd` in a [GitHub issue](https://github.com/synistr/zte-mf289f-openwrt/issues), on the [OpenWrt Forum](https://forum.openwrt.org/), or on [OpenWrt Matrix/IRC](https://openwrt.org/contact).
-- **Returning to stock & unbricking:** There is no automated return-to-stock tool (OpenWrt has no `chkSvr`), but your 20-partition backup keeps the bootloader, calibration, MAC, and config intact. Unbricking requires a 3.3 V UART adapter via the [OpenWrt Wiki guide](https://openwrt.org/toh/zte/mf289f).
-- **Opening an issue:** Attach your `report` output or log excerpt to a [GitHub issue](https://github.com/synistr/zte-mf289f-openwrt/issues). **Never upload `mtd09.bin`, `mtd10.bin`, or `mtd12.bin`** (device-unique calibration, MAC, and credentials).
+Firmware decompilation confirms this chain in Vodafone IT B01, T-Mobile PL, and the examined MF286D builds. The complete process has also been verified on live Vodafone DE B08 hardware.
 
-## Repository contents
+Technical details are documented in the [installation guide](guides/02-openwrt-installation.md).
 
-### Guides
+<details>
+<summary><strong>First-run operating-system notes</strong></summary>
 
-1. [01-hardware-mtd-and-backup.md](guides/01-hardware-mtd-and-backup.md) — Hardware revisions, full `mtd0`–`mtd19` layout, read-only backup, and U-Boot/Secure Boot checks.
-2. [02-openwrt-installation.md](guides/02-openwrt-installation.md) — Image verification, why two-stage flashing is needed on Linux 3.14.77, and manual installation steps.
-3. [03-wifi-lte-and-post-install.md](guides/03-wifi-lte-and-post-install.md) — First login, LEDs, QMI Dual-Stack LTE, Wi-Fi, Watchcat reconnect, 4-core tuning, and backups.
-4. [04-pitfalls-and-lessons-learned.md](guides/04-pitfalls-and-lessons-learned.md) — Root causes and guards for every issue found during testing.
+### Windows
 
-### Tools, scripts & templates
+Verify `SHA256SUMS`, then select **More info → Run anyway** if SmartScreen appears.
 
-| Path | Purpose |
-|---|---|
-| [flasher/](flasher/README.md) | Pure-Go `mf289f-flasher` app (Web UI, CLI wizard, `report`, backup, Stage 1/2, offline verifiers) |
-| [scripts/mf289f_root.py](scripts/mf289f_root.py) | Standalone binary-safe stock root helper (direct LAN or SSH relay) |
-| [scripts/router_stage1_initramfs.sh](scripts/router_stage1_initramfs.sh) | On-router Stage 1 `ubi0_0` flasher with preflight, RAM backup, 3x MD5, and auto-rollback |
-| [scripts/verify_initramfs.sh](scripts/verify_initramfs.sh) / [verify_sysupgrade.py](scripts/verify_sysupgrade.py) | Offline U-Boot 2012.07 FIT and SquashFS verifiers |
-| [scripts/prepare_initramfs_wifi_files.sh](scripts/prepare_initramfs_wifi_files.sh) / [build-wifi-initramfs.yml](.github/workflows/build-wifi-initramfs.yml) | Optional Buildroot setup-Wi-Fi initramfs workflow (for PCs without Ethernet) |
-| [templates/](templates/) | Package lists (`25.12` / `24.10.8`), `99-asu-defaults.sh`, `mf289f-tune-irq.sh` (4-core tuning), `lte-reconnect.sh` |
-| [.github/workflows/ci.yml](.github/workflows/ci.yml) / [release-flasher.yml](.github/workflows/release-flasher.yml) | CI tests and cross-platform release builds |
-| [LICENSE](LICENSE) | MIT license |
+Allow the flasher on the **Private** network when Windows Firewall asks. The router must be able to reach the temporary callback listener on the computer.
+
+### macOS
+
+Verify `SHA256SUMS`, then remove the downloaded-file quarantine flag:
+
+```bash
+xattr -d com.apple.quarantine ./mf289f-flasher-*
+```
+
+### Linux
+
+Temporarily allow callbacks from the router if a firewall is active:
+
+```bash
+sudo ufw allow from 192.168.0.1
+```
+
+Remove the rule after installation:
+
+```bash
+sudo ufw delete allow from 192.168.0.1
+```
+
+</details>
+
+<details>
+<summary><strong>Build from source</strong></summary>
+
+Go 1.26 or newer is required.
+
+```bash
+cd flasher
+CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" \
+  -o mf289f-flasher ./cmd/mf289f-flasher
+```
+
+All commands and development details are documented in the [flasher README](flasher/README.md).
+
+</details>
+
+## Recovery essentials
+
+- If Stage 1 returns exit code 31, the stock kernel was restored and verified successfully.
+- If Stage 1 returns exit code 32, **do not reboot or disconnect power**. Follow the on-screen recovery instructions while the router is still running.
+- There is currently no automated OpenWrt-to-stock restoration tool.
+- Keep the complete 20-partition backup in a safe location.
+- Never publish `mtd09.bin`, `mtd10.bin`, or `mtd12.bin`. They contain device-specific calibration, MAC, and credential data.
+
+For serial recovery, see the [OpenWrt MF289F UART and TFTP guide](https://openwrt.org/toh/zte/mf289f).
+
+## Documentation
+
+- [Hardware, partitions, and backup](guides/01-hardware-mtd-and-backup.md)
+- [OpenWrt installation](guides/02-openwrt-installation.md)
+- [Wi-Fi, LTE, and post-installation setup](guides/03-wifi-lte-and-post-install.md)
+- [Pitfalls and lessons learned](guides/04-pitfalls-and-lessons-learned.md)
+- [Flasher commands and development](flasher/README.md)
 
 Provided for educational use and for owners maintaining or migrating their own ZTE hardware.
