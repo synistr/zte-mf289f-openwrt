@@ -15,8 +15,8 @@
 
   const I18N = {
     de: {
-      "app.title": "ZTE MF289F zu OpenWrt",
-      "app.subtitle": "Schritt-für-Schritt-Assistent für Vodafone DE B08 ohne Umbau",
+      "app.title": "ZTE MF289F / MF286D zu OpenWrt",
+      "app.subtitle": "Schritt-für-Schritt-Assistent für Vodafone DE B08 und Nordic B14",
       "conn.connecting": "Starte…",
       "conn.connected": "App bereit",
       "conn.disconnected": "App getrennt…",
@@ -25,7 +25,7 @@
       "critical.body":
         "Lass den Router unbedingt <strong>eingeschaltet</strong> und trenne nicht den Strom. Das Original-Kernel-Backup liegt noch im Arbeitsspeicher unter <code>/tmp/stock_kernel_backup.bin</code> und geht bei einem Neustart verloren. Stelle es sofort über ein Terminal auf diesem PC wieder her (oder führe den inneren Befehl direkt in deiner offenen Root-Shell aus):",
       "critical.verify":
-        'Beide ausgegebenen Werte (<code>upd_marker</code> und <code>corrupted</code>) müssen <code>0</code> sein. Prüfe danach zusätzlich <code>ubinfo -a</code>. Schlägt auch die manuelle Rücksicherung fehl, lass den Router eingeschaltet, sichere das Log und hol dir Hilfe über ein <a href="https://github.com/synistr/zte-mf289f-openwrt/issues" target="_blank" rel="noopener">GitHub-Issue</a>, im <a href="https://forum.openwrt.org/" target="_blank" rel="noopener">OpenWrt-Forum</a>, im <a href="https://openwrt.org/contact" target="_blank" rel="noopener">OpenWrt-Live-Chat (Matrix/IRC)</a> oder über ein starkes Coding-/Reasoning-Modell (MF289F-Partitionstabelle mitgeben und jeden Schreibbefehl selbst prüfen: <code>mtd9</code> = 0:ART, <code>mtd17</code> = rootfs). Hardware-Wiederherstellung per 3,3-V-UART bleibt als letzte Option.',
+        'Beide ausgegebenen Werte (<code>upd_marker</code> und <code>corrupted</code>) müssen <code>0</code> sein. Prüfe danach zusätzlich <code>ubinfo -a</code>. Schlägt auch die manuelle Rücksicherung fehl, lass den Router eingeschaltet, sichere das Log und hol dir Hilfe über ein <a href="https://github.com/synistr/zte-mf289f-openwrt/issues" target="_blank" rel="noopener">GitHub-Issue</a> oder das <a href="https://forum.openwrt.org/" target="_blank" rel="noopener">OpenWrt-Forum</a>. Gib das erkannte Geräteprofil und das Log mit und prüfe jeden Schreibbefehl selbst. Hardware-Wiederherstellung per 3,3-V-UART bleibt als letzte Option.',
       "critical.confirm": "Ich habe den Original-Kernel manuell wiederhergestellt und geprüft (upd_marker=0, corrupted=0).",
       "critical.btn": "Sperre aufheben",
 
@@ -103,13 +103,14 @@
       "nav.toStep5": "Weiter zu Schritt 5",
 
       "s1.alert":
-        "Jede gewählte Firmware-Datei wird vor dem Aufspielen automatisch geprüft, damit nur passende OpenWrt-Images für deinen ZTE MF289F verwendet werden.",
+        "Jede Firmware-Datei wird vor dem Aufspielen automatisch geprüft, damit nur zum gewählten ZTE MF289F oder MF286D passende OpenWrt-Images verwendet werden.",
       "s1.alert.detail1":
         "U-Boot 2012.07: prüft FIT-Magic <code>0xd00dfeed</code>, <code>config@ap.dk04.1-c1</code>, Load/Entry <code>0x80208000</code>, nur <code>crc32</code>, <code>sha1</code> oder <code>md5</code> ohne <code>sha256</code> und lehnt externe <code>ramdisk-1</code>-Overlays ab.",
       "s1.alert.detail2":
-        "MTD-Schutz: beim MF289F liegt die WLAN-Kalibrierung <code>0:ART</code> auf <code>mtd9</code> und das System auf <code>mtd17</code>, genau umgekehrt zum MF286D.",
+        "Strikte MTD-Prüfung: alle 20 statischen Namen, Größen und Löschblockgrößen müssen exakt zum gewählten Modell passen. MF289F nutzt ART/rootfs auf <code>mtd9/mtd17</code>, MF286D auf <code>mtd1/mtd9</code>.",
       "s1.alert.detail3":
-        "Speicherreserve: das dauerhafte Image muss mindestens 10 MiB freien Platz in <code>mtd17</code> lassen.",
+        "Speicherreserve: das dauerhafte Image muss mindestens 10 MiB freien Platz in der 29-MiB-rootfs-Partition lassen.",
+      "s1.device.label": "Router-Modell:",
       "s1.version.label": "OpenWrt-Version:",
       "s1.version.hint": "Empfohlen ist das aktuelle Release oder 24.10.8.",
 
@@ -143,7 +144,7 @@
         "Lädt das unveränderte Standard-Image von OpenWrt. Darin fehlen zunächst LTE-Protokolle, voraktiviertes WLAN und der 4-Kern-Geschwindigkeits-Fix. Du kannst den 4-Kern-Fix später in Schritt 5 mit einem Klick nachrüsten.",
       "s1b.stockBtn": "Standard-Image laden",
       "s1b.details":
-        "Erstellt über den offiziellen OpenWrt-Build-Server <code>sysupgrade.openwrt.org</code> ein <code>squashfs-sysupgrade.bin</code> mit LuCI SSL, QMI/MBIM/NCM, Watchcat, race-freiem <code>99-asu-defaults</code> sowie <code>mf289f-tune-irq.sh</code> und prüft danach Board, SquashFS, FIT-Header und freien Platz in <code>mtd17</code>.",
+        "Erstellt über den offiziellen OpenWrt-Build-Server ein <code>squashfs-sysupgrade.bin</code> mit LuCI SSL, QMI/MBIM/NCM, Watchcat und race-freiem <code>99-asu-defaults</code>. Der MF289F erhält zusätzlich das geprüfte IRQ-Tuning. Danach werden Geräteidentität, SquashFS, FIT und rootfs-Reserve geprüft.",
       "s1b.renderOpen": "Öffne",
       "s1b.renderPackages": "1. Pakete:",
       "s1b.renderScript": "2. First-Boot-Skript:",
@@ -162,7 +163,7 @@
       "s2.autoStart": "Backup automatisch erstellen",
       "s2.supportBtn": "Support-Bericht erstellen",
       "s2.autoDetails":
-        "Falls TCP 3535 im Normalmodus (<code>fac_mode=0</code>) noch geschlossen ist, aktiviert das Tool zuerst den Factory-Modus über die unauthentifizierte Stock-Web-API (<code>CHANGE_MODE</code>). Danach liest Opcode <code>0xe6</code> auf <code>chkSvr</code> (TCP 3535) <code>cr_version</code> (warnt bei ungetesteten Builds statt zu blockieren) und <code>0xd1</code> führt ein kurzes <code>curl|sh</code> als root aus. Ausgaben laufen über einen temporären HTTP-Rückkanal mit zufälligem Token; MTD-, UBI- und Secure-Boot-Prüfungen bleiben aktiv und es wird kein dauerhafter Dienst installiert.",
+        "Falls TCP 3535 im Normalmodus (<code>fac_mode=0</code>) noch geschlossen ist, aktiviert das Tool zuerst den Factory-Modus über die Stock-Web-API. Danach liest <code>chkSvr</code> die Firmwarekennung und führt den temporären Backup-Befehl als root aus. Ausgaben laufen über einen HTTP-Rückkanal mit zufälligem Token; exakte MTD-, UBI- und Stock-FIT-Prüfungen bleiben aktiv und es wird kein dauerhafter Dienst installiert.",
       "s2.relayNote":
         "Nur falls du bereits eine Root-Shell auf dem Router geöffnet hast: Starte den Backup-Empfänger und führe den angezeigten Befehl dort aus. Alle 20 Dateien werden automatisch auf diesen PC übertragen und geprüft.",
       "s2.relayStart": "Backup-Empfänger starten",
@@ -205,7 +206,7 @@
       "s3.sshPreflightBtn": "Schritt A: Sicherheitsprüfung per SSH",
       "s3.sshExecuteBtn": "OK, Zwischensystem per SSH aufspielen",
       "s3.details":
-        "Führt das eingebettete <code>router_stage1_initramfs.sh</code> aus. Es prüft <code>mtd9=0:ART</code>, <code>mtd10=mac</code>, <code>mtd17=rootfs</code>, <code>ubi0</code> auf <code>mtd17</code>, freie LEBs sowie <code>bad_peb_count</code> (warnt bei &gt; 0, erlaubt aber das Fortfahren bei genügend freien LEBs) und rohes <code>0xd00dfeed</code> als Secure-Boot-Schutz. Beschrieben wird nur <code>ubi0_0</code> nach RAM-Backup in <code>/tmp/stock_kernel_backup.bin</code> mit 3× MD5-Read-Back und 3× verifiziertem Auto-Rollback. Das Stock-Rootfs <code>ubi0_1</code> bleibt unberührt.",
+        "Führt das eingebettete <code>router_stage1_initramfs.sh</code> aus. Es prüft das vollständige MTD-Profil, die rootfs-Anbindung von <code>ubi0</code>, freie LEBs, <code>bad_peb_count</code> und die rohe Stock-FIT-Magic <code>0xd00dfeed</code>. Beschrieben wird nur <code>ubi0_0</code> nach RAM-Backup in <code>/tmp/stock_kernel_backup.bin</code> mit 3× MD5-Read-Back und 3× verifiziertem Auto-Rollback. Das Stock-Rootfs <code>ubi0_1</code> bleibt unberührt.",
       "s3.reboot.title": "Das Zwischensystem ist erfolgreich geprüft. Starte den Router jetzt neu:",
       "s3.reboot.desc":
         "Warte 60 bis 90 Sekunden. Danach leuchten Power und Network dauerhaft, während die WLAN-Lampe aus bleibt. Das ist normal. Verbinde deinen PC jetzt per LAN-Kabel mit dem Router und geh weiter zu Schritt 4.",
@@ -277,7 +278,7 @@
       "rep.file": "Datei",
       "rep.firmware": "Originalfirmware",
       "rep.untestedFirmwareWarn":
-        "Ungetestete Firmware — live geprüft wurde nur Vodafone DE CR_VDFDEMF289FV1.0.0B08. Du kannst trotzdem fortfahren und Backup sowie Sicherheitsprüfungen versuchen; MTD-Layout-, UBI- und Secure-Boot-Prüfungen bleiben aktiv.",
+        "Ungetestete Firmware. Du kannst Backup und Preflight versuchen; exakte Geräteprofil-, MTD-, UBI- und Stock-FIT-Prüfungen bleiben aktiv.",
       "rep.rootAccess": "Root-Zugriff",
       "rep.rootConfirmed": "Bestätigt, uid 0",
       "rep.transport": "Verbindung",
@@ -293,7 +294,7 @@
       "rep.noneSingle": "Keines",
       "rep.boardSize": "Board & Größe",
       "rep.kernelRoot": "Kernel / Root",
-      "rep.mtd17Headroom": "Freier Platz mtd17",
+      "rep.mtd17Headroom": "Freier Platz rootfs",
       "rep.freeMiB": "{mib} MiB frei",
       "rep.auditTitle": "Offline-Backup-Audit",
       "rep.ubootBanner": "U-Boot Banner",
@@ -301,7 +302,7 @@
       "rep.artValid": "Gültig, 2,4 GHz und 5 GHz Kalibrierung vorhanden",
       "rep.artInvalid": "Ungültig",
       "rep.hwVariant": "Hardware-Variante",
-      "rep.mtd17UbiFit": "mtd17 UBI & FIT",
+      "rep.mtd17UbiFit": "rootfs UBI & FIT",
       "rep.rawFit": "rohes d00dfeed",
       "rep.warnings": "Hinweise",
       "rep.errors": "Fehler",
@@ -310,13 +311,13 @@
       "rep.stage1Result": "Ergebnis Stage 1",
       "rep.status": "Status",
       "rep.stockMagic": "Stock ubi0_0 Magic",
-      "rep.secureBootOff": "Secure Boot aus",
+      "rep.stockFitFormat": "Raw-FIT-Format bestätigt",
       "rep.ramBackupMd5": "RAM-Backup MD5",
       "rep.readbackMd5": "Read-Back MD5",
       "rep.routerOutput": "Komplette Router-Ausgabe",
       "rep.rollbackOkTitle": "Was jetzt zu tun ist (Originalfirmware wurde wiederhergestellt)",
       "rep.rollbackOkSteps":
-        '<ol><li><strong>Kein Grund zur Panik:</strong> Der Original-Kernel (<code>ubi0_0</code>) wurde Byte-für-Byte aus dem RAM wiederhergestellt und verifiziert (<code>upd_marker=0</code>, <code>corrupted=0</code>). Das Stock-Rootfs (<code>ubi0_1</code>) wurde nicht berührt.</li><li><strong>Ursache prüfen, nicht blind wiederholen:</strong> Öffne unten die Router-Ausgabe und prüfe den Speicherstatus per <code>./mf289f-flasher root \'ubinfo -a; dmesg | tail -n 40\'</code>, um NAND-Fehler oder steigende Bad PEBs auszuschließen.</li><li><strong>Sicher auf Stock bleiben oder neu starten:</strong> Du kannst den Router ganz normal weiterverwenden oder sauber neu starten, um wieder regulär im Vodafone-System zu laufen.</li><li><strong>Erneuter Versuch oder Hilfe:</strong> Starte zuerst erneut Schritt A (Sicherheitsprüfung) und prüfe Flash-Status sowie freie LEBs. Tritt der Rollback erneut auf, brich ab und hol dir mit dem Log Hilfe über ein <a href="https://github.com/synistr/zte-mf289f-openwrt/issues" target="_blank" rel="noopener">GitHub-Issue</a>, im <a href="https://forum.openwrt.org/" target="_blank" rel="noopener">OpenWrt-Forum</a>, im <a href="https://openwrt.org/contact" target="_blank" rel="noopener">OpenWrt-Live-Chat (Matrix/IRC)</a> oder über ein starkes Coding-/Reasoning-Modell (immer zusammen mit der MF289F-Partitionstabelle und jeden Schreibbefehl selbst prüfen).</li></ol>',
+        '<ol><li><strong>Originalzustand wiederhergestellt:</strong> Der Stock-Kernel (<code>ubi0_0</code>) wurde Byte für Byte aus dem RAM zurückgeschrieben und verifiziert (<code>upd_marker=0</code>, <code>corrupted=0</code>). Das Stock-Rootfs (<code>ubi0_1</code>) wurde nicht verändert.</li><li><strong>Ursache vor einem neuen Versuch prüfen:</strong> Öffne unten die Router-Ausgabe und prüfe den Speicherstatus per <code>./mf289f-flasher root \'ubinfo -a; dmesg | tail -n 40\'</code>, um NAND-Fehler oder steigende Bad PEBs auszuschließen.</li><li><strong>Stock weiterverwenden oder sauber neu starten:</strong> Du kannst den Router normal weiterverwenden oder neu starten, um wieder in die Originalfirmware zu booten.</li><li><strong>Erneuter Versuch oder Hilfe:</strong> Führe zuerst Schritt A (strikte Prüfung) erneut aus und kontrolliere Flash-Status sowie freie LEBs. Tritt der Rollback erneut auf, brich ab und hol dir mit dem Log Hilfe über ein <a href="https://github.com/synistr/zte-mf289f-openwrt/issues" target="_blank" rel="noopener">GitHub-Issue</a>, im <a href="https://forum.openwrt.org/" target="_blank" rel="noopener">OpenWrt-Forum</a> oder im <a href="https://openwrt.org/contact" target="_blank" rel="noopener">OpenWrt-Live-Chat (Matrix/IRC)</a>. Gib das erkannte Geräteprofil an und prüfe jeden Schreibbefehl selbst.</li></ol>',
       "rep.rollbackFailTitle": "Sofortmaßnahme (Router nicht neu starten)",
       "rep.rollbackFailSteps":
         "Folge dem roten Hinweisbanner ganz oben auf dieser Seite, um <code>/tmp/stock_kernel_backup.bin</code> manuell wiederherzustellen, bevor du den Router neu startest.",
@@ -325,7 +326,7 @@
       "rep.modePermanent": "Bereits permanentes OpenWrt",
       "rep.modeUnknown": "Unbekannt",
       "rep.mtdGuard": "MTD-Schutz",
-      "rep.mtdGuardOK": "OK: mtd9=ART, mtd10=mac, mtd17=rootfs",
+      "rep.mtdGuardOK": "OK: exaktes Geräteprofil",
       "rep.error": "Fehler",
       "rep.free": "frei",
       "rep.volumes": "Volumes",
@@ -365,8 +366,8 @@
     },
 
     en: {
-      "app.title": "ZTE MF289F to OpenWrt",
-      "app.subtitle": "Step-by-step wizard for Vodafone DE B08 without opening the case",
+      "app.title": "ZTE MF289F / MF286D to OpenWrt",
+      "app.subtitle": "Step-by-step wizard for Vodafone DE B08 and Nordic B14",
       "conn.connecting": "Starting…",
       "conn.connected": "App ready",
       "conn.disconnected": "App disconnected…",
@@ -375,7 +376,7 @@
       "critical.body":
         "Keep the router <strong>powered on</strong> and do not unplug power. The stock kernel backup is still in RAM at <code>/tmp/stock_kernel_backup.bin</code> and will be lost on reboot. Restore it immediately from a terminal on this PC (or run the inner command directly if you have an open root shell):",
       "critical.verify":
-        'Both printed values (<code>upd_marker</code> and <code>corrupted</code>) must be <code>0</code>. Then inspect <code>ubinfo -a</code> as well. If manual restore still fails, keep the router powered on, save the log, and get help via a <a href="https://github.com/synistr/zte-mf289f-openwrt/issues" target="_blank" rel="noopener">GitHub issue</a>, the <a href="https://forum.openwrt.org/" target="_blank" rel="noopener">OpenWrt Forum</a>, <a href="https://openwrt.org/contact" target="_blank" rel="noopener">OpenWrt Matrix/IRC</a> live chat, or a frontier coding/reasoning model (include this repo\'s MF289F partition map and double-check every write command yourself: <code>mtd9</code> = 0:ART, <code>mtd17</code> = rootfs). A 3.3 V UART adapter remains the final hardware recovery path.',
+        'Both printed values (<code>upd_marker</code> and <code>corrupted</code>) must be <code>0</code>. Then inspect <code>ubinfo -a</code> as well. If manual restore still fails, keep the router powered on, save the log, and get help via a <a href="https://github.com/synistr/zte-mf289f-openwrt/issues" target="_blank" rel="noopener">GitHub issue</a> or the <a href="https://forum.openwrt.org/" target="_blank" rel="noopener">OpenWrt Forum</a>. Include the detected device profile and log, and verify every write command yourself. A 3.3 V UART adapter remains the final hardware recovery path.',
       "critical.confirm": "I manually restored and verified the stock kernel (upd_marker=0, corrupted=0).",
       "critical.btn": "Clear hold",
 
@@ -453,13 +454,14 @@
       "nav.toStep5": "Continue to Step 5",
 
       "s1.alert":
-        "Every selected firmware file is verified automatically before flashing so only compatible OpenWrt images for your ZTE MF289F can be used.",
+        "Every firmware file is verified before flashing so only OpenWrt images matching the selected ZTE MF289F or MF286D can be used.",
       "s1.alert.detail1":
         "U-Boot 2012.07: verifies FIT magic <code>0xd00dfeed</code>, <code>config@ap.dk04.1-c1</code>, load/entry <code>0x80208000</code>, only <code>crc32</code>, <code>sha1</code>, or <code>md5</code> without <code>sha256</code>, and rejects external <code>ramdisk-1</code> overlays.",
       "s1.alert.detail2":
-        "MTD guard: on the MF289F, Wi-Fi calibration <code>0:ART</code> is on <code>mtd9</code> and the OS is on <code>mtd17</code>, opposite of the MF286D.",
+        "Strict MTD validation: all 20 static names, sizes, and erase sizes must exactly match the selected model. MF289F uses ART/rootfs on <code>mtd9/mtd17</code>; MF286D uses <code>mtd1/mtd9</code>.",
       "s1.alert.detail3":
-        "Flash headroom: the permanent image must leave at least 10 MiB free inside <code>mtd17</code>.",
+        "Flash headroom: the permanent image must leave at least 10 MiB free inside the 29 MiB rootfs partition.",
+      "s1.device.label": "Router model:",
       "s1.version.label": "OpenWrt version:",
       "s1.version.hint": "Recommended is the latest release or 24.10.8.",
 
@@ -493,7 +495,7 @@
         "Downloads the unmodified standard OpenWrt image. It does not include LTE protocols, pre-enabled Wi-Fi, or the 4-core speed fix out of the box. You can still apply the 4-core fix with one click in Step 5.",
       "s1b.stockBtn": "Download standard image",
       "s1b.details":
-        "Uses the official OpenWrt build server <code>sysupgrade.openwrt.org</code> to build a <code>squashfs-sysupgrade.bin</code> with LuCI SSL, QMI/MBIM/NCM, Watchcat, race-free <code>99-asu-defaults</code>, and <code>mf289f-tune-irq.sh</code>, then verifies board, SquashFS, FIT header, and free space in <code>mtd17</code>.",
+        "Uses the official OpenWrt build server to create a <code>squashfs-sysupgrade.bin</code> with LuCI SSL, QMI/MBIM/NCM, Watchcat, and race-free <code>99-asu-defaults</code>. MF289F additionally receives the verified IRQ tuning. Device identity, SquashFS, FIT, and rootfs headroom are then verified.",
       "s1b.renderOpen": "Open",
       "s1b.renderPackages": "1. Packages:",
       "s1b.renderScript": "2. First-boot script:",
@@ -512,7 +514,7 @@
       "s2.autoStart": "Create backup automatically",
       "s2.supportBtn": "Create support report",
       "s2.autoDetails":
-        "If TCP 3535 is closed in normal mode (<code>fac_mode=0</code>), the tool first enables factory mode via the unauthenticated stock web API (<code>CHANGE_MODE</code>). It then reads <code>cr_version</code> on <code>chkSvr</code> (TCP 3535) via read-only opcode <code>0xe6</code> (warning on untested builds instead of blocking) and uses <code>0xd1</code> to run a short <code>curl|sh</code> as root. Output returns through a temporary HTTP listener with a random token; MTD, UBI, and Secure Boot checks remain enforced and no persistent service is installed.",
+        "If TCP 3535 is closed in normal mode (<code>fac_mode=0</code>), the tool first enables factory mode through the stock web API. It then reads the firmware identity through <code>chkSvr</code> and runs the temporary backup command as root. Output returns through a token-protected HTTP listener; exact MTD, UBI, and stock-FIT checks remain enforced and no persistent service is installed.",
       "s2.relayNote":
         "Only if you already have a root shell open on the router: start the backup receiver and run the generated command there. All 20 files are transferred to this PC and verified automatically.",
       "s2.relayStart": "Start backup receiver",
@@ -555,7 +557,7 @@
       "s3.sshPreflightBtn": "Step A: Safety check via SSH",
       "s3.sshExecuteBtn": "OK, write temporary system via SSH",
       "s3.details":
-        "Runs the embedded <code>router_stage1_initramfs.sh</code>. It verifies <code>mtd9=0:ART</code>, <code>mtd10=mac</code>, <code>mtd17=rootfs</code>, <code>ubi0</code> on <code>mtd17</code>, free LEBs and <code>bad_peb_count</code> (warns if &gt; 0 while allowing you to continue when enough free LEBs remain), and raw <code>0xd00dfeed</code> as a Secure Boot check. Only <code>ubi0_0</code> is written after a RAM backup to <code>/tmp/stock_kernel_backup.bin</code> with 3× MD5 read-back and 3× verified auto-rollback. Stock rootfs <code>ubi0_1</code> stays untouched.",
+        "Runs the embedded <code>router_stage1_initramfs.sh</code>. It verifies the complete MTD profile, the rootfs attachment of <code>ubi0</code>, free LEBs, <code>bad_peb_count</code>, and raw stock-FIT magic <code>0xd00dfeed</code>. Only <code>ubi0_0</code> is written after a RAM backup to <code>/tmp/stock_kernel_backup.bin</code> with 3× MD5 read-back and 3× verified auto-rollback. Stock rootfs <code>ubi0_1</code> stays untouched.",
       "s3.reboot.title": "The temporary system is verified. Reboot the router now:",
       "s3.reboot.desc":
         "Wait 60 to 90 seconds. Power and Network LEDs will stay solid while the Wi-Fi LED stays off. That is normal. Connect your PC to the router with an Ethernet cable and continue to Step 4.",
@@ -627,7 +629,7 @@
       "rep.file": "File",
       "rep.firmware": "Stock firmware",
       "rep.untestedFirmwareWarn":
-        "Untested firmware — live-verified only on Vodafone DE CR_VDFDEMF289FV1.0.0B08. You can still continue and attempt backup and safety checks; MTD layout, UBI, and Secure Boot checks remain enforced.",
+        "Untested firmware. You can attempt backup and preflight; exact device-profile, MTD, UBI, and stock-FIT checks remain enforced.",
       "rep.rootAccess": "Root access",
       "rep.rootConfirmed": "Confirmed, uid 0",
       "rep.transport": "Transport",
@@ -643,7 +645,7 @@
       "rep.noneSingle": "None",
       "rep.boardSize": "Board & size",
       "rep.kernelRoot": "Kernel / Root",
-      "rep.mtd17Headroom": "mtd17 headroom",
+      "rep.mtd17Headroom": "rootfs headroom",
       "rep.freeMiB": "{mib} MiB free",
       "rep.auditTitle": "Offline backup audit",
       "rep.ubootBanner": "U-Boot banner",
@@ -651,7 +653,7 @@
       "rep.artValid": "Valid, 2.4 GHz and 5 GHz calibration present",
       "rep.artInvalid": "Invalid",
       "rep.hwVariant": "Hardware variant",
-      "rep.mtd17UbiFit": "mtd17 UBI & FIT",
+      "rep.mtd17UbiFit": "rootfs UBI & FIT",
       "rep.rawFit": "raw d00dfeed",
       "rep.warnings": "Warnings",
       "rep.errors": "Errors",
@@ -660,13 +662,13 @@
       "rep.stage1Result": "Stage 1 result",
       "rep.status": "Status",
       "rep.stockMagic": "Stock ubi0_0 magic",
-      "rep.secureBootOff": "Secure Boot off",
+      "rep.stockFitFormat": "raw FIT format confirmed",
       "rep.ramBackupMd5": "RAM backup MD5",
       "rep.readbackMd5": "Read-back MD5",
       "rep.routerOutput": "Full router output",
       "rep.rollbackOkTitle": "What to do now (stock firmware was restored)",
       "rep.rollbackOkSteps":
-        '<ol><li><strong>Your router is safe:</strong> The stock kernel (<code>ubi0_0</code>) was restored byte-for-byte from RAM and verified (<code>upd_marker=0</code>, <code>corrupted=0</code>). Stock rootfs (<code>ubi0_1</code>) was never modified.</li><li><strong>Investigate before retrying:</strong> Expand the router output below and inspect flash health via <code>./mf289f-flasher root \'ubinfo -a; dmesg | tail -n 40\'</code> to check for NAND errors or growing bad PEBs.</li><li><strong>Safe to stay on stock or reboot:</strong> You can keep using the router as normal or reboot it cleanly to continue on Vodafone stock firmware.</li><li><strong>Retry only after reviewing preflight, or get help:</strong> Re-run Step A (safety check) first and confirm flash health and free LEBs. If it rolls back again, stop retrying and get help with the log via a <a href="https://github.com/synistr/zte-mf289f-openwrt/issues" target="_blank" rel="noopener">GitHub issue</a>, the <a href="https://forum.openwrt.org/" target="_blank" rel="noopener">OpenWrt Forum</a>, <a href="https://openwrt.org/contact" target="_blank" rel="noopener">OpenWrt Matrix/IRC</a> live chat, or a frontier coding/reasoning model (include this repo\'s MF289F partition map and verify every write command yourself).</li></ol>',
+        '<ol><li><strong>Stock state restored:</strong> The stock kernel (<code>ubi0_0</code>) was restored byte-for-byte from RAM and verified (<code>upd_marker=0</code>, <code>corrupted=0</code>). Stock rootfs (<code>ubi0_1</code>) was not modified.</li><li><strong>Investigate before retrying:</strong> Expand the router output below and inspect flash health via <code>./mf289f-flasher root \'ubinfo -a; dmesg | tail -n 40\'</code> to check for NAND errors or growing bad PEBs.</li><li><strong>Stay on stock or reboot cleanly:</strong> You can keep using the router normally or reboot it to return to the stock firmware.</li><li><strong>Retry or get help:</strong> Re-run Step A (strict check) first and confirm flash health and free LEBs. If it rolls back again, stop retrying and get help with the log through a <a href="https://github.com/synistr/zte-mf289f-openwrt/issues" target="_blank" rel="noopener">GitHub issue</a>, the <a href="https://forum.openwrt.org/" target="_blank" rel="noopener">OpenWrt Forum</a>, or <a href="https://openwrt.org/contact" target="_blank" rel="noopener">OpenWrt Matrix/IRC</a>. Include the detected device profile and verify every write command yourself.</li></ol>',
       "rep.rollbackFailTitle": "Immediate action required (do not reboot)",
       "rep.rollbackFailSteps":
         "Follow the red recovery banner at the top of this page to restore <code>/tmp/stock_kernel_backup.bin</code> manually before rebooting the router.",
@@ -675,7 +677,7 @@
       "rep.modePermanent": "Already running permanent OpenWrt",
       "rep.modeUnknown": "Unknown",
       "rep.mtdGuard": "MTD guard",
-      "rep.mtdGuardOK": "OK: mtd9=ART, mtd10=mac, mtd17=rootfs",
+      "rep.mtdGuardOK": "OK: exact device profile",
       "rep.error": "Error",
       "rep.free": "free",
       "rep.volumes": "Volumes",
@@ -739,6 +741,7 @@
   let currentState = null;
   let renderedDefaultsData = null;
   let partitionSpecs = [];
+  let deviceProfiles = [];
   let logEntries = [];
   let activeStep = 1;
   let eventSource = null;
@@ -763,6 +766,21 @@
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;")
       .replace(/'/g, "&#39;");
+  }
+
+  function useDeviceProfile(deviceId) {
+    const profile = deviceProfiles.find((p) => p.ID === deviceId || p.id === deviceId);
+    if (profile?.Partitions || profile?.partitions) partitionSpecs = profile.Partitions || profile.partitions;
+    const selector = $("deviceProfileSelect");
+    if (profile && selector) selector.value = profile.ID || profile.id;
+    const isMF286D = (profile?.ID || profile?.id) === "mf286d";
+    if ($("wifiMultiCoreChk")) {
+      $("wifiMultiCoreChk").disabled = isMF286D;
+      if (isMF286D) $("wifiMultiCoreChk").checked = false;
+    }
+    if ($("irqTuningCard")) $("irqTuningCard").classList.toggle("hidden", isMF286D);
+    if ($("btnInstallIRQ")) $("btnInstallIRQ").disabled = isMF286D;
+    return profile;
   }
 
   function fmtBytes(n) {
@@ -977,6 +995,14 @@
   function renderState(st) {
     currentState = st;
     const g = st.gates || {};
+    const activeDeviceID =
+      st.post_install?.device_id ||
+      st.stage2_inspect?.device_id ||
+      st.backup?.device_id ||
+      st.initramfs?.device_id ||
+      st.stock_root?.device_id ||
+      "";
+    const activeProfile = activeDeviceID ? useDeviceProfile(activeDeviceID) : null;
 
     $("workspacePath").textContent = st.workspace_dir || "";
     if (!$("backupDirInput").value && st.backup_dir) {
@@ -1163,8 +1189,13 @@
 
     const audit = st.backup?.audit || st.backup_relay?.audit;
     if (audit) {
+      const profile = useDeviceProfile(audit.device_id || st.backup?.device_id || st.initramfs?.device_id);
+      const artMTD = profile?.ARTMTD ?? profile?.art_mtd ?? "?";
+      const rootfsMTD = audit.rootfs_mtd ?? profile?.RootfsMTD ?? profile?.rootfs_mtd ?? "?";
+      const rootfsHasUBI = audit.rootfs_has_ubi ?? audit.mtd17_has_ubi;
+      const rootfsHasRawFIT = audit.rootfs_has_raw_fit ?? audit.mtd17_has_raw_fit;
       const ab = $("backupAuditBox");
-      ab.className = `report-box ${audit.art_valid && audit.mtd17_has_ubi ? "ok" : "warn"}`;
+      ab.className = `report-box ${audit.art_valid && rootfsHasUBI ? "ok" : "warn"}`;
       ab.innerHTML =
         `<div class="report-title">${esc(t("rep.auditTitle"))}</div>` +
         renderKV([
@@ -1175,11 +1206,11 @@
               `2012.07: ${yn(audit.is_uboot_2012_07)}, VDFDE_CPE: ${yn(audit.is_vodafone_de)}, bootipq: ${yn(audit.has_bootipq)}`
             ),
           ],
-          ["0:ART mtd09", esc(audit.art_valid ? t("rep.artValid") : t("rep.artInvalid"))],
+          [`0:ART mtd${artMTD}`, esc(audit.art_valid ? t("rep.artValid") : t("rep.artInvalid"))],
           [t("rep.hwVariant"), esc(audit.hardware_variant)],
           [
-            t("rep.mtd17UbiFit"),
-            esc(`UBI#: ${yn(audit.mtd17_has_ubi)}, ${t("rep.rawFit")}: ${yn(audit.mtd17_has_raw_fit)}`),
+            `mtd${rootfsMTD} rootfs`,
+            esc(`UBI#: ${yn(rootfsHasUBI)}, ${t("rep.rawFit")}: ${yn(rootfsHasRawFIT)}`),
           ],
           ...(audit.warnings?.length ? [[t("rep.warnings"), esc(audit.warnings.join(" | "))]] : []),
         ]);
@@ -1272,7 +1303,14 @@
           ),
         ],
         [t("rep.radios"), esc((i.radios || []).join(", ") || t("rep.noneDetected"))],
-        ["Snapdragon X24", esc(`cdc-wdm0: ${yn(i.has_modem_wdm)}, USB 19d2:1432: ${yn(i.modem_usb_match)}`)],
+        [
+          "Snapdragon X24",
+          esc(
+            `cdc-wdm0: ${yn(i.has_modem_wdm)}, USB ${
+              activeProfile?.expected_modem_usb || "19d2:1432"
+            }: ${yn(i.modem_usb_match)}`
+          ),
+        ],
         [t("rep.tmpFree"), esc(`${i.tmp_free_kib} KiB`)],
         ...(i.errors?.length ? [[t("rep.blockers"), esc(i.errors.join(" | "))]] : []),
         ...(i.warnings?.length ? [[t("rep.warnings"), esc(i.warnings.join(" | "))]] : []),
@@ -1331,12 +1369,14 @@
           t("rep.ubiLayout"),
           esc(`${p.ubi_layout_ok ? "OK" : t("rep.error")}, Bad PEBs: ${p.bad_pebs}, ${t("rep.volumes")}: ${vols}`),
         ],
-        [
-          t("rep.multicoreFix"),
-          p.multicore_tuning_active
-            ? `<span class="text-ok">${esc(t("rep.active"))}</span>`
-            : `<span class="text-warn">${esc(t("rep.multicoreNotActive"))}</span>`,
-        ],
+        ...(p.device_id !== "mf286d"
+          ? [[
+              t("rep.multicoreFix"),
+              p.multicore_tuning_active
+                ? `<span class="text-ok">${esc(t("rep.active"))}</span>`
+                : `<span class="text-warn">${esc(t("rep.multicoreNotActive"))}</span>`,
+            ]]
+          : []),
         [t("rep.radios"), esc(radios || t("rep.notActive"))],
         ["Snapdragon X24", esc(`cdc-wdm0: ${yn(p.has_modem_wdm)}`)],
         [
@@ -1370,6 +1410,7 @@
       const el = $(id);
       if (el) el.disabled = Boolean(st.busy);
     });
+    if ($("btnInstallIRQ")) $("btnInstallIRQ").disabled = Boolean(st.busy) || activeDeviceID === "mf286d";
   }
 
   function renderStage1Box(el, res, title) {
@@ -1406,7 +1447,7 @@
         [t("rep.status"), esc(res.summary)],
         ...(res.warnings?.length ? [[t("rep.warnings"), esc(res.warnings.join(" | "))]] : []),
         ...(res.stock_fit_magic
-          ? [[t("rep.stockMagic"), esc(`${res.stock_fit_magic}, ${t("rep.secureBootOff")}`)]]
+          ? [[t("rep.stockMagic"), esc(`${res.stock_fit_magic}, ${t("rep.stockFitFormat")}`)]]
           : []),
         ...(res.stock_backup_md5 ? [[t("rep.ramBackupMd5"), esc(res.stock_backup_md5)]] : []),
         ...(res.verified_md5 ? [[t("rep.readbackMd5"), esc(res.verified_md5)]] : []),
@@ -1433,7 +1474,7 @@
           "part-tile",
           ok ? "verified" : "",
           spec.critical ? "critical" : "",
-          spec.index === 17 ? "target" : "",
+          spec.expected_name === "rootfs" ? "target" : "",
         ].join(" ");
         const sizeLabel =
           spec.expected_size >= 1048576
@@ -1529,13 +1570,23 @@
     });
 
     const selectedVersion = () => ($("openwrtVersionInput")?.value || "").trim() || "25.12.6";
+    const selectedDevice = () => $("deviceProfileSelect")?.value || "mf289f";
+
+    $("deviceProfileSelect").addEventListener("change", () => {
+      const mf286d = selectedDevice() === "mf286d";
+      useDeviceProfile(selectedDevice());
+      $("wifiHostname").value = mf286d ? "MF286D-OpenWrt" : "MF289F-OpenWrt";
+      $("wifiSSID2G").value = mf286d ? "MF286D-OpenWrt-2G" : "MF289F-OpenWrt-2G";
+      $("wifiSSID5G").value = mf286d ? "MF286D-OpenWrt-5G" : "MF289F-OpenWrt-5G";
+      $("wifiMultiCoreChk").checked = !mf286d;
+    });
 
     // Step 1
     $("btnDownloadInitramfs").addEventListener("click", () =>
-      apiPost("/api/images/download-initramfs", { version: selectedVersion() }).catch(() => {})
+      apiPost("/api/images/download-initramfs", { version: selectedVersion(), device_id: selectedDevice() }).catch(() => {})
     );
     $("btnDownloadSysupgrade").addEventListener("click", () =>
-      apiPost("/api/images/download-sysupgrade", { version: selectedVersion() }).catch(() => {})
+      apiPost("/api/images/download-sysupgrade", { version: selectedVersion(), device_id: selectedDevice() }).catch(() => {})
     );
     $("uploadInitramfsInput").addEventListener("change", () =>
       updateFilePickerLabel("uploadInitramfsInput", "uploadInitramfsName")
@@ -1575,13 +1626,14 @@
       enable_multicore_tuning: $("wifiMultiCoreChk").checked,
     });
     $("btnBuildASU").addEventListener("click", () =>
-      apiPost("/api/images/build-asu", { version: selectedVersion(), wifi: readWifiCfg() }).catch(() => {})
+      apiPost("/api/images/build-asu", { version: selectedVersion(), device_id: selectedDevice(), wifi: readWifiCfg() }).catch(() => {})
     );
     $("btnRenderDefaults").addEventListener("click", async () => {
       try {
         renderedDefaultsData = await apiPost("/api/images/render-defaults", {
           ...readWifiCfg(),
           version: selectedVersion(),
+          device_id: selectedDevice(),
         });
         renderDefaultsBox();
       } catch {}
@@ -1612,6 +1664,7 @@
       apiPost("/api/backup/auto/start", {
         ...getStockConn("backupRouterIP", "backupLocalIP"),
         dir: $("backupDirInput").value.trim(),
+        device_id: selectedDevice(),
       }).catch(() => {})
     );
     $("btnDetectBackupIP").addEventListener("click", () => detectIP("backupRouterIP", "backupLocalIP"));
@@ -1620,6 +1673,7 @@
         local_ip: $("backupLocalIP").value.trim(),
         router_ip: $("backupRouterIP").value.trim() || "192.168.0.1",
         dir: $("backupDirInput").value.trim(),
+        device_id: selectedDevice(),
       }).catch(() => {})
     );
     $("btnBackupRelayStop").addEventListener("click", () => apiPost("/api/backup/relay/stop").catch(() => {}));
@@ -1747,7 +1801,9 @@
     try {
       const r = await fetch("/api/state");
       const data = await r.json();
+      deviceProfiles = data.device_profiles || [];
       partitionSpecs = data.partitions || [];
+      useDeviceProfile(data.state?.backup?.device_id || data.state?.initramfs?.device_id || "mf289f");
       logEntries = data.logs || [];
       renderLogs();
       renderState(data.state);

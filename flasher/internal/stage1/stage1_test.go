@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/md5"
-	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -15,98 +14,22 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/fit"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/device"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/testdata"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/transport"
 )
 
 func buildTestInitramfsFile(t *testing.T, kernelDesc, hashAlgo string, includeRamdisk bool) (string, string) {
+	return buildTestInitramfsFileForDevice(t, device.MF289F, kernelDesc, hashAlgo, includeRamdisk)
+}
+
+func buildTestInitramfsFileForDevice(t *testing.T, deviceID, kernelDesc, hashAlgo string, includeRamdisk bool) (string, string) {
 	t.Helper()
-	const (
-		fdtBeginNode = uint32(1)
-		fdtEndNode   = uint32(2)
-		fdtProp      = uint32(3)
-		fdtEnd       = uint32(9)
-	)
-	var strBuf bytes.Buffer
-	strOff := func(s string) uint32 {
-		off := uint32(strBuf.Len())
-		strBuf.WriteString(s)
-		strBuf.WriteByte(0)
-		return off
+	profile, ok := device.ByID(deviceID)
+	if !ok {
+		t.Fatalf("missing profile %s", deviceID)
 	}
-	var st bytes.Buffer
-	writeU32 := func(v uint32) { _ = binary.Write(&st, binary.BigEndian, v) }
-	pad4 := func() {
-		for st.Len()%4 != 0 {
-			st.WriteByte(0)
-		}
-	}
-	begin := func(name string) {
-		writeU32(fdtBeginNode)
-		st.WriteString(name)
-		st.WriteByte(0)
-		pad4()
-	}
-	end := func() { writeU32(fdtEndNode) }
-	propStr := func(name, val string) {
-		b := append([]byte(val), 0)
-		writeU32(fdtProp)
-		writeU32(uint32(len(b)))
-		writeU32(strOff(name))
-		st.Write(b)
-		pad4()
-	}
-	propU32 := func(name string, val uint32) {
-		writeU32(fdtProp)
-		writeU32(4)
-		writeU32(strOff(name))
-		writeU32(val)
-	}
-
-	begin("")
-	begin("images")
-	begin("kernel-1")
-	propStr("description", kernelDesc)
-	propStr("type", "kernel")
-	propU32("load", uint32(fit.ExpectedLoadEntry))
-	propU32("entry", uint32(fit.ExpectedLoadEntry))
-	begin("hash-1")
-	propStr("algo", hashAlgo)
-	end()
-	end()
-	if includeRamdisk {
-		begin("ramdisk-1")
-		propStr("type", "ramdisk")
-		end()
-	}
-	end()
-	begin("configurations")
-	propStr("default", fit.ExpectedDefaultConfig)
-	begin(fit.ExpectedDefaultConfig)
-	propStr("kernel", "kernel-1")
-	if includeRamdisk {
-		propStr("ramdisk", "ramdisk-1")
-	}
-	end()
-	end()
-	end()
-	writeU32(fdtEnd)
-
-	offStruct := uint32(40)
-	sizeStruct := uint32(st.Len())
-	offStrings := offStruct + sizeStruct
-	sizeStrings := uint32(strBuf.Len())
-	totalSize := offStrings + sizeStrings
-
-	var hdr bytes.Buffer
-	for _, v := range []uint32{
-		fit.FDTHeaderMagic, totalSize, offStruct, offStrings, 40, 17, 16, 0, sizeStrings, sizeStruct,
-	} {
-		_ = binary.Write(&hdr, binary.BigEndian, v)
-	}
-	hdr.Write(st.Bytes())
-	hdr.Write(strBuf.Bytes())
-	data := hdr.Bytes()
+	data := testdata.BuildFIT(profile.OpenWrtProfile, profile.FITCompatible, profile.Model, kernelDesc, hashAlgo, includeRamdisk)
 
 	p := filepath.Join(t.TempDir(), "initramfs.itb")
 	if err := os.WriteFile(p, data, 0600); err != nil {
@@ -114,6 +37,30 @@ func buildTestInitramfsFile(t *testing.T, kernelDesc, hashAlgo string, includeRa
 	}
 	m := md5.Sum(data)
 	return p, hex.EncodeToString(m[:])
+}
+
+func TestMF286DStage1UsesImageProfile(t *testing.T) {
+	path, md5sum := buildTestInitramfsFileForDevice(t, device.MF286D, "ARM OpenWrt Linux-6.12.112", "sha1", false)
+	sess, err := StartRelaySession("127.0.0.1", "127.0.0.1", ModePreflight, path, md5sum, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	if sess.DeviceID != device.MF286D {
+		t.Fatalf("unexpected session profile: %s", sess.DeviceID)
+	}
+	resp, err := http.Get(sess.ScriptURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapper, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !bytes.Contains(wrapper, []byte("PROFILE='mf286d'")) || !bytes.Contains(wrapper, []byte(`--profile "$PROFILE"`)) {
+		t.Fatalf("MF286D profile missing from Stage 1 wrapper:\n%s", wrapper)
+	}
+	if !bytes.Contains(EmbeddedStage1Script, []byte("ROOTFS_MTD=9; ART_MTD=1; MAC_MTD=2")) {
+		t.Fatal("embedded Stage 1 script lacks MF286D role mapping")
+	}
 }
 
 func TestEmbeddedScriptMatchesCanonicalCommunityScript(t *testing.T) {
@@ -167,10 +114,10 @@ func TestParseResultAllCriticalStates(t *testing.T) {
 		t.Fatalf("expected critical_rollback_failed + DoNotReboot=true, got %+v", r)
 	}
 
-	// 6. Exit 27: Secure Boot guard
+	// 6. Exit 27: incompatible stock kernel format guard
 	r = ParseResult(ModePreflight, 27, wantMD5, "FAIL: stock ubi0_0 magic='d1dc4b84' (expected d00dfeed; Secure Boot / MBN header?)\n")
-	if r.Status != StatusFailed || !strings.Contains(strings.ToUpper(r.Summary), "SECURE BOOT") {
-		t.Fatalf("expected Secure Boot explanation, got %+v", r)
+	if r.Status != StatusFailed || !strings.Contains(strings.ToLower(r.Summary), "stock kernel") {
+		t.Fatalf("expected stock kernel format explanation, got %+v", r)
 	}
 
 	// 7. Nonzero bad PEBs warns but still passes preflight when free LEBs are sufficient

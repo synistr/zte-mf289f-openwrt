@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/backup"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/device"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/fit"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/images"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stage1"
@@ -60,7 +61,7 @@ func runWithInput(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 		case "stage2":
 			return cmdStage2(args[1:], stdout, stderr)
 		case "version":
-			fmt.Fprintf(stdout, "mf289f-flasher v%s (target: ZTE MF289F Ver.A(T2) DE B08 -> OpenWrt, default %s, %s/%s)\n",
+			fmt.Fprintf(stdout, "mf289f-flasher v%s (targets: ZTE MF289F DE B08 + MF286D Nordic B14 -> OpenWrt, default %s, %s/%s)\n",
 				webui.AppVersion, images.DefaultOpenWrtVersion, runtime.GOOS, runtime.GOARCH)
 			return 0
 		case "help":
@@ -77,7 +78,7 @@ func runWithInput(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 
 func printUsage(w io.Writer) {
 	if detectSystemLang() == "de" {
-		fmt.Fprintf(w, `mf289f-flasher v%s - ZTE MF289F Ver.A(T2) (Vodafone DE B08) -> OpenWrt %s
+		fmt.Fprintf(w, `mf289f-flasher v%s - ZTE MF289F DE B08 / MF286D Nordic B14 -> OpenWrt %s
 
 Verwendung:
   mf289f-flasher [Optionen]                  Startet die localhost-Web-UI und öffnet den Browser
@@ -87,8 +88,8 @@ Verwendung:
   mf289f-flasher backup [Optionen]           Automatisches 20-Partitionen-Backup über chkSvr
   mf289f-flasher stage1 [Optionen]           Stage-1-Preflight oder Flash über chkSvr
   mf289f-flasher stage2 [Optionen]           Stage-2-Prüfung oder sysupgrade über OpenWrt-SSH
-  mf289f-flasher verify-initramfs <file.itb> Pure-Go Offline-Prüfung (DE B08 U-Boot 2012.07)
-  mf289f-flasher verify-sysupgrade <file.bin> Pure-Go Offline-Prüfung (SquashFS + FIT + mtd17 Headroom)
+  mf289f-flasher verify-initramfs <file.itb> Pure-Go Offline-Prüfung (FIT + eingebettete Geräteidentität)
+  mf289f-flasher verify-sysupgrade <file.bin> Pure-Go Offline-Prüfung (SquashFS + FIT + Rootfs-Headroom)
   mf289f-flasher audit-backup <backup-dir>   Pure-Go Prüfung aller 20 Partitionen (130 MiB) + U-Boot/ART/UBI-Audit
   mf289f-flasher version                     Version & Zielplattform anzeigen
 
@@ -111,7 +112,7 @@ Gemeinsame SSH-Optionen für wizard und stage2:
 `, webui.AppVersion, images.TargetOpenWrtVersion, defaultAddr)
 		return
 	}
-	fmt.Fprintf(w, `mf289f-flasher v%s - ZTE MF289F Ver.A(T2) (Vodafone DE B08) -> OpenWrt %s
+	fmt.Fprintf(w, `mf289f-flasher v%s - ZTE MF289F DE B08 / MF286D Nordic B14 -> OpenWrt %s
 
 Usage:
   mf289f-flasher [options]                   Start the localhost Web UI and open the browser
@@ -121,8 +122,8 @@ Usage:
   mf289f-flasher backup [options]            Automated 20-partition full backup through chkSvr
   mf289f-flasher stage1 [options]            Stage 1 preflight or ubi0_0 flash through chkSvr
   mf289f-flasher stage2 [options]            Stage 2 initramfs inspect or sysupgrade over OpenWrt SSH
-  mf289f-flasher verify-initramfs <file.itb> Pure-Go offline verification (DE B08 U-Boot 2012.07)
-  mf289f-flasher verify-sysupgrade <file.bin> Pure-Go offline verification (SquashFS + FIT + mtd17 headroom)
+  mf289f-flasher verify-initramfs <file.itb> Pure-Go offline verification (FIT + embedded device identity)
+  mf289f-flasher verify-sysupgrade <file.bin> Pure-Go offline verification (SquashFS + FIT + rootfs headroom)
   mf289f-flasher audit-backup <backup-dir>   Pure-Go audit of all 20 partitions (130 MiB) + U-Boot/ART/UBI
   mf289f-flasher version                     Print version and target platform
 
@@ -167,6 +168,7 @@ func cmdVerifyInitramfs(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	fmt.Fprintf(stdout, "Image   : %s\n", rep.Path)
+	fmt.Fprintf(stdout, "Device  : %s (%s)\n", rep.DeviceID, rep.Board)
 	fmt.Fprintf(stdout, trLang(lang,
 		"Größe   : %d Bytes (%d UBI LEBs à %d B)\n",
 		"Size    : %d bytes (%d UBI LEBs of %d B)\n"),
@@ -182,9 +184,7 @@ func cmdVerifyInitramfs(args []string, stdout, stderr io.Writer) int {
 	for _, w := range rep.Warnings {
 		fmt.Fprintf(stdout, "%s : %s\n", trLang(lang, "WARNUNG", "WARNING"), w)
 	}
-	fmt.Fprintln(stdout, trLang(lang,
-		"Status  : PASS (DE B08 U-Boot 2012.07 kompatibel)",
-		"Status  : PASS (DE B08 U-Boot 2012.07 compatible)"))
+	fmt.Fprintln(stdout, "Status  : PASS")
 	return 0
 }
 
@@ -208,6 +208,7 @@ func cmdVerifySysupgrade(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "Image    : %s\n", rep.Path)
 	fmt.Fprintf(stdout, "Board    : %s\n", rep.Board)
+	fmt.Fprintf(stdout, "Device   : %s\n", rep.DeviceID)
 	fmt.Fprintf(stdout, trLang(lang,
 		"Größe    : %d Bytes (%.2f MiB)\n",
 		"Size     : %d bytes (%.2f MiB)\n"),
@@ -220,19 +221,18 @@ func cmdVerifySysupgrade(args []string, stdout, stderr io.Writer) int {
 		"Root     : %d Bytes (md5=%s)\n",
 		"Root     : %d bytes (md5=%s)\n"),
 		rep.RootSize, rep.RootMD5)
+	profile, _ := device.ByID(rep.DeviceID)
 	fmt.Fprintf(stdout, trLang(lang,
-		"Headroom : %.2f MiB frei in mtd17 (29 MiB)\n",
-		"Headroom : %.2f MiB free in mtd17 (29 MiB)\n"),
-		float64(rep.HeadroomBytes)/1048576.0)
+		"Headroom : %.2f MiB frei in mtd%d rootfs (29 MiB)\n",
+		"Headroom : %.2f MiB free in mtd%d rootfs (29 MiB)\n"),
+		float64(rep.HeadroomBytes)/1048576.0, profile.RootfsMTD)
 	if rep.FIT.KernelDescription != "" {
 		fmt.Fprintf(stdout, "Version  : %s\n", rep.FIT.KernelDescription)
 	}
 	fmt.Fprintf(stdout, "FIT      : config=%s load=%v hashes=%v\n", rep.FIT.DefaultConfig, rep.FIT.KernelLoads, rep.FIT.HashAlgos)
 	fmt.Fprintf(stdout, "MD5      : %s\n", rep.MD5)
 	fmt.Fprintf(stdout, "SHA-256  : %s\n", rep.SHA256)
-	fmt.Fprintln(stdout, trLang(lang,
-		"Status   : PASS (DE B08 U-Boot 2012.07 kompatibel)",
-		"Status   : PASS (DE B08 U-Boot 2012.07 compatible)"))
+	fmt.Fprintln(stdout, "Status   : PASS")
 	return 0
 }
 
@@ -255,17 +255,18 @@ func cmdAuditBackup(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	fmt.Fprintf(stdout, "Backup     : %s\n", fs.Arg(0))
+	fmt.Fprintf(stdout, "Device     : %s\n", m.DeviceID)
 	fmt.Fprintf(stdout, trLang(lang,
 		"Partitionen: %d/20 (%d Bytes = 130 MiB)\n",
 		"Partitions : %d/20 (%d bytes = 130 MiB)\n"),
 		len(m.Partitions), m.TotalBytes)
 	fmt.Fprintf(stdout, "U-Boot     : %s\n", m.Audit.UBootBanner)
-	fmt.Fprintf(stdout, "DE B08     : U-Boot2012.07=%v VDFDE_CPE=%v bootipq=%v\n", m.Audit.IsUBoot201207, m.Audit.IsVodafoneDE, m.Audit.HasBootIPQ)
+	fmt.Fprintf(stdout, "Boot check : U-Boot2012.07=%v VDFDE_CPE=%v bootipq=%v\n", m.Audit.IsUBoot201207, m.Audit.IsVodafoneDE, m.Audit.HasBootIPQ)
 	fmt.Fprintf(stdout, trLang(lang,
 		"0:ART      : valid=%v Variante=%s\n",
 		"0:ART      : valid=%v variant=%s\n"),
 		m.Audit.ARTValid, m.Audit.HardwareVariant)
-	fmt.Fprintf(stdout, "mtd17      : UBI#=%v RawFIT(d00dfeed)=%v\n", m.Audit.MTD17HasUBI, m.Audit.MTD17HasRawFIT)
+	fmt.Fprintf(stdout, "mtd%-2d      : UBI#=%v RawFIT(d00dfeed)=%v\n", m.Audit.RootfsMTD, m.Audit.RootfsHasUBI, m.Audit.RootfsHasRawFIT)
 	for _, w := range m.Audit.Warnings {
 		fmt.Fprintf(stdout, "%s    : %s\n", trLang(lang, "WARNUNG", "WARNING"), w)
 	}
@@ -307,9 +308,9 @@ func probeStockTarget(ctx context.Context, lang string, client *stockroot.Client
 			rep.Firmware, rep.RouterIP, rep.Identity)
 	} else {
 		fmt.Fprintf(stderr, trLang(lang,
-			"[mf289f] WARNUNG: Ungetestete Firmware %q bei %s (%s) — live geprüft wurde nur %s; fahre fort (MTD/UBI/FIT-Prüfungen bleiben aktiv)\n",
-			"[mf289f] WARNING: untested firmware %q at %s (%s) — only %s was live-verified; continuing (MTD/UBI/FIT checks remain active)\n"),
-			rep.Firmware, rep.RouterIP, rep.Identity, stockroot.SupportedFirmware)
+			"[mf289f] WARNUNG: Ungetestete Firmware %q bei %s (%s); fahre mit exakten Geräteprofil-/MTD-/UBI-/FIT-Prüfungen fort\n",
+			"[mf289f] WARNING: untested firmware %q at %s (%s); continuing with exact device-profile/MTD/UBI/FIT checks\n"),
+			rep.Firmware, rep.RouterIP, rep.Identity)
 	}
 	return rep, nil
 }
@@ -444,9 +445,9 @@ func cmdRoot(args []string, stdout, stderr io.Writer) int {
 	}
 	if !stockroot.IsVerifiedFirmware(firmware) {
 		fmt.Fprintf(stderr, trLang(lang,
-			"[mf289f] WARNUNG: Ungetestete Firmware %q (live geprüft nur auf %s); fahre fort\n",
-			"[mf289f] WARNING: untested firmware %q (live-verified only on %s); continuing\n"),
-			firmware, stockroot.SupportedFirmware)
+			"[mf289f] WARNUNG: Ungetestete Firmware %q; fahre mit strikten Profilprüfungen fort\n",
+			"[mf289f] WARNING: untested firmware %q; continuing with strict profile checks\n"),
+			firmware)
 	}
 
 	dst := stdout
@@ -517,6 +518,7 @@ func cmdBackup(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	fmt.Fprintf(stdout, "Backup     : %s\n", *dir)
+	fmt.Fprintf(stdout, "Device     : %s\n", manifest.DeviceID)
 	fmt.Fprintf(stdout, trLang(lang,
 		"Partitionen: 20/20 (%d Bytes = 130 MiB)\n",
 		"Partitions : 20/20 (%d bytes = 130 MiB)\n"),
@@ -526,7 +528,7 @@ func cmdBackup(args []string, stdout, stderr io.Writer) int {
 		"0:ART      : valid=%v Variante=%s\n",
 		"0:ART      : valid=%v variant=%s\n"),
 		manifest.Audit.ARTValid, manifest.Audit.HardwareVariant)
-	fmt.Fprintf(stdout, "mtd17      : UBI#=%v RawFIT=%v\n", manifest.Audit.MTD17HasUBI, manifest.Audit.MTD17HasRawFIT)
+	fmt.Fprintf(stdout, "mtd%-2d      : UBI#=%v RawFIT=%v\n", manifest.Audit.RootfsMTD, manifest.Audit.RootfsHasUBI, manifest.Audit.RootfsHasRawFIT)
 	fmt.Fprintln(stdout, trLang(lang,
 		"Status     : PASS (Vollbackup + Offline-Audit bestanden)",
 		"Status     : PASS (full backup and offline audit passed)"))
@@ -571,8 +573,8 @@ func printStage1RollbackGuidance(w io.Writer, lang string, res *stage1.Result) {
 			"     OpenWrt-Forum / Live-Chat (Matrix/IRC): https://forum.openwrt.org/ | https://openwrt.org/contact",
 			"     OpenWrt Forum / live chat (Matrix/IRC): https://forum.openwrt.org/ | https://openwrt.org/contact"))
 		fmt.Fprintln(w, trLang(lang,
-			"     Oder Logs zusammen mit der MF289F-Partitionstabelle mit einem starken Coding-/Reasoning-Modell auswerten (jeden Schreibbefehl selbst prüfen).",
-			"     Or walk through the logs with a frontier coding/reasoning model (include this repo's MF289F partition map and verify every write command yourself)."))
+			"     Oder Logs zusammen mit dem erkannten Geräteprofil auswerten und jeden Schreibbefehl selbst prüfen.",
+			"     Or review the logs with the detected device profile and verify every write command yourself."))
 	case stage1.StatusCriticalRollbackFailed:
 		fmt.Fprintln(w)
 		fmt.Fprintln(w, trLang(lang,
@@ -603,8 +605,8 @@ func printStage1RollbackGuidance(w io.Writer, lang string, res *stage1.Result) {
 			"     OpenWrt-Forum / Live-Chat (Matrix/IRC): https://forum.openwrt.org/ | https://openwrt.org/contact",
 			"     OpenWrt Forum / live chat (Matrix/IRC): https://forum.openwrt.org/ | https://openwrt.org/contact"))
 		fmt.Fprintln(w, trLang(lang,
-			"     Oder Logs + MF289F-Partitionstabelle mit einem starken Coding-/Reasoning-Modell auswerten (jeden Flash-Befehl selbst prüfen: mtd9=0:ART, mtd17=rootfs).",
-			"     Or walk through the logs with a frontier coding/reasoning model (include this repo's MF289F partition map and verify every flash command: mtd9=0:ART, mtd17=rootfs)."))
+			"     Oder Logs und erkanntes Geräteprofil gemeinsam auswerten; jeden Schreibbefehl und sein Ziel selbst prüfen.",
+			"     Or review the logs together with the detected device profile; verify every write command and target yourself."))
 	}
 }
 
@@ -769,9 +771,10 @@ func cmdStage2(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "OpenWrt    : %s (%s)\n", inspect.OpenWrtRelease, inspect.OpenWrtTarget)
 	fmt.Fprintf(stdout, "Initramfs  : %v (overlay=%v)\n", inspect.IsInitramfs, inspect.HasOverlay)
-	fmt.Fprintf(stdout, "MTD/UBI    : mtd_valid=%v ubi0_mtd17=%v bad_pebs=%d avail_lebs=%d\n",
-		inspect.MTDValid, inspect.UBI0OnMTD17, inspect.BadPEBs, inspect.AvailLEBs)
-	fmt.Fprintf(stdout, "Hardware   : radios=%d modem_wdm=%v usb_19d2_1432=%v\n",
+	fmt.Fprintf(stdout, "Device     : %s (%s)\n", inspect.DeviceID, inspect.Board)
+	fmt.Fprintf(stdout, "MTD/UBI    : mtd_valid=%v ubi0=mtd%d expected=mtd%d match=%v bad_pebs=%d avail_lebs=%d\n",
+		inspect.MTDValid, inspect.UBI0MTDNum, inspect.RootfsMTD, inspect.UBI0OnRootfs, inspect.BadPEBs, inspect.AvailLEBs)
+	fmt.Fprintf(stdout, "Hardware   : radios=%d modem_wdm=%v modem_usb_match=%v\n",
 		len(inspect.Radios), inspect.HasModemWDM, inspect.ModemUSBMatch)
 	for _, w := range inspect.Warnings {
 		fmt.Fprintf(stderr, "%s: %s\n", trLang(lang, "WARNUNG", "WARNING"), w)
@@ -897,7 +900,7 @@ func cmdServe(args []string, stdout, stderr io.Writer) int {
 
 	uiURL := "http://" + ln.Addr().String()
 	fmt.Fprintf(stdout, "=================================================================\n")
-	fmt.Fprintf(stdout, "  ZTE MF289F Ver.A(T2) -> OpenWrt %s Flasher (v%s)\n", images.TargetOpenWrtVersion, webui.AppVersion)
+	fmt.Fprintf(stdout, "  ZTE MF289F / MF286D -> OpenWrt %s Flasher (v%s)\n", images.TargetOpenWrtVersion, webui.AppVersion)
 	fmt.Fprintf(stdout, "  Web UI    : %s\n", uiURL)
 	fmt.Fprintf(stdout, "  Workspace : %s\n", absWork)
 	fmt.Fprint(stdout, trLang(lang,

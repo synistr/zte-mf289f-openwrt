@@ -8,7 +8,79 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/device"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/testdata"
 )
+
+func buildSyntheticDTB(compatible, model string) []byte {
+	var stringsBlock bytes.Buffer
+	strOff := func(s string) uint32 {
+		off := uint32(stringsBlock.Len())
+		stringsBlock.WriteString(s)
+		stringsBlock.WriteByte(0)
+		return off
+	}
+	var structure bytes.Buffer
+	writeU32 := func(v uint32) { _ = binary.Write(&structure, binary.BigEndian, v) }
+	writeProp := func(name, value string) {
+		data := append([]byte(value), 0)
+		writeU32(fdtProp)
+		writeU32(uint32(len(data)))
+		writeU32(strOff(name))
+		structure.Write(data)
+		for structure.Len()%4 != 0 {
+			structure.WriteByte(0)
+		}
+	}
+	writeU32(fdtBeginNode)
+	writeU32(0)
+	writeProp("compatible", compatible)
+	writeProp("model", model)
+	writeU32(fdtEndNode)
+	writeU32(fdtEnd)
+	offStruct := uint32(40)
+	sizeStruct := uint32(structure.Len())
+	offStrings := offStruct + sizeStruct
+	sizeStrings := uint32(stringsBlock.Len())
+	var out bytes.Buffer
+	for _, value := range []uint32{FDTHeaderMagic, offStrings + sizeStrings, offStruct, offStrings, 40, 17, 16, 0, sizeStrings, sizeStruct} {
+		_ = binary.Write(&out, binary.BigEndian, value)
+	}
+	out.Write(structure.Bytes())
+	out.Write(stringsBlock.Bytes())
+	return out.Bytes()
+}
+
+func TestMF286DImageIdentity(t *testing.T) {
+	kernel := testdata.BuildFIT("zte_mf286d", "zte,mf286d", "ZTE MF286D", "ARM OpenWrt Linux-6.12.112", "sha1", false)
+	initramfs := filepath.Join(t.TempDir(), "mf286d.itb")
+	if err := os.WriteFile(initramfs, kernel, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	initRep, err := VerifyInitramfsForProfile(initramfs, device.MF286D, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if initRep.DeviceID != device.MF286D || initRep.Board != "zte_mf286d" || initRep.FIT.DeviceTreeModel != "ZTE MF286D" {
+		t.Fatalf("unexpected MF286D initramfs report: %+v", initRep)
+	}
+	if _, err := VerifyInitramfsForProfile(initramfs, device.MF289F, false); err == nil {
+		t.Fatal("MF286D initramfs must not pass the MF289F profile check")
+	}
+
+	sysupgrade := filepath.Join(t.TempDir(), "mf286d-sysupgrade.bin")
+	if err := os.WriteFile(sysupgrade, testdata.BuildSysupgrade("zte_mf286d", kernel), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sysRep, err := VerifySysupgradeForProfile(sysupgrade, device.MF286D)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sysRep.DeviceID != device.MF286D || sysRep.Board != "zte_mf286d" {
+		t.Fatalf("unexpected MF286D sysupgrade report: %+v", sysRep)
+	}
+}
 
 // buildSyntheticFITWithDesc creates a minimal valid FDT/FIT binary with an optional kernel description.
 func buildSyntheticFITWithDesc(defaultCfg string, loadAddr, entryAddr uint32, hashAlgo string, includeRamdisk bool, kernelDesc string) []byte {
@@ -48,6 +120,13 @@ func buildSyntheticFITWithDesc(defaultCfg string, loadAddr, entryAddr uint32, ha
 		writeU32(strOff(name))
 		writeU32(val)
 	}
+	propData := func(name string, val []byte) {
+		writeU32(fdtProp)
+		writeU32(uint32(len(val)))
+		writeU32(strOff(name))
+		st.Write(val)
+		pad4()
+	}
 
 	begin("")
 	begin("images")
@@ -62,6 +141,11 @@ func buildSyntheticFITWithDesc(defaultCfg string, loadAddr, entryAddr uint32, ha
 	propStr("algo", hashAlgo)
 	end()
 	end()
+	begin("fdt-1")
+	propStr("description", "ARM OpenWrt zte_mf289f device tree blob")
+	propStr("type", "flat_dt")
+	propData("data", buildSyntheticDTB("zte,mf289f", "ZTE MF289F"))
+	end()
 	if includeRamdisk {
 		begin("ramdisk-1")
 		propStr("type", "ramdisk")
@@ -74,6 +158,7 @@ func buildSyntheticFITWithDesc(defaultCfg string, loadAddr, entryAddr uint32, ha
 	propStr("default", defaultCfg)
 	begin(defaultCfg)
 	propStr("kernel", "kernel-1")
+	propStr("fdt", "fdt-1")
 	if includeRamdisk {
 		propStr("ramdisk", "ramdisk-1")
 	}
@@ -155,6 +240,9 @@ func TestSyntheticFITValidation(t *testing.T) {
 	}
 	if info.KernelDescription != "ARM OpenWrt Linux-6.12.112" {
 		t.Fatalf("expected KernelDescription parsed, got %q", info.KernelDescription)
+	}
+	if info.DeviceTreeModel != "ZTE MF289F" || len(info.DeviceTreeCompatibles) != 1 || info.DeviceTreeCompatibles[0] != "zte,mf289f" {
+		t.Fatalf("expected strict embedded MF289F identity, got %+v", info)
 	}
 	if err := ValidateMF289FUBoot(info, false); err != nil {
 		t.Fatalf("expected valid Linux 6.12 / 25.12 FIT to pass, got: %v", err)
@@ -293,6 +381,30 @@ func TestAuditBackupBytes(t *testing.T) {
 				t.Fatalf("unexpected real backup audit: %+v", realRep)
 			}
 			t.Logf("Real DE B08 backup audit PASS: variant=%s banner=%q", realRep.HardwareVariant, realRep.UBootBanner)
+		}
+	}
+}
+
+func TestAuditMF286DBackupRoles(t *testing.T) {
+	profile, _ := device.ByID(device.MF286D)
+	uboot := bytes.Repeat([]byte{0xff}, 786432)
+	copy(uboot[256:], []byte("U-Boot 2012.07 H3GUK bootipq\x00"))
+	art := bytes.Repeat([]byte{0xff}, 524288)
+	copy(art[0x1000:], []byte{1, 2, 3, 4})
+	copy(art[0x5000:], []byte{5, 6, 7, 8})
+	rootfs := bytes.Repeat([]byte{0xff}, int(device.RootfsSize))
+	copy(rootfs, []byte("UBI#"))
+	copy(rootfs[4096:], []byte{0xd0, 0x0d, 0xfe, 0xed})
+	rep, err := AuditBackupBytesForProfile(profile, uboot, art, rootfs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.DeviceID != device.MF286D || rep.RootfsMTD != 9 || rep.HardwareVariant != "MF286D" || !rep.RootfsHasUBI || !rep.RootfsHasRawFIT || rep.IsVodafoneDE {
+		t.Fatalf("unexpected MF286D audit: %+v", rep)
+	}
+	for _, warning := range rep.Warnings {
+		if strings.Contains(warning, "Vodafone DE") {
+			t.Fatalf("MF286D audit must not require VDFDE_CPE: %v", rep.Warnings)
 		}
 	}
 }

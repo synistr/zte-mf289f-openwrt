@@ -1,4 +1,4 @@
-// Package stockroot implements the ZTE MF289F chkSvr root transport.
+// Package stockroot implements the shared ZTE chkSvr root transport.
 // When chkSvr (TCP 3535) is not yet running, it enables factory mode via the
 // unauthenticated stock HTTP API, then uses the 0xd1 shell injection only to
 // download a temporary command script. Command output returns over a short-lived,
@@ -27,25 +27,28 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/device"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/transport"
 )
 
 const (
-	DefaultRouterIP     = "192.168.0.1"
-	DefaultChkSvrPort   = 3535
-	DefaultHTTPPort     = 80
-	SupportedFirmware   = "CR_VDFDEMF289FV1.0.0B08"
-	chkRequestSize      = 2049
-	chkResponseSize     = 1025
-	chkCommandBufferLen = 79
-	resultTailSize      = 128
+	DefaultRouterIP         = "192.168.0.1"
+	DefaultChkSvrPort       = 3535
+	DefaultHTTPPort         = 80
+	SupportedFirmware       = "CR_VDFDEMF289FV1.0.0B08"
+	SupportedMF286DFirmware = "Nordic_MF286D_B14"
+	chkRequestSize          = 2049
+	chkResponseSize         = 1025
+	chkCommandBufferLen     = 79
+	resultTailSize          = 128
 )
 
-// IsVerifiedFirmware reports whether a stock cr_version matches the live-tested
-// Vodafone DE B08 reference build. Other builds are not blocked here; callers
-// warn and let the user choose to continue while MTD/UBI/FIT guards still apply.
+// IsVerifiedFirmware reports whether a stock cr_version has an exact supported
+// installation profile. Other builds are not blocked here; callers warn and let
+// the user choose to continue while MTD/UBI/FIT guards still apply.
 func IsVerifiedFirmware(firmware string) bool {
-	return strings.TrimSpace(firmware) == SupportedFirmware
+	_, ok := device.ByStockFirmware(firmware)
+	return ok
 }
 
 // Config selects the stock router and the PC address reachable from its LAN.
@@ -65,6 +68,7 @@ type Executor interface {
 
 // ProbeReport describes a verified live chkSvr root connection.
 type ProbeReport struct {
+	DeviceID         string `json:"device_id,omitempty"`
 	RouterIP         string `json:"router_ip"`
 	Firmware         string `json:"firmware"`
 	VerifiedFirmware bool   `json:"verified_firmware"`
@@ -118,7 +122,8 @@ func (c *Client) Probe(ctx context.Context) (*ProbeReport, error) {
 	if res.ExitCode != 0 || !strings.Contains(identity, "uid=0(") {
 		return nil, fmt.Errorf("chkSvr command did not return uid 0 (exit %d): %s", res.ExitCode, identity)
 	}
-	return &ProbeReport{
+	profile, profileOK := device.ByStockFirmware(firmware)
+	report := &ProbeReport{
 		RouterIP:         c.cfg.RouterIP,
 		Firmware:         firmware,
 		VerifiedFirmware: IsVerifiedFirmware(firmware),
@@ -126,7 +131,11 @@ func (c *Client) Probe(ctx context.Context) (*ProbeReport, error) {
 		Root:             true,
 		Transport:        c.Mode(),
 		CheckedAt:        time.Now().UTC().Format(time.RFC3339),
-	}, nil
+	}
+	if profileOK {
+		report.DeviceID = profile.ID
+	}
+	return report, nil
 }
 
 // ReadParameter uses the read-only 0xe6 chkSvr parameter request.

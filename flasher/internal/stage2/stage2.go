@@ -17,6 +17,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/backup"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/device"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/fit"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/transport"
 )
@@ -50,6 +51,9 @@ type UBIVolumeInfo struct {
 
 // InitramfsInspectReport is the read-only hardware and safety audit inside OpenWrt initramfs.
 type InitramfsInspectReport struct {
+	DeviceID       string          `json:"device_id"`
+	Board          string          `json:"board"`
+	RootfsMTD      int             `json:"rootfs_mtd"`
 	Uname          string          `json:"uname"`
 	OpenWrtRelease string          `json:"openwrt_release"`
 	OpenWrtRev     string          `json:"openwrt_revision"`
@@ -61,6 +65,7 @@ type InitramfsInspectReport struct {
 	MTDError       string          `json:"mtd_error,omitempty"`
 	UBI0MTDNum     int             `json:"ubi0_mtd_num"`
 	UBI0OnMTD17    bool            `json:"ubi0_on_mtd17"`
+	UBI0OnRootfs   bool            `json:"ubi0_on_rootfs"`
 	BadPEBs        int             `json:"bad_pebs"`
 	AvailLEBs      int64           `json:"avail_lebs"`
 	UsableEBSize   int64           `json:"usable_eb_size"`
@@ -108,6 +113,9 @@ type RadioStatus struct {
 
 // PostInstallReport summarizes the final read-only health verification on permanent OpenWrt.
 type PostInstallReport struct {
+	DeviceID              string          `json:"device_id"`
+	Board                 string          `json:"board"`
+	RootfsMTD             int             `json:"rootfs_mtd"`
 	Uname                 string          `json:"uname"`
 	OpenWrtRelease        string          `json:"openwrt_release"`
 	OpenWrtRev            string          `json:"openwrt_revision"`
@@ -115,6 +123,7 @@ type PostInstallReport struct {
 	IsPermanent           bool            `json:"is_permanent"`
 	MTDValid              bool            `json:"mtd_valid"`
 	UBI0OnMTD17           bool            `json:"ubi0_on_mtd17"`
+	UBI0OnRootfs          bool            `json:"ubi0_on_rootfs"`
 	BadPEBs               int             `json:"bad_pebs"`
 	Volumes               []UBIVolumeInfo `json:"volumes"`
 	UBILayoutOK           bool            `json:"ubi_layout_ok"` // kernel + rootfs + rootfs_data all healthy
@@ -190,8 +199,13 @@ printf '===DMESG===\n'; dmesg 2>/dev/null | grep -E 'ath10k|qmi_wwan|19d2|ubi0' 
 
 	sections := parseTaggedSections(sysRes.Stdout)
 	rep.Uname = strings.TrimSpace(sections["UNAME"])
-	if board := strings.TrimSpace(sections["BOARD"]); board != "zte,mf289f" {
-		rep.Errors = append(rep.Errors, fmt.Sprintf("unexpected OpenWrt board %q (expected zte,mf289f)", board))
+	rep.Board = strings.TrimSpace(sections["BOARD"])
+	profile, profileOK := device.ByOpenWrtBoard(rep.Board)
+	if !profileOK {
+		rep.Errors = append(rep.Errors, fmt.Sprintf("unsupported OpenWrt board %q", rep.Board))
+	} else {
+		rep.DeviceID = profile.ID
+		rep.RootfsMTD = profile.RootfsMTD
 	}
 	rep.OpenWrtRelease, rep.OpenWrtRev, rep.OpenWrtTarget, rep.OpenWrtTaints = parseOpenWrtRelease(sections["RELEASE"])
 
@@ -208,7 +222,9 @@ printf '===DMESG===\n'; dmesg 2>/dev/null | grep -E 'ath10k|qmi_wwan|19d2|ubi0' 
 	if mtdErr != nil {
 		rep.MTDError = mtdErr.Error()
 		rep.Errors = append(rep.Errors, "Failed to read MTD table: "+mtdErr.Error())
-	} else if err := backup.ValidateMF289FMTDTable(entries, true); err != nil {
+	} else if !profileOK {
+		rep.MTDError = "cannot validate MTD table without a supported board profile"
+	} else if err := backup.ValidateMTDTable(entries, profile, true); err != nil {
 		rep.MTDError = err.Error()
 		rep.Errors = append(rep.Errors, "MTD guard failed: "+err.Error())
 	} else {
@@ -228,7 +244,7 @@ printf '===DMESG===\n'; dmesg 2>/dev/null | grep -E 'ath10k|qmi_wwan|19d2|ubi0' 
 			}
 		}
 	}
-	rep.ModemUSBMatch = strings.Contains(sections["USBID"], "19d2:1432")
+	rep.ModemUSBMatch = profileOK && strings.Contains(sections["USBID"], profile.ExpectedModemUSB)
 	rep.DmesgExcerpt = strings.TrimSpace(sections["DMESG"])
 
 	// 2. UBI state
@@ -238,6 +254,7 @@ printf '===DMESG===\n'; dmesg 2>/dev/null | grep -E 'ath10k|qmi_wwan|19d2|ubi0' 
 	}
 	rep.UBI0MTDNum = ubi.mtdNum
 	rep.UBI0OnMTD17 = ubi.mtdNum == 17
+	rep.UBI0OnRootfs = profileOK && ubi.mtdNum == profile.RootfsMTD
 	rep.BadPEBs = ubi.badPEBs
 	rep.AvailLEBs = ubi.availLEBs
 	rep.UsableEBSize = ubi.ebSize
@@ -258,24 +275,28 @@ printf '===DMESG===\n'; dmesg 2>/dev/null | grep -E 'ath10k|qmi_wwan|19d2|ubi0' 
 		rep.Errors = append(rep.Errors, "Cannot confirm an initramfs root mount.")
 	}
 	if rep.IsInitramfs {
-		if err := ubi.checkStage2Layout(); err != nil {
-			rep.Errors = append(rep.Errors, err.Error())
+		if profileOK {
+			if err := ubi.checkStage2Layout(profile.RootfsMTD); err != nil {
+				rep.Errors = append(rep.Errors, err.Error())
+			}
+		} else {
+			rep.Errors = append(rep.Errors, "cannot validate UBI layout without a supported board profile")
 		}
 	}
 	if rep.BadPEBs > 0 {
-		rep.Warnings = append(rep.Warnings, fmt.Sprintf("ubi0 reports bad_peb_count=%d on mtd17. Stage 2 will check the remaining capacity before installation.", rep.BadPEBs))
+		rep.Warnings = append(rep.Warnings, fmt.Sprintf("ubi0 reports bad_peb_count=%d on mtd%d. Stage 2 will check the remaining capacity before installation.", rep.BadPEBs, rep.UBI0MTDNum))
 	}
 	if rep.TmpFreeKiB < MinTmpFreeKiB {
 		rep.Errors = append(rep.Errors, fmt.Sprintf("/tmp only has %d KiB free (need >= %d KiB)", rep.TmpFreeKiB, MinTmpFreeKiB))
 	}
 	if len(rep.Radios) < 2 {
-		rep.Warnings = append(rep.Warnings, fmt.Sprintf("Only %d Wi-Fi radio(s) detected (%v; MF289F Ver.A(T2) expects 2 radios phy0+phy1).", len(rep.Radios), rep.Radios))
+		rep.Warnings = append(rep.Warnings, fmt.Sprintf("Only %d Wi-Fi radio(s) detected (%v; this profile expects 2 radios).", len(rep.Radios), rep.Radios))
 	}
 	if !rep.HasModemWDM {
 		rep.Warnings = append(rep.Warnings, "/dev/cdc-wdm0 not found (Snapdragon X24 QMI control device not initialized or disabled).")
 	}
 
-	rep.ReadyForStage2 = len(rep.Errors) == 0 && rep.IsInitramfs && rep.MTDValid && rep.UBI0OnMTD17 && rep.BadPEBs >= 0
+	rep.ReadyForStage2 = len(rep.Errors) == 0 && rep.IsInitramfs && rep.MTDValid && rep.UBI0OnRootfs && rep.BadPEBs >= 0
 
 	emit(fmt.Sprintf("Initramfs check: OpenWrt=%s (%s), initramfs=%v, mtd=%v, ubi0=mtd%d, bad_pebs=%d, radios=%v, modem_wdm=%v, ready=%v",
 		rep.OpenWrtRelease, rep.Uname, rep.IsInitramfs, rep.MTDValid, rep.UBI0MTDNum, rep.BadPEBs, rep.Radios, rep.HasModemWDM, rep.ReadyForStage2))
@@ -286,7 +307,8 @@ printf '===DMESG===\n'; dmesg 2>/dev/null | grep -E 'ath10k|qmi_wwan|19d2|ubi0' 
 // platform check. On ipq40xx the latter always rejects the stock volume.
 // Match the clean install (-n) for both checks. A config migration check
 // would reject a compatible image on a different minor compat version.
-const checkUploadedImage = `
+func checkUploadedImage(profile device.Profile) string {
+	return `
 . /lib/functions.sh
 . /lib/functions/system.sh
 . /usr/share/libubox/jshn.sh
@@ -297,12 +319,13 @@ command -v sysupgrade >/dev/null && [ -x /usr/libexec/validate_firmware_image ] 
     echo 'OpenWrt sysupgrade validator unavailable' >&2
     exit 1
 }
-[ "$(board_name)" = "zte,mf289f" ] || { echo 'Expected zte,mf289f' >&2; exit 1; }
+[ "$(board_name)" = ` + transport.ShellQuote(profile.OpenWrtBoard) + ` ] || { echo 'Unexpected OpenWrt board' >&2; exit 1; }
 image=` + RemoteSysupgradePath + `
 fwtool_check_signature "$image" >&2 || { echo 'Image signature check failed' >&2; exit 1; }
 fwtool_check_image "$image" >&2 || { echo 'Image metadata or device check failed' >&2; exit 1; }
-echo MF289F_IMAGE_OK
+echo DEVICE_IMAGE_OK
 `
+}
 
 // ExecuteSysupgrade validates the uploaded image and available space before
 // removing the stock rootfs. Only a successful full OpenWrt test can start
@@ -321,7 +344,7 @@ func ExecuteSysupgrade(
 	}
 
 	// 1. Offline re-verification right before touching router
-	emit("Re-verifying squashfs-sysupgrade.bin locally (DE B08 U-Boot 2012.07 rules)...")
+	emit("Re-verifying squashfs-sysupgrade.bin locally with strict device identity checks...")
 	sysRep, err := fit.VerifySysupgrade(sysupgradePath)
 	if err != nil {
 		return nil, fmt.Errorf("local sysupgrade verification failed: %w", err)
@@ -340,6 +363,13 @@ func ExecuteSysupgrade(
 			reason = "router is already running permanent OpenWrt (not initramfs)"
 		}
 		return nil, fmt.Errorf("router not ready for Stage 2 sysupgrade: %s", reason)
+	}
+	if inspect.DeviceID != sysRep.DeviceID {
+		return nil, fmt.Errorf("sysupgrade is for %s but running initramfs is %s", sysRep.DeviceID, inspect.DeviceID)
+	}
+	profile, ok := device.ByID(inspect.DeviceID)
+	if !ok {
+		return nil, fmt.Errorf("unsupported running device profile %q", inspect.DeviceID)
 	}
 
 	out := &SysupgradeRunResult{
@@ -379,21 +409,21 @@ func ExecuteSysupgrade(
 	// 5. Validate independently of the platform check before any UBI change.
 	if inspect.HasStockRootfs {
 		emit("Checking the uploaded image against OpenWrt's signature policy and device metadata...")
-		check, err := exec.Run(ctx, checkUploadedImage)
+		check, err := exec.Run(ctx, checkUploadedImage(profile))
 		if err != nil {
 			return out, fmt.Errorf("OpenWrt image pre-check failed before UBI cleanup: %w", err)
 		}
 		if check.ExitCode != 0 {
 			return out, fmt.Errorf("OpenWrt image pre-check failed before UBI cleanup (exit %d): %s", check.ExitCode, strings.TrimSpace(check.Stdout+"\n"+check.Stderr))
 		}
-		if strings.TrimSpace(check.Stdout) != "MF289F_IMAGE_OK" {
+		if strings.TrimSpace(check.Stdout) != "DEVICE_IMAGE_OK" {
 			return out, errors.New("OpenWrt image pre-check failed before UBI cleanup: missing or unexpected validation result")
 		}
 	}
 
 	// 6. Re-read UBI after the upload, then verify the actual layout and space
 	// again after cleanup. A kernel-only retry never runs ubirmvol.
-	ubi, err := readStage2UBI(ctx, exec, inspect.HasStockRootfs)
+	ubi, err := readStage2UBI(ctx, exec, profile.RootfsMTD, inspect.HasStockRootfs)
 	if err != nil {
 		return out, fmt.Errorf("UBI preflight failed: %w", err)
 	}
@@ -411,7 +441,7 @@ func ExecuteSysupgrade(
 			return out, fmt.Errorf("ubirmvol ubi_rootfs exited with %d: %s", rmRes.ExitCode, strings.TrimSpace(rmRes.Stdout+"\n"+rmRes.Stderr))
 		}
 		emit("Checking that ubi_rootfs was removed and enough space is available...")
-		ubi, err = readStage2UBI(ctx, exec, false)
+		ubi, err = readStage2UBI(ctx, exec, profile.RootfsMTD, false)
 		if err != nil {
 			return out, fmt.Errorf("could not confirm stock removal: %w", err)
 		}
@@ -424,7 +454,7 @@ func ExecuteSysupgrade(
 	}
 	out.AvailLEBsAfterRM = ubi.availLEBs
 	if ubi.badPEBs > 0 {
-		emit(fmt.Sprintf("WARN: ubi0 reports bad_peb_count=%d on mtd17. UBI has sufficient usable space.", ubi.badPEBs))
+		emit(fmt.Sprintf("WARN: ubi0 reports bad_peb_count=%d on mtd%d. UBI has sufficient usable space.", ubi.badPEBs, profile.RootfsMTD))
 	}
 	emit(fmt.Sprintf("UBI space confirmed: %d free LEBs plus %d reusable kernel LEBs.", ubi.availLEBs, ubi.vols[0].ReservedEBs))
 
@@ -509,6 +539,7 @@ func VerifyPostInstall(ctx context.Context, runner transport.Runner, onLog func(
 	emit("Running post-install verification on permanent OpenWrt...")
 	res, err := runner.Run(ctx, `
 printf '===UNAME===\n'; uname -a 2>&1 || true
+printf '===BOARD===\n'; cat /tmp/sysinfo/board_name 2>/dev/null || true
 printf '===RELEASE===\n'; cat /etc/openwrt_release 2>/dev/null || true
 printf '===MOUNTS===\n'; cat /proc/mounts 2>/dev/null || true
 printf '===MTD===\n'; cat /proc/mtd 2>/dev/null || true
@@ -523,12 +554,20 @@ printf '===CRASHES===\n'; dmesg 2>/dev/null | grep -Ei 'ath10k.*(crash|panic|fir
 	}
 	sec := parseTaggedSections(res.Stdout)
 	rep.Uname = strings.TrimSpace(sec["UNAME"])
+	rep.Board = strings.TrimSpace(sec["BOARD"])
+	profile, profileOK := device.ByOpenWrtBoard(rep.Board)
+	if profileOK {
+		rep.DeviceID = profile.ID
+		rep.RootfsMTD = profile.RootfsMTD
+	} else {
+		rep.Errors = append(rep.Errors, fmt.Sprintf("unsupported OpenWrt board %q", rep.Board))
+	}
 	rep.OpenWrtRelease, rep.OpenWrtRev, _, rep.OpenWrtTaints = parseOpenWrtRelease(sec["RELEASE"])
 	rep.IsPermanent = strings.Contains(sec["MOUNTS"], " /overlay ")
 	rep.OverlaySummary = strings.TrimSpace(sec["OVERLAY"])
 
 	entries, mtdErr := backup.ParseProcMTD(sec["MTD"])
-	if mtdErr == nil && backup.ValidateMF289FMTDTable(entries, true) == nil {
+	if mtdErr == nil && profileOK && backup.ValidateMTDTable(entries, profile, true) == nil {
 		rep.MTDValid = true
 	} else {
 		rep.Errors = append(rep.Errors, "MTD validation failed")
@@ -539,6 +578,7 @@ printf '===CRASHES===\n'; dmesg 2>/dev/null | grep -Ei 'ath10k.*(crash|panic|fir
 		return nil, fmt.Errorf("post-install UBI check failed: %w", ubiErr)
 	}
 	rep.UBI0OnMTD17 = ubi.mtdNum == 17
+	rep.UBI0OnRootfs = profileOK && ubi.mtdNum == profile.RootfsMTD
 	rep.BadPEBs = ubi.badPEBs
 	rep.Volumes = ubi.vols
 
@@ -556,7 +596,7 @@ printf '===CRASHES===\n'; dmesg 2>/dev/null | grep -Ei 'ath10k.*(crash|panic|fir
 			hasData = true
 		}
 	}
-	rep.UBILayoutOK = rep.UBI0OnMTD17 && rep.BadPEBs >= 0 && !anyCorrupt && hasKernel && hasRootfs && hasData
+	rep.UBILayoutOK = rep.UBI0OnRootfs && rep.BadPEBs >= 0 && !anyCorrupt && hasKernel && hasRootfs && hasData
 
 	rep.Radios = parseWifiStatusJSON(sec["WIFI"])
 
@@ -581,11 +621,11 @@ printf '===CRASHES===\n'; dmesg 2>/dev/null | grep -Ei 'ath10k.*(crash|panic|fir
 		rep.Errors = append(rep.Errors, "/overlay is not mounted. The router may still be running initramfs.")
 	}
 	if !rep.UBILayoutOK {
-		rep.Errors = append(rep.Errors, fmt.Sprintf("UBI layout incomplete or unhealthy (mtd17=%v, bad_pebs=%d, kernel=%v, rootfs=%v, rootfs_data=%v)",
-			rep.UBI0OnMTD17, rep.BadPEBs, hasKernel, hasRootfs, hasData))
+		rep.Errors = append(rep.Errors, fmt.Sprintf("UBI layout incomplete or unhealthy (ubi0=mtd%d, expected_rootfs_mtd=%d, bad_pebs=%d, kernel=%v, rootfs=%v, rootfs_data=%v)",
+			ubi.mtdNum, rep.RootfsMTD, rep.BadPEBs, hasKernel, hasRootfs, hasData))
 	}
 	if rep.BadPEBs > 0 {
-		rep.Warnings = append(rep.Warnings, fmt.Sprintf("ubi0 reports bad_peb_count=%d on mtd17 (factory or worn NAND blocks; UBI handles them automatically while all volumes stay healthy).", rep.BadPEBs))
+		rep.Warnings = append(rep.Warnings, fmt.Sprintf("ubi0 reports bad_peb_count=%d on mtd%d (factory or worn NAND blocks; UBI handles them automatically while all volumes stay healthy).", rep.BadPEBs, ubi.mtdNum))
 	}
 	if len(rep.DmesgCrashes) > 0 {
 		rep.Warnings = append(rep.Warnings, fmt.Sprintf("dmesg contains %d crash/kernel warning(s)", len(rep.DmesgCrashes)))
@@ -594,7 +634,7 @@ printf '===CRASHES===\n'; dmesg 2>/dev/null | grep -Ei 'ath10k.*(crash|panic|fir
 		rep.Warnings = append(rep.Warnings, "/dev/cdc-wdm0 not found (check Snapdragon X24 QMI device node).")
 	}
 	if len(rep.Radios) < 2 {
-		rep.Warnings = append(rep.Warnings, fmt.Sprintf("wifi status reports %d radio(s) (Ver.A(T2) expects radio0 2.4 GHz + radio1 5 GHz).", len(rep.Radios)))
+		rep.Warnings = append(rep.Warnings, fmt.Sprintf("wifi status reports %d radio(s) (this profile expects two radios).", len(rep.Radios)))
 	}
 
 	rep.AllHealthy = len(rep.Errors) == 0 && rep.IsPermanent && rep.UBILayoutOK && rep.MTDValid
@@ -617,6 +657,9 @@ func InstallIRQTuning(ctx context.Context, exec SSHExecutor, onLog func(string))
 	}
 	if !rep.IsPermanent {
 		return errors.New("refusing to install IRQ tuning: router is not running permanent OpenWrt (/overlay not mounted)")
+	}
+	if rep.DeviceID != device.MF289F {
+		return fmt.Errorf("IRQ tuning is currently verified only for mf289f, running device is %s", rep.DeviceID)
 	}
 
 	emit("Installing /usr/sbin/mf289f-tune-irq.sh (IPQ4019 4-core IRQ/RPS tuning)...")

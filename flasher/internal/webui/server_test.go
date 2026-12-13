@@ -1,11 +1,9 @@
 package webui
 
 import (
-	"archive/tar"
 	"bytes"
 	"context"
 	"crypto/md5"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -19,6 +17,7 @@ import (
 	"time"
 
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/backup"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/device"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/fit"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stage1"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stage2"
@@ -28,96 +27,15 @@ import (
 )
 
 func buildTestFIT(desc, algo string) []byte {
-	const (
-		fdtBeginNode = uint32(1)
-		fdtEndNode   = uint32(2)
-		fdtProp      = uint32(3)
-		fdtEnd       = uint32(9)
-	)
-	var strBuf bytes.Buffer
-	strOff := func(s string) uint32 {
-		off := uint32(strBuf.Len())
-		strBuf.WriteString(s)
-		strBuf.WriteByte(0)
-		return off
-	}
-	var st bytes.Buffer
-	writeU32 := func(v uint32) { _ = binary.Write(&st, binary.BigEndian, v) }
-	pad4 := func() {
-		for st.Len()%4 != 0 {
-			st.WriteByte(0)
-		}
-	}
-	begin := func(name string) {
-		writeU32(fdtBeginNode)
-		st.WriteString(name)
-		st.WriteByte(0)
-		pad4()
-	}
-	end := func() { writeU32(fdtEndNode) }
-	propStr := func(name, val string) {
-		b := append([]byte(val), 0)
-		writeU32(fdtProp)
-		writeU32(uint32(len(b)))
-		writeU32(strOff(name))
-		st.Write(b)
-		pad4()
-	}
-	propU32 := func(name string, val uint32) {
-		writeU32(fdtProp)
-		writeU32(4)
-		writeU32(strOff(name))
-		writeU32(val)
-	}
-	begin("")
-	begin("images")
-	begin("kernel-1")
-	propStr("description", desc)
-	propStr("type", "kernel")
-	propU32("load", uint32(fit.ExpectedLoadEntry))
-	propU32("entry", uint32(fit.ExpectedLoadEntry))
-	begin("hash-1")
-	propStr("algo", algo)
-	end()
-	end()
-	end()
-	begin("configurations")
-	propStr("default", fit.ExpectedDefaultConfig)
-	begin(fit.ExpectedDefaultConfig)
-	propStr("kernel", "kernel-1")
-	end()
-	end()
-	end()
-	writeU32(fdtEnd)
-
-	offStruct := uint32(40)
-	sizeStruct := uint32(st.Len())
-	offStrings := offStruct + sizeStruct
-	sizeStrings := uint32(strBuf.Len())
-	totalSize := offStrings + sizeStrings
-	var hdr bytes.Buffer
-	for _, v := range []uint32{
-		fit.FDTHeaderMagic, totalSize, offStruct, offStrings, 40, 17, 16, 0, sizeStrings, sizeStruct,
-	} {
-		_ = binary.Write(&hdr, binary.BigEndian, v)
-	}
-	hdr.Write(st.Bytes())
-	hdr.Write(strBuf.Bytes())
-	return hdr.Bytes()
+	return testdata.BuildFIT("zte_mf289f", "zte,mf289f", "ZTE MF289F", desc, algo, false)
 }
 
 func buildTestSysTar(kernel []byte) []byte {
-	var buf bytes.Buffer
-	tw := tar.NewWriter(&buf)
-	add := func(name string, data []byte) {
-		_ = tw.WriteHeader(&tar.Header{Name: name, Mode: 0644, Size: int64(len(data))})
-		_, _ = tw.Write(data)
-	}
-	add("sysupgrade-zte_mf289f/CONTROL", []byte("BOARD=zte_mf289f\n"))
-	add("sysupgrade-zte_mf289f/kernel", kernel)
-	add("sysupgrade-zte_mf289f/root", append([]byte("hsqs"), make([]byte, 4096)...))
-	_ = tw.Close()
-	return buf.Bytes()
+	return testdata.BuildSysupgrade("zte_mf289f", kernel)
+}
+
+func buildMF286DFIT() []byte {
+	return testdata.BuildFIT("zte_mf286d", "zte,mf286d", "ZTE MF286D", "ARM OpenWrt Linux-6.12.112", "sha1", false)
 }
 
 func doAuthedJSON(t *testing.T, srv *Server, method, path string, body any) *httptest.ResponseRecorder {
@@ -301,6 +219,43 @@ func TestStrictBackendSafetyGatesAndUploads(t *testing.T) {
 	}
 }
 
+func TestMF286DWebUploadsBindBothImagesToOneProfile(t *testing.T) {
+	st, err := NewAppState(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	srv, err := NewServer(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mf286dFIT := buildMF286DFIT()
+	rec := uploadMultipart(t, srv, "/api/images/upload?kind=initramfs", "zte_mf286d-initramfs.itb", mf286dFIT)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("MF286D initramfs upload failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// A valid image for the other model is accepted as a file, but cannot open the pair gate.
+	mf289fFIT := buildTestFIT("ARM OpenWrt Linux-6.12.112", "sha1")
+	rec = uploadMultipart(t, srv, "/api/images/upload?kind=sysupgrade", "zte_mf289f-sysupgrade.bin", buildTestSysTar(mf289fFIT))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("MF289F sysupgrade upload failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if st.Snapshot().Gates.ImagesReady {
+		t.Fatal("cross-model image pair must not pass ImagesReady")
+	}
+
+	rec = uploadMultipart(t, srv, "/api/images/upload?kind=sysupgrade", "zte_mf286d-sysupgrade.bin", testdata.BuildSysupgrade("zte_mf286d", mf286dFIT))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("MF286D sysupgrade upload failed: %d %s", rec.Code, rec.Body.String())
+	}
+	snap := st.Snapshot()
+	if !snap.Gates.ImagesReady || snap.Initramfs.DeviceID != device.MF286D || snap.Sysupgrade.DeviceID != device.MF286D {
+		t.Fatalf("MF286D image pair not bound to profile: gates=%+v init=%+v sys=%+v", snap.Gates, snap.Initramfs, snap.Sysupgrade)
+	}
+}
+
 type fakeStockExec struct {
 	firmware   string
 	mtdOut     string
@@ -469,7 +424,7 @@ func (f *fakeStage2Exec) Run(ctx context.Context, cmd string) (*transport.ShellR
 		out := fmt.Sprintf("===UNAME===\nLinux OpenWrt 6.6.144 armv7l\n===RELEASE===\nDISTRIB_RELEASE='24.10.8'\nDISTRIB_REVISION='r29233'\n===BOARD===\nzte,mf289f\n===MOUNTS===\n%s===TMPFREE===\n100000\n===MTD===\n%s===RADIOS===\nphy0\nphy1\n===MODEM===\n/dev/cdc-wdm0\n===USBID===\n19d2:1432\n===DMESG===\n", mounts, testdata.OpenWrtMTD)
 		return &transport.ShellResult{Stdout: out}, nil
 	case strings.Contains(cmd, "===OVERLAY==="):
-		out := fmt.Sprintf("===UNAME===\nLinux MF289F 6.6.144 armv7l\n===RELEASE===\nDISTRIB_RELEASE='24.10.8'\nDISTRIB_REVISION='r29233'\n===MOUNTS===\n%s===MTD===\n%s===OVERLAY===\n/dev/ubi0_2 13.3M 0.7M 12.6M 5%% /overlay\n===WIFI===\n{\"radio0\":{\"up\":true,\"config\":{\"band\":\"2g\",\"channel\":1}},\"radio1\":{\"up\":true,\"config\":{\"band\":\"5g\",\"channel\":36}}}\n===MODEM===\n/dev/cdc-wdm0\n===CRASHES===\n", mounts, testdata.OpenWrtMTD)
+		out := fmt.Sprintf("===UNAME===\nLinux MF289F 6.6.144 armv7l\n===BOARD===\nzte,mf289f\n===RELEASE===\nDISTRIB_RELEASE='24.10.8'\nDISTRIB_REVISION='r29233'\n===MOUNTS===\n%s===MTD===\n%s===OVERLAY===\n/dev/ubi0_2 13.3M 0.7M 12.6M 5%% /overlay\n===WIFI===\n{\"radio0\":{\"up\":true,\"config\":{\"band\":\"2g\",\"channel\":1}},\"radio1\":{\"up\":true,\"config\":{\"band\":\"5g\",\"channel\":36}}}\n===MODEM===\n/dev/cdc-wdm0\n===CRASHES===\n", mounts, testdata.OpenWrtMTD)
 		return &transport.ShellResult{Stdout: out}, nil
 	case strings.Contains(cmd, "===UBINFO==="):
 		if f.permanent {
@@ -483,7 +438,7 @@ func (f *fakeStage2Exec) Run(ctx context.Context, cmd string) (*transport.ShellR
 		m := md5.Sum(f.uploaded[stage2.RemoteSysupgradePath])
 		return &transport.ShellResult{Stdout: hex.EncodeToString(m[:]) + "  file\n"}, nil
 	case strings.Contains(cmd, "fwtool_check_image") && strings.Contains(cmd, "fwtool_check_signature"):
-		return &transport.ShellResult{Stdout: "MF289F_IMAGE_OK\n"}, nil
+		return &transport.ShellResult{Stdout: "DEVICE_IMAGE_OK\n"}, nil
 	case cmd == "ubirmvol /dev/ubi0 -N ubi_rootfs":
 		f.hasStockRootfs = false
 		return &transport.ShellResult{}, nil

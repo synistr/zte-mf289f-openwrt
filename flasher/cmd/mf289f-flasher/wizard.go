@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/backup"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/device"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/fit"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/images"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stage1"
@@ -28,6 +29,7 @@ import (
 )
 
 type wizardOptions struct {
+	deviceID       string
 	workDir        string
 	fromStep       string
 	lang           string
@@ -61,16 +63,16 @@ type wizardHooks struct {
 }
 
 type wizardApp struct {
-	opts              wizardOptions
-	lang              string
-	stdin             io.Reader
-	reader            *bufio.Reader
-	stdout            io.Writer
-	stderr            io.Writer
-	images            *images.Client
-	stockFactory      func(stockroot.Config) stockroot.Executor
-	sshFactory        func(transport.SSHConfig) stage2.SSHExecutor
-	hooks             wizardHooks
+	opts                      wizardOptions
+	lang                      string
+	stdin                     io.Reader
+	reader                    *bufio.Reader
+	stdout                    io.Writer
+	stderr                    io.Writer
+	images                    *images.Client
+	stockFactory              func(stockroot.Config) stockroot.Executor
+	sshFactory                func(transport.SSHConfig) stage2.SSHExecutor
+	hooks                     wizardHooks
 	stockClient               stockroot.Executor
 	sshClient                 stage2.SSHExecutor
 	lastProbe                 *stockroot.ProbeReport
@@ -96,6 +98,9 @@ func parseWizardStartStep(raw string) (int, error) {
 }
 
 func newWizardApp(opts wizardOptions, stdin io.Reader, stdout, stderr io.Writer) *wizardApp {
+	if opts.deviceID == "" {
+		opts.deviceID = device.MF289F
+	}
 	lang, err := parseCLILang(opts.lang)
 	if err != nil {
 		lang = detectSystemLang()
@@ -320,14 +325,20 @@ func (w *wizardApp) probeStock(ctx context.Context) error {
 		return err
 	}
 	w.lastProbe = rep
+	if rep.DeviceID != "" && rep.DeviceID != w.opts.deviceID {
+		return fmt.Errorf("%s", w.tr(
+			fmt.Sprintf("Erkannte Firmware ist %s, ausgewähltes Geräteprofil ist %s", rep.DeviceID, w.opts.deviceID),
+			fmt.Sprintf("detected firmware is %s, selected device profile is %s", rep.DeviceID, w.opts.deviceID),
+		))
+	}
 	if rep.VerifiedFirmware {
 		w.log("stockroot", fmt.Sprintf(w.tr("%s bestätigt: %s", "%s confirmed: %s"), rep.Firmware, rep.Identity))
 		return nil
 	}
 	w.log("stockroot", fmt.Sprintf(w.tr(
-		"WARNUNG: Ungetestete Originalfirmware %q (%s). Live geprüft wurde bisher nur %s auf Ver.A(T2); MTD-, UBI- und Secure-Boot-Prüfungen laufen vor jedem Schreibzugriff weiter.",
-		"WARNING: untested stock firmware %q (%s). Only %s on Ver.A(T2) has been live-verified; MTD, UBI, and Secure Boot checks still run before any write.",
-	), rep.Firmware, rep.Identity, stockroot.SupportedFirmware))
+		"WARNUNG: Ungetestete Originalfirmware %q (%s). Exakte Geräteprofil-, MTD-, UBI- und Stock-FIT-Prüfungen laufen vor jedem Schreibzugriff.",
+		"WARNING: untested stock firmware %q (%s). Exact device-profile, MTD, UBI, and stock-FIT checks run before any write.",
+	), rep.Firmware, rep.Identity))
 	if !w.untestedFirmwareConfirmed {
 		ok, confirmErr := w.confirm(w.tr(
 			"Trotzdem fortfahren und den Ablauf auf dieser ungetesteten Firmware versuchen?",
@@ -455,7 +466,7 @@ func (w *wizardApp) prepareImages(ctx context.Context, needInitramfs, needSysupg
 				if verErr != nil {
 					return nil, nil, verErr
 				}
-				initRep, err = w.images.DownloadOfficialInitramfsForVersion(ctx, ver, imageDir,
+				initRep, err = w.images.DownloadOfficialInitramfsForDeviceVersion(ctx, ver, w.opts.deviceID, imageDir,
 					func(got, total int64) { w.progress("initramfs", got, total) },
 					func(msg string) { w.log("images", msg) },
 				)
@@ -471,6 +482,14 @@ func (w *wizardApp) prepareImages(ctx context.Context, needInitramfs, needSysupg
 		if err != nil {
 			return nil, nil, fmt.Errorf("initramfs: %w", err)
 		}
+		initDeviceID := initRep.DeviceID
+		if initDeviceID == "" {
+			initDeviceID = device.MF289F
+		}
+		if initDeviceID != w.opts.deviceID {
+			return nil, nil, fmt.Errorf("initramfs is for %s, selected device is %s", initRep.DeviceID, w.opts.deviceID)
+		}
+		initRep.DeviceID = initDeviceID
 		w.log("images", w.tr("initramfs geprüft: ", "initramfs verified: ")+initRep.Path)
 	}
 
@@ -498,7 +517,7 @@ func (w *wizardApp) prepareImages(ctx context.Context, needInitramfs, needSysupg
 				if cfgErr != nil {
 					return nil, nil, cfgErr
 				}
-				sysRep, err = w.images.BuildCustomSysupgradeASUForVersion(ctx, ver, imageDir, wifiCfg, nil,
+				sysRep, err = w.images.BuildCustomSysupgradeASUForDeviceVersion(ctx, ver, w.opts.deviceID, imageDir, wifiCfg, nil,
 					func(got, total int64) { w.progress("sysupgrade", got, total) },
 					func(msg string) { w.log("images", msg) },
 				)
@@ -507,7 +526,7 @@ func (w *wizardApp) prepareImages(ctx context.Context, needInitramfs, needSysupg
 				if verErr != nil {
 					return nil, nil, verErr
 				}
-				sysRep, err = w.images.DownloadOfficialSysupgradeForVersion(ctx, ver, imageDir,
+				sysRep, err = w.images.DownloadOfficialSysupgradeForDeviceVersion(ctx, ver, w.opts.deviceID, imageDir,
 					func(got, total int64) { w.progress("sysupgrade", got, total) },
 					func(msg string) { w.log("images", msg) },
 				)
@@ -522,6 +541,14 @@ func (w *wizardApp) prepareImages(ctx context.Context, needInitramfs, needSysupg
 		if err != nil {
 			return nil, nil, fmt.Errorf("sysupgrade: %w", err)
 		}
+		sysDeviceID := sysRep.DeviceID
+		if sysDeviceID == "" {
+			sysDeviceID = device.MF289F
+		}
+		if sysDeviceID != w.opts.deviceID {
+			return nil, nil, fmt.Errorf("sysupgrade is for %s, selected device is %s", sysRep.DeviceID, w.opts.deviceID)
+		}
+		sysRep.DeviceID = sysDeviceID
 		w.log("images", w.tr("sysupgrade geprüft: ", "sysupgrade verified: ")+sysRep.Path)
 	}
 
@@ -531,17 +558,23 @@ func (w *wizardApp) prepareImages(ctx context.Context, needInitramfs, needSysupg
 func (w *wizardApp) readWifiConfig() (images.WifiDefaultsConfig, error) {
 	var cfg images.WifiDefaultsConfig
 	var err error
+	model := "MF289F"
+	if w.opts.deviceID == device.MF286D {
+		model = "MF286D"
+		disabled := false
+		cfg.EnableMultiCoreTuning = &disabled
+	}
 	for {
-		if cfg.Hostname, err = w.line(w.tr("Router-Name", "Router hostname"), "MF289F-OpenWrt"); err != nil {
+		if cfg.Hostname, err = w.line(w.tr("Router-Name", "Router hostname"), model+"-OpenWrt"); err != nil {
 			return cfg, err
 		}
 		if cfg.Country, err = w.line(w.tr("WLAN-Ländercode", "Wi-Fi country code"), "DE"); err != nil {
 			return cfg, err
 		}
-		if cfg.SSID2G, err = w.line(w.tr("WLAN-Name 2,4 GHz", "2.4 GHz Wi-Fi SSID"), "MF289F-OpenWrt-2G"); err != nil {
+		if cfg.SSID2G, err = w.line(w.tr("WLAN-Name 2,4 GHz", "2.4 GHz Wi-Fi SSID"), model+"-OpenWrt-2G"); err != nil {
 			return cfg, err
 		}
-		if cfg.SSID5G, err = w.line(w.tr("WLAN-Name 5 GHz", "5 GHz Wi-Fi SSID"), "MF289F-OpenWrt-5G"); err != nil {
+		if cfg.SSID5G, err = w.line(w.tr("WLAN-Name 5 GHz", "5 GHz Wi-Fi SSID"), model+"-OpenWrt-5G"); err != nil {
 			return cfg, err
 		}
 		staticCheck := cfg
@@ -686,10 +719,11 @@ func (w *wizardApp) runStage1(ctx context.Context, initRep *fit.InitramfsReport,
 			"  - After reboot, connect this PC to the temporary setup Wi-Fi (or LAN Ethernet port) so %s is reachable.\n",
 		), w.opts.sshHost)
 	} else {
+		profile, _ := device.ByID(w.opts.deviceID)
 		fmt.Fprintf(w.stdout, w.tr(
-			"  - Verbinde diesen PC jetzt per Ethernet-Kabel direkt mit dem LAN-Port des MF289F (nicht WAN), sodass %s erreichbar ist.\n",
-			"  - Connect this PC directly via Ethernet cable to the MF289F LAN port (not WAN) so %s is reachable.\n",
-		), w.opts.sshHost)
+			"  - Verbinde diesen PC jetzt per Ethernet-Kabel direkt mit dem LAN-Port des %s (nicht WAN), sodass %s erreichbar ist.\n",
+			"  - Connect this PC directly via Ethernet cable to the %s LAN port (not WAN) so %s is reachable.\n",
+		), profile.Model, w.opts.sshHost)
 		fmt.Fprintln(w.stdout, w.tr(
 			"  - Power und Network leuchten dauerhaft; die WLAN-LED bleibt im offiziellen Zwischensystem aus.",
 			"  - Power and Network LEDs stay solid; the Wi-Fi LED stays off in official initramfs.",
@@ -909,7 +943,7 @@ func (w *wizardApp) finish(ctx context.Context, justRebooted bool) error {
 		"OpenWrt %s läuft dauerhaft und UBI ist gesund",
 		"OpenWrt %s is running permanently and UBI is healthy",
 	), report.OpenWrtRelease))
-	if !report.MultiCoreTuningActive {
+	if (report.DeviceID == "" || report.DeviceID == device.MF289F) && !report.MultiCoreTuningActive {
 		install, err := w.confirm(w.tr(
 			"4-Kern-Geschwindigkeits-Fix jetzt aktivieren?",
 			"Enable 4-core IRQ/RPS speed tuning now?",
@@ -959,10 +993,11 @@ func (w *wizardApp) execute(ctx context.Context) error {
 	if err := os.MkdirAll(absWork, 0700); err != nil {
 		return err
 	}
+	profile, _ := device.ByID(w.opts.deviceID)
 	fmt.Fprintf(w.stdout, w.tr(
-		"ZTE MF289F Ver.A(T2) geführter CLI-Modus\nArbeitsordner: %s\n",
-		"ZTE MF289F Ver.A(T2) guided CLI mode\nWorkspace: %s\n",
-	), absWork)
+		"%s geführter CLI-Modus\nArbeitsordner: %s\n",
+		"%s guided CLI mode\nWorkspace: %s\n",
+	), profile.Model, absWork)
 
 	var initRep *fit.InitramfsReport
 	var sysRep *fit.SysupgradeReport
@@ -972,8 +1007,16 @@ func (w *wizardApp) execute(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if _, err := w.prepareBackup(ctx, startStep == 3); err != nil {
+		backupManifest, err := w.prepareBackup(ctx, startStep == 3)
+		if err != nil {
 			return err
+		}
+		backupDeviceID := backupManifest.DeviceID
+		if backupDeviceID == "" {
+			backupDeviceID = device.MF289F
+		}
+		if backupDeviceID != initRep.DeviceID {
+			return fmt.Errorf("backup is for %s, selected images are for %s", backupDeviceID, initRep.DeviceID)
 		}
 		if err := w.runStage1(ctx, initRep, sysRep); err != nil {
 			return err
@@ -1000,6 +1043,7 @@ func cmdWizard(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("wizard", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	opts := wizardOptions{stock: addStockCLIFlags(fs)}
+	fs.StringVar(&opts.deviceID, "device", device.MF289F, "Device profile: mf289f or mf286d")
 	fs.StringVar(&opts.workDir, "workdir", "./mf289f-workspace", "Workspace for images, backups, and logs")
 	fs.StringVar(&opts.fromStep, "from", "images", "Start or resume step: images (1), backup (2), stage1 (3), stage2 (4), postinstall (5)")
 	fs.StringVar(&opts.lang, "lang", "auto", "CLI language: auto, de, or en")
@@ -1023,6 +1067,10 @@ func cmdWizard(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 	opts.lang = lang
+	if _, ok := device.ByID(opts.deviceID); !ok {
+		fmt.Fprintf(stderr, "ERROR: unsupported --device %q (allowed: mf289f, mf286d)\n", opts.deviceID)
+		return 2
+	}
 	if _, err := parseWizardStartStep(opts.fromStep); err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", trLang(lang, "FEHLER", "ERROR"), err)
 		return 2

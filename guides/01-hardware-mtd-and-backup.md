@@ -113,7 +113,7 @@ On macOS, replace `md5sum "$out" | awk '{print $1}'` with `md5 -q "$out"` and `s
 - On running stock firmware, mtd12, mtd13, and mtd19 are mounted YAFFS2 filesystems. Once booted into OpenWrt initramfs, you can optionally capture a quiescent second copy of those partitions or raw OOB dumps with `nanddump -o`.
 - Keep mtd09.bin for 0:ART, mtd10.bin for mac, and mtd12.bin for cfg-param strictly private. They contain device-unique identifiers, MAC addresses, and stock credentials.
 
-## 4. Offline U-Boot 2012.07 and Secure Boot verification
+## 4. Offline U-Boot 2012.07 and stock boot-format verification
 
 Before flashing anything, verify these four items offline from mtd06.bin and mtd17.bin, which `mf289f-flasher audit-backup` automates:
 
@@ -126,10 +126,10 @@ Before flashing anything, verify these four items offline from mtd06.bin and mtd
    Because mtd05, 0:APPSBLENV, is empty 0xff, U-Boot falls back to its compiled default environment:
    `bootcmd=bootipq`, `bootdelay=2`, `baudrate=115200`, `ipaddr=192.168.0.1`, `serverip=192.168.0.22`.
 
-2. Secure Boot status in the stock kernel volume of mtd17.bin:
+2. Stock kernel format in mtd17.bin:
    - When Qualcomm Secure Boot is enabled, DE B08 U-Boot's `do_boot_signedimg()` requires a 40-byte (0x28) MBN header ahead of the FIT image for `bootm 0x84000028` and panics if `scm_call(1, 19, ...)` fails.
-   - When Secure Boot is disabled, the stock kernel volume begins at offset 0x00 with raw unsigned FIT magic 0xd00dfeed.
-   - Confirm this on your own backup. If your unit has a 40-byte MBN header instead of 0xd00dfeed, stop, because Secure Boot may be fused on your hardware batch.
+   - The verified DE B08 stock kernel volume begins at offset 0x00 with raw FIT magic 0xd00dfeed. This establishes the expected boot format, not the SoC fuse or enforcement state by itself.
+   - Confirm the same raw-FIT format on your own backup. If your unit has a different header, stop because the Stage 1 boot-format assumption does not match.
 
 3. FIT hash restriction in U-Boot 2012.07:
    The `fit_image_check_hashes()` routine only supports crc32, sha1, and md5. Any FIT image containing a sha256 hash node fails with an unsupported-hash error and will not boot. Always verify every initramfs and sysupgrade kernel image offline using mf289f-flasher, [scripts/verify_initramfs.sh](../scripts/verify_initramfs.sh), or [scripts/verify_sysupgrade.py](../scripts/verify_sysupgrade.py).

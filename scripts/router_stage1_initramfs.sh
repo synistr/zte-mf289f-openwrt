@@ -1,22 +1,20 @@
 #!/bin/sh
-# On-router Stage-1 OpenWrt initramfs flasher for ZTE MF289F Ver.A(T2) (Vodafone DE B08)
+# On-router Stage-1 OpenWrt initramfs flasher for supported ZTE device profiles.
 #
 # Run this script directly ON the router (from /tmp/) only AFTER:
 #   1. Completing a full verified read-only backup of mtd0..mtd19,
-#   2. Confirming Secure Boot is OFF (raw FIT magic d00dfeed at offset 0 of stock kernel),
+#   2. Confirming the running stock kernel uses raw FIT format (d00dfeed at offset 0),
 #   3. Verifying the OpenWrt initramfs-zImage.itb on your PC with verify_initramfs.sh or mf289f-flasher.
 #
 # What this script touches:
-#   - ONLY UBI volume ubi0_0 ("kernel") inside mtd17.
-#   - NEVER modifies ubi0_1 ("ubi_rootfs"), SPI-NOR (mtd0..mtd7), 0:ART (mtd9), mac (mtd10),
-#     cfg-param (mtd12), or web (mtd16).
+#   - ONLY UBI volume ubi0_0 ("kernel") inside the profile's rootfs MTD.
+#   - NEVER modifies ubi0_1 ("ubi_rootfs"), ART, mac, cfg-param, web, or a raw MTD device.
 #
 # Safety features:
 #   - Default mode is --preflight (100% read-only).
-#   - Enforces mtd9 == "0:ART", mtd10 == "mac", mtd17 == "rootfs" (0x01d00000),
-#     ubi0 attached to mtd17, readable bad_peb_count (warns if > 0 while still
-#     verifying sufficient free LEBs), and raw FIT magic (d00dfeed) on
-#     stock ubi0_0 (blocks Secure-Boot-locked carrier batches before any write).
+#   - Enforces all 20 static MTD names, sizes, and erase sizes for the selected profile,
+#     ubi0 attached to its rootfs MTD, readable bad_peb_count (warns if > 0 while still
+#     verifying sufficient free LEBs), and raw FIT magic (d00dfeed) on stock ubi0_0.
 #   - Backs up running stock ubi0_0 into RAM (/tmp/stock_kernel_backup.bin) and verifies
 #     backup size & FIT magic before resizing.
 #   - Verifies exact byte-for-byte MD5 read-back, upd_marker == 0, corrupted == 0 (up to 3 attempts).
@@ -25,21 +23,21 @@
 
 set -eu
 
-EXPECTED_MTD9_NAME="0:ART"
-EXPECTED_MTD10_NAME="mac"
-EXPECTED_MTD17_NAME="rootfs"
-EXPECTED_MTD17_SIZE="01d00000"
 EXPECTED_LEB_SIZE=126976
 
 MODE="preflight"
 EXPECTED_MD5=""
 IMG_PATH=""
+PROFILE=""
+ROOTFS_MTD=""
+ART_MTD=""
+MAC_MTD=""
 
 usage() {
 	cat <<EOF
 Usage:
-  $0 --preflight --md5 <EXPECTED_MD5> <PATH_TO_INITRAMFS_ITB>
-  $0 --execute   --md5 <EXPECTED_MD5> <PATH_TO_INITRAMFS_ITB>
+  $0 --profile <mf289f|mf286d> --preflight --md5 <EXPECTED_MD5> <PATH_TO_INITRAMFS_ITB>
+  $0 --profile <mf289f|mf286d> --execute   --md5 <EXPECTED_MD5> <PATH_TO_INITRAMFS_ITB>
 EOF
 }
 
@@ -47,6 +45,11 @@ while [ $# -gt 0 ]; do
 	case "$1" in
 		--preflight) MODE="preflight"; shift ;;
 		--execute)   MODE="execute"; shift ;;
+		--profile)
+			[ $# -ge 2 ] || { echo "FAIL: --profile requires a value" >&2; usage >&2; exit 2; }
+			PROFILE="$2"
+			shift 2
+			;;
 		--md5)
 			[ $# -ge 2 ] || { echo "FAIL: --md5 requires a value" >&2; usage >&2; exit 2; }
 			EXPECTED_MD5="$2"
@@ -58,13 +61,67 @@ while [ $# -gt 0 ]; do
 	esac
 done
 
-[ -n "$IMG_PATH" ] && [ -n "$EXPECTED_MD5" ] || { usage >&2; exit 2; }
+[ -n "$PROFILE" ] && [ -n "$IMG_PATH" ] && [ -n "$EXPECTED_MD5" ] || { usage >&2; exit 2; }
 [ -f "$IMG_PATH" ] || { echo "FAIL: Image not found: $IMG_PATH" >&2; exit 10; }
 
-# --- 1. Hardware & MTD safety guards (prevents MF286D inverted-MTD accidents) ---
-grep -q "^mtd9: .*\"${EXPECTED_MTD9_NAME}\"$" /proc/mtd || { echo "FAIL: mtd9 is not ${EXPECTED_MTD9_NAME}" >&2; exit 11; }
-grep -q "^mtd10: .*\"${EXPECTED_MTD10_NAME}\"$" /proc/mtd || { echo "FAIL: mtd10 is not ${EXPECTED_MTD10_NAME}" >&2; exit 12; }
-grep -q "^mtd17: ${EXPECTED_MTD17_SIZE} .*\"${EXPECTED_MTD17_NAME}\"$" /proc/mtd || { echo "FAIL: mtd17 mismatch" >&2; exit 13; }
+# --- 1. Hardware & exact MTD guards ---
+check_mtd() {
+	idx="$1"; size="$2"; erase="$3"; name="$4"
+	grep -q "^mtd${idx}: ${size} ${erase} \"${name}\"$" /proc/mtd || {
+		echo "FAIL: mtd${idx} layout mismatch (expected ${size}/${erase} '${name}')" >&2
+		exit 13
+	}
+}
+
+case "$PROFILE" in
+	mf289f)
+		ROOTFS_MTD=17; ART_MTD=9; MAC_MTD=10
+		check_mtd 0 00040000 00010000 "0:SBL1"
+		check_mtd 1 00020000 00010000 "0:MIBIB"
+		check_mtd 2 00060000 00010000 "0:QSEE"
+		check_mtd 3 00010000 00010000 "0:CDT"
+		check_mtd 4 00010000 00010000 "0:DDRPARAMS"
+		check_mtd 5 00010000 00010000 "0:APPSBLENV"
+		check_mtd 6 000c0000 00010000 "0:APPSBL"
+		check_mtd 7 00050000 00010000 "reserved1"
+		check_mtd 8 000a0000 00020000 "fota-flag"
+		check_mtd 9 00080000 00020000 "0:ART"
+		check_mtd 10 00080000 00020000 "mac"
+		check_mtd 11 000c0000 00020000 "reserved2"
+		check_mtd 12 00400000 00020000 "cfg-param"
+		check_mtd 13 00400000 00020000 "log"
+		check_mtd 14 000a0000 00020000 "oops"
+		check_mtd 15 00500000 00020000 "reserved3"
+		check_mtd 16 00800000 00020000 "web"
+		check_mtd 17 01d00000 00020000 "rootfs"
+		check_mtd 18 01900000 00020000 "data"
+		check_mtd 19 03200000 00020000 "fota"
+		;;
+	mf286d)
+		ROOTFS_MTD=9; ART_MTD=1; MAC_MTD=2
+		check_mtd 0 000a0000 00020000 "fota-flag"
+		check_mtd 1 00080000 00020000 "0:ART"
+		check_mtd 2 00080000 00020000 "mac"
+		check_mtd 3 000c0000 00020000 "reserved2"
+		check_mtd 4 00400000 00020000 "cfg-param"
+		check_mtd 5 00400000 00020000 "log"
+		check_mtd 6 000a0000 00020000 "oops"
+		check_mtd 7 00500000 00020000 "reserved3"
+		check_mtd 8 00800000 00020000 "web"
+		check_mtd 9 01d00000 00020000 "rootfs"
+		check_mtd 10 01900000 00020000 "data"
+		check_mtd 11 03200000 00020000 "fota"
+		check_mtd 12 00040000 00010000 "0:SBL1"
+		check_mtd 13 00020000 00010000 "0:MIBIB"
+		check_mtd 14 00060000 00010000 "0:QSEE"
+		check_mtd 15 00010000 00010000 "0:CDT"
+		check_mtd 16 00010000 00010000 "0:DDRPARAMS"
+		check_mtd 17 00010000 00010000 "0:APPSBLENV"
+		check_mtd 18 000c0000 00010000 "0:APPSBL"
+		check_mtd 19 00050000 00010000 "0:reserved1"
+		;;
+	*) echo "FAIL: unsupported --profile '$PROFILE'" >&2; exit 2 ;;
+esac
 
 for tool in ubinfo ubirsvol ubiupdatevol md5sum head dd sync wc awk hexdump tr sed; do
 	which "$tool" >/dev/null 2>&1 || { echo "FAIL: missing required tool: $tool" >&2; exit 14; }
@@ -85,9 +142,9 @@ IMG_MD5="$(md5sum "$IMG_PATH" | awk '{print $1}')"
 FIT_HEX="$(dd if="$IMG_PATH" bs=4 count=1 2>/dev/null | hexdump -v -e '1/1 "%02x"')"
 [ "$FIT_HEX" = "d00dfeed" ] || { echo "FAIL: invalid FIT magic '$FIT_HEX' (expected d00dfeed)" >&2; exit 16; }
 
-# --- 3. UBI health, mtd17 attachment, Secure Boot & capacity check ---
+# --- 3. UBI health, rootfs attachment, stock FIT format & capacity check ---
 UBI0_MTD="$(cat /sys/class/ubi/ubi0/mtd_num)"
-[ "$UBI0_MTD" = "17" ] || { echo "FAIL: ubi0 is attached to mtd${UBI0_MTD} (expected mtd17)" >&2; exit 26; }
+[ "$UBI0_MTD" = "$ROOTFS_MTD" ] || { echo "FAIL: ubi0 is attached to mtd${UBI0_MTD} (expected mtd${ROOTFS_MTD})" >&2; exit 26; }
 
 LEB_SZ="$(cat /sys/class/ubi/ubi0_0/usable_eb_size)"
 [ "$LEB_SZ" = "$EXPECTED_LEB_SIZE" ] || { echo "FAIL: LEB size $LEB_SZ != $EXPECTED_LEB_SIZE" >&2; exit 17; }
@@ -97,7 +154,7 @@ case "$BAD_PEBS" in
 	*[!0-9]*|"") echo "FAIL: invalid bad_peb_count='$BAD_PEBS'" >&2; exit 18 ;;
 esac
 if [ "$BAD_PEBS" -gt 0 ]; then
-	echo "WARN: ubi0 reports bad_peb_count=${BAD_PEBS} on mtd17 (factory or worn NAND blocks). UBI handles bad blocks automatically as long as free LEBs are sufficient; continuing with warning." >&2
+	echo "WARN: ubi0 reports bad_peb_count=${BAD_PEBS} on mtd${ROOTFS_MTD}. UBI handles bad blocks automatically as long as free LEBs are sufficient; continuing with warning." >&2
 fi
 
 V0_NAME="$(cat /sys/class/ubi/ubi0_0/name)"
@@ -129,17 +186,17 @@ if [ -r /sys/block/mtdblock20/stat ]; then
 	}
 fi
 
-# Confirm running stock ubi0_0 starts with raw FIT magic (0xd00dfeed) -> proves Secure Boot is OFF
+# Confirm running stock ubi0_0 starts with raw FIT magic (0xd00dfeed).
 STOCK_FIT_HEX="$(head -c 4 /dev/ubi0_0 | hexdump -v -e '1/1 "%02x"')"
 [ "$STOCK_FIT_HEX" = "d00dfeed" ] || {
-	echo "FAIL: stock ubi0_0 magic='${STOCK_FIT_HEX}' (expected d00dfeed; Secure Boot / MBN header?)" >&2
+	echo "FAIL: stock ubi0_0 magic='${STOCK_FIT_HEX}' (expected d00dfeed; incompatible stock kernel format)" >&2
 	exit 27
 }
 
 TMP_AVAIL_KB="$(df -k /tmp | awk 'NR==2 {print $4}')"
 [ "$TMP_AVAIL_KB" -ge 20000 ] || { echo "FAIL: /tmp free ${TMP_AVAIL_KB} KiB < 20000 KiB" >&2; exit 25; }
 
-echo "PREFLIGHT_OK: mtd9=${EXPECTED_MTD9_NAME} mtd17=${EXPECTED_MTD17_NAME}(ubi0) stock_fit=${STOCK_FIT_HEX} ubi0_0=kernel(${V0_LEBS} LEBs) ubi0_1=ubi_rootfs(${V1_LEBS} LEBs) avail=${AVAIL_LEBS} LEBs need=${NEED_LEBS} LEBs bad_pebs=${BAD_PEBS} tmp_free=${TMP_AVAIL_KB}KiB"
+echo "PREFLIGHT_OK: device=${PROFILE} art=mtd${ART_MTD} mac=mtd${MAC_MTD} rootfs=mtd${ROOTFS_MTD}(ubi0) stock_fit=${STOCK_FIT_HEX} ubi0_0=kernel(${V0_LEBS} LEBs) ubi0_1=ubi_rootfs(${V1_LEBS} LEBs) avail=${AVAIL_LEBS} LEBs need=${NEED_LEBS} LEBs bad_pebs=${BAD_PEBS} tmp_free=${TMP_AVAIL_KB}KiB"
 
 if [ "$MODE" = "preflight" ]; then
 	echo "Preflight passed (read-only; zero flash writes performed)."

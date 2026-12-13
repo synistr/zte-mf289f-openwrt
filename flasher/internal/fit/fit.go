@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/device"
 )
 
 const (
@@ -29,9 +31,9 @@ const (
 	ExpectedLoadEntry     = uint64(0x80208000)
 	ExpectedDefaultConfig = "config@ap.dk04.1-c1"
 	ExpectedBoardControl  = "BOARD=zte_mf289f"
-	ExpectedLEBSize       = int64(126976)
-	MTD17Size             = int64(0x1D00000) // 30,408,704 bytes (29 MiB)
-	MinMTD17Headroom      = int64(10 * 1024 * 1024)
+	ExpectedLEBSize       = device.ExpectedLEBSize
+	MTD17Size             = device.RootfsSize // Kept for API compatibility.
+	MinMTD17Headroom      = device.MinRootfsHeadroom
 )
 
 var allowedUBootHashes = map[string]bool{
@@ -42,16 +44,19 @@ var allowedUBootHashes = map[string]bool{
 
 // FITImageInfo holds parsed metadata from a U-Boot Flattened Image Tree (FDT/FIT).
 type FITImageInfo struct {
-	DefaultConfig     string   `json:"default_config"`
-	KernelDescription string   `json:"kernel_description,omitempty"`
-	KernelLoads       []string `json:"kernel_loads"`
-	KernelEntries     []string `json:"kernel_entries"`
-	HashAlgos         []string `json:"hash_algos"`
-	HasRamdisk        bool     `json:"has_ramdisk"`
-	RamdiskNodes      []string `json:"ramdisk_nodes,omitempty"`
-	ImageNodes        []string `json:"image_nodes"`
-	TotalFDTSize      uint32   `json:"total_fdt_size"`
-	Warnings          []string `json:"warnings,omitempty"`
+	DefaultConfig         string   `json:"default_config"`
+	KernelDescription     string   `json:"kernel_description,omitempty"`
+	KernelLoads           []string `json:"kernel_loads"`
+	KernelEntries         []string `json:"kernel_entries"`
+	HashAlgos             []string `json:"hash_algos"`
+	HasRamdisk            bool     `json:"has_ramdisk"`
+	RamdiskNodes          []string `json:"ramdisk_nodes,omitempty"`
+	ImageNodes            []string `json:"image_nodes"`
+	DefaultFDT            string   `json:"default_fdt,omitempty"`
+	DeviceTreeModel       string   `json:"device_tree_model,omitempty"`
+	DeviceTreeCompatibles []string `json:"device_tree_compatibles,omitempty"`
+	TotalFDTSize          uint32   `json:"total_fdt_size"`
+	Warnings              []string `json:"warnings,omitempty"`
 }
 
 // InitramfsReport is the complete offline verification result for a Stage-1 initramfs .itb.
@@ -63,6 +68,8 @@ type InitramfsReport struct {
 	SHA256     string       `json:"sha256"`
 	FIT        FITImageInfo `json:"fit"`
 	Warnings   []string     `json:"warnings,omitempty"`
+	DeviceID   string       `json:"device_id"`
+	Board      string       `json:"board"`
 }
 
 // SysupgradeReport is the complete offline verification result for a Stage-2 sysupgrade .bin.
@@ -79,6 +86,7 @@ type SysupgradeReport struct {
 	HeadroomBytes int64        `json:"headroom_bytes"`
 	FIT           FITImageInfo `json:"fit"`
 	Warnings      []string     `json:"warnings,omitempty"`
+	DeviceID      string       `json:"device_id"`
 }
 
 func align4(n int) int {
@@ -142,6 +150,7 @@ func ParseFIT(data []byte) (*FITImageInfo, error) {
 		load     uint64
 		hasEntry bool
 		entry    uint64
+		data     []byte
 	}
 
 	info := &FITImageInfo{TotalFDTSize: totalSize}
@@ -149,6 +158,7 @@ func ParseFIT(data []byte) (*FITImageInfo, error) {
 	hashSet := map[string]bool{}
 	ramdiskSet := map[string]bool{}
 	cfgRamdisk := map[string]string{}
+	cfgFDT := map[string]string{}
 
 	var stack []string
 	pos := 0
@@ -199,8 +209,12 @@ func ParseFIT(data []byte) (*FITImageInfo, error) {
 				return nil, fmt.Errorf("FDT property name: %w", err)
 			}
 
-			// Skip bulky binary payloads immediately (data / value).
+			// Keep references to FIT payloads. The default flat device tree is
+			// parsed after its type and configuration reference are known.
 			if propName == "data" {
+				if len(stack) == 3 && stack[1] == "images" {
+					images[stack[2]].data = propVal
+				}
 				continue
 			}
 
@@ -215,6 +229,9 @@ func ParseFIT(data []byte) (*FITImageInfo, error) {
 					cfgRamdisk[stack[2]] = rd
 					ramdiskSet[rd] = true
 				}
+			}
+			if len(stack) == 3 && stack[1] == "configurations" && propName == "fdt" {
+				cfgFDT[stack[2]] = strings.TrimRight(string(propVal), "\x00")
 			}
 			// /images/<imgName> -> type / description / load / entry
 			if len(stack) == 3 && stack[1] == "images" {
@@ -297,12 +314,118 @@ func ParseFIT(data []byte) (*FITImageInfo, error) {
 	}
 	sort.Strings(info.RamdiskNodes)
 	info.HasRamdisk = len(info.RamdiskNodes) > 0 || cfgRamdisk[info.DefaultConfig] != ""
+	info.DefaultFDT = cfgFDT[info.DefaultConfig]
+	if info.DefaultFDT != "" {
+		im, ok := images[info.DefaultFDT]
+		if !ok || im.imgType != "flat_dt" || len(im.data) == 0 {
+			return nil, fmt.Errorf("default configuration references invalid FDT image %q", info.DefaultFDT)
+		}
+		model, compatibles, err := parseRootIdentity(im.data)
+		if err != nil {
+			return nil, fmt.Errorf("parse embedded device tree %q: %w", info.DefaultFDT, err)
+		}
+		info.DeviceTreeModel = model
+		info.DeviceTreeCompatibles = compatibles
+	}
 
 	return info, nil
 }
 
+func parseRootIdentity(data []byte) (string, []string, error) {
+	if len(data) < 40 || binary.BigEndian.Uint32(data[:4]) != FDTHeaderMagic {
+		return "", nil, errors.New("invalid embedded FDT header")
+	}
+	total := binary.BigEndian.Uint32(data[4:8])
+	offStruct := binary.BigEndian.Uint32(data[8:12])
+	offStrings := binary.BigEndian.Uint32(data[12:16])
+	sizeStrings := binary.BigEndian.Uint32(data[32:36])
+	sizeStruct := binary.BigEndian.Uint32(data[36:40])
+	if total < 40 || uint64(total) > uint64(len(data)) || uint64(offStruct)+uint64(sizeStruct) > uint64(total) || uint64(offStrings)+uint64(sizeStrings) > uint64(total) {
+		return "", nil, errors.New("embedded FDT bounds invalid")
+	}
+	structBuf := data[offStruct : offStruct+sizeStruct]
+	strBuf := data[offStrings : offStrings+sizeStrings]
+	depth, pos := 0, 0
+	var model string
+	var compatibles []string
+	for pos+4 <= len(structBuf) {
+		tok := binary.BigEndian.Uint32(structBuf[pos : pos+4])
+		pos += 4
+		switch tok {
+		case fdtBeginNode:
+			_, next, err := readCString(structBuf, pos)
+			if err != nil {
+				return "", nil, err
+			}
+			pos = align4(next)
+			depth++
+		case fdtEndNode:
+			depth--
+		case fdtProp:
+			if pos+8 > len(structBuf) {
+				return "", nil, errors.New("truncated embedded FDT property")
+			}
+			propLen := int(binary.BigEndian.Uint32(structBuf[pos : pos+4]))
+			nameOff := int(binary.BigEndian.Uint32(structBuf[pos+4 : pos+8]))
+			pos += 8
+			if propLen < 0 || pos+propLen > len(structBuf) {
+				return "", nil, errors.New("embedded FDT property out of bounds")
+			}
+			val := structBuf[pos : pos+propLen]
+			pos = align4(pos + propLen)
+			name, _, err := readCString(strBuf, nameOff)
+			if err != nil {
+				return "", nil, err
+			}
+			if depth == 1 {
+				switch name {
+				case "model":
+					model = strings.TrimRight(string(val), "\x00")
+				case "compatible":
+					for _, compatible := range strings.Split(strings.TrimRight(string(val), "\x00"), "\x00") {
+						if compatible != "" {
+							compatibles = append(compatibles, compatible)
+						}
+					}
+				}
+			}
+		case fdtNop:
+		case fdtEnd:
+			if len(compatibles) == 0 {
+				return "", nil, errors.New("embedded FDT has no root compatible property")
+			}
+			return model, compatibles, nil
+		default:
+			return "", nil, fmt.Errorf("unexpected embedded FDT token 0x%08x", tok)
+		}
+	}
+	return "", nil, errors.New("embedded FDT is missing FDT_END")
+}
+
+func profileFromFIT(info *FITImageInfo) (device.Profile, error) {
+	var found []device.Profile
+	for _, profile := range device.Profiles() {
+		for _, compatible := range info.DeviceTreeCompatibles {
+			if compatible == profile.FITCompatible {
+				found = append(found, profile)
+				break
+			}
+		}
+	}
+	if len(found) != 1 {
+		return device.Profile{}, fmt.Errorf("embedded device tree identifies %v, expected exactly one supported ZTE profile", info.DeviceTreeCompatibles)
+	}
+	return found[0], nil
+}
+
 // ValidateMF289FUBoot enforces Vodafone DE B08 U-Boot 2012.07 compatibility rules on a parsed FIT.
 func ValidateMF289FUBoot(info *FITImageInfo, allowRamdisk bool) error {
+	profile, _ := device.ByID(device.MF289F)
+	return ValidateUBoot(info, profile, allowRamdisk)
+}
+
+// ValidateUBoot enforces the shared IPQ4019 U-Boot constraints and exact DT identity.
+func ValidateUBoot(info *FITImageInfo, profile device.Profile, allowRamdisk bool) error {
 	if info.DefaultConfig != ExpectedDefaultConfig {
 		return fmt.Errorf("unexpected FIT default configuration %q (expected %q)", info.DefaultConfig, ExpectedDefaultConfig)
 	}
@@ -323,14 +446,21 @@ func ValidateMF289FUBoot(info *FITImageInfo, allowRamdisk bool) error {
 		}
 	}
 	if len(unsupported) > 0 {
-		return fmt.Errorf("unsupported FIT hash algorithm(s) %v for DE B08 U-Boot 2012.07 (only crc32/sha1/md5 supported)", unsupported)
+		return fmt.Errorf("unsupported FIT hash algorithm(s) %v for the supported U-Boot 2012.07 builds (only crc32/sha1/md5 supported)", unsupported)
 	}
 	if info.HasRamdisk {
-		msg := "FIT contains an external ramdisk node. DE B08 U-Boot 2012.07 ft_board_setup() can overwrite tail bytes of small ramdisk-1 overlays with its stack. Use the unmodified official OpenWrt initramfs or a Buildroot initramfs without FIT ramdisk-1."
+		msg := "FIT contains an external ramdisk node. The supported U-Boot 2012.07 builds can overwrite tail bytes of small ramdisk-1 overlays with their stack. Use the unmodified official OpenWrt initramfs or a Buildroot initramfs without FIT ramdisk-1."
 		info.Warnings = append(info.Warnings, msg)
 		if !allowRamdisk {
 			return errors.New(msg)
 		}
+	}
+	detected, err := profileFromFIT(info)
+	if err != nil {
+		return err
+	}
+	if detected.ID != profile.ID {
+		return fmt.Errorf("embedded device tree is for %s (%s), expected %s (%s)", detected.Model, detected.OpenWrtBoard, profile.Model, profile.OpenWrtBoard)
 	}
 	return nil
 }
@@ -345,12 +475,16 @@ func VerifyInitramfs(path string, allowRamdisk bool) (*InitramfsReport, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := ValidateMF289FUBoot(info, allowRamdisk); err != nil {
+	profile, err := profileFromFIT(info)
+	if err != nil {
+		return nil, err
+	}
+	if err := ValidateUBoot(info, profile, allowRamdisk); err != nil {
 		return nil, err
 	}
 	sz := int64(len(data))
 	neededLEBs := (sz + ExpectedLEBSize - 1) / ExpectedLEBSize
-	if sz > MTD17Size-MinMTD17Headroom {
+	if sz > device.RootfsSize-device.MinRootfsHeadroom {
 		return nil, fmt.Errorf("initramfs image too large (%d bytes, %d LEBs)", sz, neededLEBs)
 	}
 	m := md5.Sum(data)
@@ -363,7 +497,21 @@ func VerifyInitramfs(path string, allowRamdisk bool) (*InitramfsReport, error) {
 		SHA256:     hex.EncodeToString(s[:]),
 		FIT:        *info,
 		Warnings:   append([]string(nil), info.Warnings...),
+		DeviceID:   profile.ID,
+		Board:      profile.OpenWrtProfile,
 	}, nil
+}
+
+// VerifyInitramfsForProfile also requires one caller-selected device.
+func VerifyInitramfsForProfile(path, profileID string, allowRamdisk bool) (*InitramfsReport, error) {
+	rep, err := VerifyInitramfs(path, allowRamdisk)
+	if err != nil {
+		return nil, err
+	}
+	if rep.DeviceID != profileID {
+		return nil, fmt.Errorf("initramfs is for %s, expected %s", rep.DeviceID, profileID)
+	}
+	return rep, nil
 }
 
 // VerifySysupgrade verifies a Stage-2 squashfs-sysupgrade.bin tar archive offline.
@@ -386,7 +534,11 @@ func VerifySysupgrade(path string) (*SysupgradeReport, error) {
 	}
 
 	tr := tar.NewReader(reader)
-	var controlBytes, kernelBytes, rootBytes []byte
+	type archiveParts struct{ control, kernel, root []byte }
+	parts := make(map[string]*archiveParts)
+	for _, profile := range device.Profiles() {
+		parts[profile.ID] = &archiveParts{}
+	}
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -396,14 +548,26 @@ func VerifySysupgrade(path string) (*SysupgradeReport, error) {
 			return nil, fmt.Errorf("invalid sysupgrade tar archive: %w", err)
 		}
 		name := strings.TrimPrefix(hdr.Name, "./")
-		switch name {
-		case "sysupgrade-zte_mf289f/CONTROL":
-			controlBytes, err = io.ReadAll(tr)
-		case "sysupgrade-zte_mf289f/kernel":
-			kernelBytes, err = io.ReadAll(tr)
-		case "sysupgrade-zte_mf289f/root":
-			rootBytes, err = io.ReadAll(tr)
-		default:
+		matched := false
+		for _, profile := range device.Profiles() {
+			prefix := "sysupgrade-" + profile.OpenWrtProfile + "/"
+			if !strings.HasPrefix(name, prefix) {
+				continue
+			}
+			matched = true
+			switch strings.TrimPrefix(name, prefix) {
+			case "CONTROL":
+				parts[profile.ID].control, err = io.ReadAll(tr)
+			case "kernel":
+				parts[profile.ID].kernel, err = io.ReadAll(tr)
+			case "root":
+				parts[profile.ID].root, err = io.ReadAll(tr)
+			default:
+				matched = false
+			}
+			break
+		}
+		if !matched {
 			continue
 		}
 		if err != nil {
@@ -411,25 +575,36 @@ func VerifySysupgrade(path string) (*SysupgradeReport, error) {
 		}
 	}
 
-	if len(controlBytes) == 0 {
-		return nil, errors.New("missing sysupgrade-zte_mf289f/CONTROL in archive")
+	var profile device.Profile
+	var selected *archiveParts
+	for _, candidate := range device.Profiles() {
+		p := parts[candidate.ID]
+		if len(p.control)+len(p.kernel)+len(p.root) == 0 {
+			continue
+		}
+		if selected != nil {
+			return nil, errors.New("sysupgrade archive contains more than one supported device profile")
+		}
+		profile, selected = candidate, p
 	}
-	if len(kernelBytes) == 0 {
-		return nil, errors.New("missing sysupgrade-zte_mf289f/kernel in archive")
+	if selected == nil {
+		return nil, errors.New("sysupgrade archive contains no supported ZTE profile")
 	}
-	if len(rootBytes) == 0 {
-		return nil, errors.New("missing sysupgrade-zte_mf289f/root in archive")
+	controlBytes, kernelBytes, rootBytes := selected.control, selected.kernel, selected.root
+	prefix := "sysupgrade-" + profile.OpenWrtProfile
+	if len(controlBytes) == 0 || len(kernelBytes) == 0 || len(rootBytes) == 0 {
+		return nil, fmt.Errorf("incomplete %s archive (CONTROL=%v kernel=%v root=%v)", prefix, len(controlBytes) > 0, len(kernelBytes) > 0, len(rootBytes) > 0)
 	}
 
 	boardOK := false
 	for _, line := range strings.Split(strings.ReplaceAll(string(controlBytes), "\r\n", "\n"), "\n") {
-		if strings.TrimSpace(line) == ExpectedBoardControl {
+		if strings.TrimSpace(line) == "BOARD="+profile.OpenWrtProfile {
 			boardOK = true
 			break
 		}
 	}
 	if !boardOK {
-		return nil, fmt.Errorf("CONTROL board mismatch (expected %q, got %q)", ExpectedBoardControl, strings.TrimSpace(string(controlBytes)))
+		return nil, fmt.Errorf("CONTROL board mismatch (expected %q, got %q)", "BOARD="+profile.OpenWrtProfile, strings.TrimSpace(string(controlBytes)))
 	}
 
 	if len(rootBytes) < 4 || string(rootBytes[:4]) != "hsqs" {
@@ -440,13 +615,13 @@ func VerifySysupgrade(path string) (*SysupgradeReport, error) {
 	if err != nil {
 		return nil, fmt.Errorf("sysupgrade kernel FIT invalid: %w", err)
 	}
-	if err := ValidateMF289FUBoot(fitInfo, false); err != nil {
-		return nil, fmt.Errorf("sysupgrade kernel incompatible with DE B08 U-Boot: %w", err)
+	if err := ValidateUBoot(fitInfo, profile, false); err != nil {
+		return nil, fmt.Errorf("sysupgrade kernel incompatible with %s U-Boot: %w", profile.Model, err)
 	}
 
-	headroom := MTD17Size - int64(len(kernelBytes)+len(rootBytes))
-	if headroom < MinMTD17Headroom {
-		return nil, fmt.Errorf("insufficient mtd17 headroom: %d bytes remaining (need >= %d)", headroom, MinMTD17Headroom)
+	headroom := device.RootfsSize - int64(len(kernelBytes)+len(rootBytes))
+	if headroom < device.MinRootfsHeadroom {
+		return nil, fmt.Errorf("insufficient rootfs headroom: %d bytes remaining (need >= %d)", headroom, device.MinRootfsHeadroom)
 	}
 
 	kMD5 := md5.Sum(kernelBytes)
@@ -457,7 +632,8 @@ func VerifySysupgrade(path string) (*SysupgradeReport, error) {
 		Size:          int64(len(raw)),
 		MD5:           hex.EncodeToString(imgMD5[:]),
 		SHA256:        hex.EncodeToString(imgSHA[:]),
-		Board:         "zte_mf289f",
+		Board:         profile.OpenWrtProfile,
+		DeviceID:      profile.ID,
 		KernelSize:    int64(len(kernelBytes)),
 		KernelMD5:     hex.EncodeToString(kMD5[:]),
 		RootSize:      int64(len(rootBytes)),
@@ -468,8 +644,22 @@ func VerifySysupgrade(path string) (*SysupgradeReport, error) {
 	}, nil
 }
 
+// VerifySysupgradeForProfile also requires one caller-selected device.
+func VerifySysupgradeForProfile(path, profileID string) (*SysupgradeReport, error) {
+	rep, err := VerifySysupgrade(path)
+	if err != nil {
+		return nil, err
+	}
+	if rep.DeviceID != profileID {
+		return nil, fmt.Errorf("sysupgrade is for %s, expected %s", rep.DeviceID, profileID)
+	}
+	return rep, nil
+}
+
 // BackupAuditReport summarizes offline bootloader, ART calibration, and UBI/FIT checks on a saved backup.
 type BackupAuditReport struct {
+	DeviceID        string   `json:"device_id"`
+	RootfsMTD       int      `json:"rootfs_mtd"`
 	UBootBanner     string   `json:"uboot_banner"`
 	IsUBoot201207   bool     `json:"is_uboot_2012_07"`
 	IsVodafoneDE    bool     `json:"is_vodafone_de"`
@@ -478,6 +668,8 @@ type BackupAuditReport struct {
 	HardwareVariant string   `json:"hardware_variant"` // "Ver.A(T2)", "Ver.A(T1)", or "unknown"
 	MTD17HasUBI     bool     `json:"mtd17_has_ubi"`
 	MTD17HasRawFIT  bool     `json:"mtd17_has_raw_fit"`
+	RootfsHasUBI    bool     `json:"rootfs_has_ubi"`
+	RootfsHasRawFIT bool     `json:"rootfs_has_raw_fit"`
 	Warnings        []string `json:"warnings,omitempty"`
 }
 
@@ -503,86 +695,106 @@ func extractPrintableBanner(data []byte, prefix []byte) string {
 	return strings.TrimSpace(string(data[idx:end]))
 }
 
-// AuditBackupBytes inspects raw mtd06 (0:APPSBL), mtd09 (0:ART), and mtd17 (rootfs) dumps offline.
-func AuditBackupBytes(mtd06, mtd09, mtd17 []byte) (*BackupAuditReport, error) {
-	rep := &BackupAuditReport{HardwareVariant: "unknown"}
+// AuditBackupBytesForProfile inspects the profile's raw U-Boot, ART, and rootfs dumps offline.
+func AuditBackupBytesForProfile(profile device.Profile, uboot, art, rootfs []byte) (*BackupAuditReport, error) {
+	rep := &BackupAuditReport{DeviceID: profile.ID, RootfsMTD: profile.RootfsMTD, HardwareVariant: "unknown"}
 
-	if len(mtd06) != 786432 {
-		return nil, fmt.Errorf("mtd06.bin size mismatch: got %d bytes, expected 786432", len(mtd06))
+	if len(uboot) != 786432 {
+		return nil, fmt.Errorf("mtd%02d.bin size mismatch: got %d bytes, expected 786432", profile.UBootMTD, len(uboot))
 	}
-	if len(mtd09) != 524288 {
-		return nil, fmt.Errorf("mtd09.bin size mismatch: got %d bytes, expected 524288", len(mtd09))
+	if len(art) != 524288 {
+		return nil, fmt.Errorf("mtd%02d.bin size mismatch: got %d bytes, expected 524288", profile.ARTMTD, len(art))
 	}
-	if len(mtd17) != int(MTD17Size) {
-		return nil, fmt.Errorf("mtd17.bin size mismatch: got %d bytes, expected %d", len(mtd17), MTD17Size)
+	if len(rootfs) != int(device.RootfsSize) {
+		return nil, fmt.Errorf("mtd%02d.bin size mismatch: got %d bytes, expected %d", profile.RootfsMTD, len(rootfs), device.RootfsSize)
 	}
 
-	rep.UBootBanner = extractPrintableBanner(mtd06, []byte("U-Boot 2012.07"))
+	rep.UBootBanner = extractPrintableBanner(uboot, []byte("U-Boot 2012.07"))
 	if rep.UBootBanner == "" {
-		rep.UBootBanner = extractPrintableBanner(mtd06, []byte("U-Boot "))
+		rep.UBootBanner = extractPrintableBanner(uboot, []byte("U-Boot "))
 	}
-	rep.IsUBoot201207 = bytes.Contains(mtd06, []byte("U-Boot 2012.07"))
-	rep.IsVodafoneDE = bytes.Contains(mtd06, []byte("VDFDE_CPE"))
-	rep.HasBootIPQ = bytes.Contains(mtd06, []byte("bootipq"))
+	rep.IsUBoot201207 = bytes.Contains(uboot, []byte("U-Boot 2012.07"))
+	rep.IsVodafoneDE = bytes.Contains(uboot, []byte("VDFDE_CPE"))
+	rep.HasBootIPQ = bytes.Contains(uboot, []byte("bootipq"))
 
 	if !rep.IsUBoot201207 {
-		rep.Warnings = append(rep.Warnings, "U-Boot 2012.07 banner not detected in mtd06.bin — verify bootloader compatibility before flashing.")
+		rep.Warnings = append(rep.Warnings, fmt.Sprintf("U-Boot 2012.07 banner not detected in mtd%02d.bin — verify bootloader compatibility before flashing.", profile.UBootMTD))
 	}
-	if !rep.IsVodafoneDE {
-		rep.Warnings = append(rep.Warnings, "Vodafone DE build marker (VDFDE_CPE) not found in mtd06.bin — non-DE regional firmwares may differ.")
+	if profile.ID == device.MF289F && !rep.IsVodafoneDE {
+		rep.Warnings = append(rep.Warnings, fmt.Sprintf("Vodafone DE build marker (VDFDE_CPE) not found in mtd%02d.bin — non-DE regional firmwares may differ.", profile.UBootMTD))
 	}
 
-	art2gPopulated := !isAllFF(mtd09[0x1000 : 0x1000+256])
-	art5gPopulated := !isAllFF(mtd09[0x5000 : 0x5000+256])
-	artPciePopulated := !isAllFF(mtd09[0x9000 : 0x9000+256])
+	art2gPopulated := !isAllFF(art[0x1000 : 0x1000+256])
+	art5gPopulated := !isAllFF(art[0x5000 : 0x5000+256])
+	artPciePopulated := !isAllFF(art[0x9000 : 0x9000+256])
 	rep.ARTValid = art2gPopulated && art5gPopulated
 	if !rep.ARTValid {
-		return nil, errors.New("mtd09.bin (0:ART) appears blank or invalid at Wi-Fi calibration offsets 0x1000/0x5000")
+		return nil, fmt.Errorf("mtd%02d.bin (0:ART) appears blank or invalid at Wi-Fi calibration offsets 0x1000/0x5000", profile.ARTMTD)
 	}
-	if artPciePopulated {
+	if profile.ID == device.MF286D {
+		rep.HardwareVariant = "MF286D"
+	} else if artPciePopulated {
 		rep.HardwareVariant = "Ver.A(T1)"
 	} else {
 		rep.HardwareVariant = "Ver.A(T2)"
 	}
 
-	rep.MTD17HasUBI = bytes.Contains(mtd17[:min(len(mtd17), 512*1024)], []byte("UBI#"))
+	rep.RootfsHasUBI = bytes.Contains(rootfs[:min(len(rootfs), 512*1024)], []byte("UBI#"))
 	fitMagic := []byte{0xd0, 0x0d, 0xfe, 0xed}
-	rep.MTD17HasRawFIT = bytes.Contains(mtd17[:min(len(mtd17), 2*1024*1024)], fitMagic)
-	if !rep.MTD17HasRawFIT {
-		// UBI wear-leveling can place LEB 0 of ubi0_0 anywhere in mtd17.
+	rep.RootfsHasRawFIT = bytes.Contains(rootfs[:min(len(rootfs), 2*1024*1024)], fitMagic)
+	if !rep.RootfsHasRawFIT {
+		// UBI wear-leveling can place LEB 0 of ubi0_0 anywhere in rootfs.
 		// On 128 KiB PEB / 2 KiB page SPI-NAND, UBI LEB data starts at PEB offset 0x1000.
 		const pebSize = 131072
 		const lebDataOff = 4096
-		for off := lebDataOff; off+4 <= len(mtd17); off += pebSize {
-			if bytes.Equal(mtd17[off:off+4], fitMagic) {
-				rep.MTD17HasRawFIT = true
+		for off := lebDataOff; off+4 <= len(rootfs); off += pebSize {
+			if bytes.Equal(rootfs[off:off+4], fitMagic) {
+				rep.RootfsHasRawFIT = true
 				break
 			}
 		}
 	}
-	if !rep.MTD17HasUBI {
-		return nil, errors.New("mtd17.bin does not contain a UBI# header")
+	// Legacy fields remain aliases for callers and v1 manifests.
+	rep.MTD17HasUBI = rep.RootfsHasUBI
+	rep.MTD17HasRawFIT = rep.RootfsHasRawFIT
+	if !rep.RootfsHasUBI {
+		return nil, fmt.Errorf("mtd%02d.bin does not contain a UBI# header", profile.RootfsMTD)
 	}
-	if !rep.MTD17HasRawFIT {
-		rep.Warnings = append(rep.Warnings, "Raw unsigned FIT magic (0xd00dfeed) not found in mtd17.bin — confirm Secure Boot is OFF on live ubi0_0 before Stage 1.")
+	if !rep.RootfsHasRawFIT {
+		rep.Warnings = append(rep.Warnings, fmt.Sprintf("Raw FIT magic (0xd00dfeed) not found in mtd%02d.bin — confirm the live stock ubi0_0 format before Stage 1.", profile.RootfsMTD))
 	}
 
 	return rep, nil
 }
 
-// AuditBackupDir reads mtd06.bin, mtd09.bin, and mtd17.bin from dir and runs offline checks.
+// AuditBackupBytes preserves the original MF289F API.
+func AuditBackupBytes(mtd06, mtd09, mtd17 []byte) (*BackupAuditReport, error) {
+	profile, _ := device.ByID(device.MF289F)
+	return AuditBackupBytesForProfile(profile, mtd06, mtd09, mtd17)
+}
+
+// AuditBackupDirForProfile reads the role partitions selected by profile.
+func AuditBackupDirForProfile(dir string, profile device.Profile) (*BackupAuditReport, error) {
+	ubootFile := fmt.Sprintf("mtd%02d.bin", profile.UBootMTD)
+	artFile := fmt.Sprintf("mtd%02d.bin", profile.ARTMTD)
+	rootfsFile := fmt.Sprintf("mtd%02d.bin", profile.RootfsMTD)
+	uboot, err := os.ReadFile(filepath.Join(dir, ubootFile))
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", ubootFile, err)
+	}
+	art, err := os.ReadFile(filepath.Join(dir, artFile))
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", artFile, err)
+	}
+	rootfs, err := os.ReadFile(filepath.Join(dir, rootfsFile))
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", rootfsFile, err)
+	}
+	return AuditBackupBytesForProfile(profile, uboot, art, rootfs)
+}
+
+// AuditBackupDir preserves the original MF289F API.
 func AuditBackupDir(dir string) (*BackupAuditReport, error) {
-	m6, err := os.ReadFile(filepath.Join(dir, "mtd06.bin"))
-	if err != nil {
-		return nil, fmt.Errorf("read mtd06.bin: %w", err)
-	}
-	m9, err := os.ReadFile(filepath.Join(dir, "mtd09.bin"))
-	if err != nil {
-		return nil, fmt.Errorf("read mtd09.bin: %w", err)
-	}
-	m17, err := os.ReadFile(filepath.Join(dir, "mtd17.bin"))
-	if err != nil {
-		return nil, fmt.Errorf("read mtd17.bin: %w", err)
-	}
-	return AuditBackupBytes(m6, m9, m17)
+	profile, _ := device.ByID(device.MF289F)
+	return AuditBackupDirForProfile(dir, profile)
 }

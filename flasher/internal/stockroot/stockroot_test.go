@@ -255,6 +255,19 @@ func TestProbeAllowsUntestedFirmwareWithFlag(t *testing.T) {
 	}
 }
 
+func TestProbeRecognizesNordicMF286DB14(t *testing.T) {
+	fake := startFakeChkSvr(t, SupportedMF286DFirmware, func(script string) ([]byte, int, error) {
+		return []byte("uid=0(root) gid=0(root)\n"), 0, nil
+	})
+	rep, err := testClient(fake.port).Probe(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rep.VerifiedFirmware || rep.DeviceID != "mf286d" || rep.Firmware != SupportedMF286DFirmware {
+		t.Fatalf("unexpected MF286D probe: %+v", rep)
+	}
+}
+
 func TestProbeAcceptsVodafoneITB10(t *testing.T) {
 	const itB10 = "CR_VDFITMF289F1V1.0.0B10"
 	fake := startFakeChkSvr(t, itB10, func(script string) ([]byte, int, error) {

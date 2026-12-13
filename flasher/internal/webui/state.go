@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/backup"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/device"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/fit"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stage1"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stage2"
@@ -18,7 +19,7 @@ import (
 )
 
 const (
-	AppVersion  = "1.0.3"
+	AppVersion  = "1.1.0"
 	maxLogLines = 2000
 )
 
@@ -247,25 +248,45 @@ func (s *AppState) savePersistedLocked() {
 func (s *AppState) computeGatesLocked() Gates {
 	g := Gates{}
 	g.StockRootReady = s.stockRoot != nil && s.stockRoot.Root
-	g.ImagesReady = s.initramfs != nil && s.sysupgrade != nil
+	g.ImagesReady = s.initramfs != nil && s.sysupgrade != nil &&
+		s.initramfs.DeviceID == s.sysupgrade.DeviceID
+	backupDeviceID := ""
+	if s.backupManifest != nil {
+		backupDeviceID = s.backupManifest.DeviceID
+		if backupDeviceID == "" {
+			backupDeviceID = device.MF289F
+		}
+	}
+	backupDeviceMatches := s.backupManifest != nil && s.initramfs != nil && backupDeviceID == s.initramfs.DeviceID
+	rootfsAuditOK := s.backupManifest != nil && s.backupManifest.Audit != nil &&
+		(s.backupManifest.Audit.RootfsHasUBI ||
+			backupDeviceID == device.MF289F && s.backupManifest.Audit.MTD17HasUBI)
 	g.BackupReady = s.backupManifest != nil &&
 		s.backupManifest.Verified &&
 		s.backupManifest.Audit != nil &&
 		s.backupManifest.Audit.ARTValid &&
-		s.backupManifest.Audit.MTD17HasUBI
+		rootfsAuditOK && backupDeviceMatches
 	g.CriticalRollbackHold = s.stage1Execute != nil && s.stage1Execute.DoNotReboot
 	g.Stage1PreflightReady = s.initramfs != nil && g.BackupReady && !g.CriticalRollbackHold
+	preflightDeviceMatches := s.stage1Preflight != nil && s.initramfs != nil &&
+		(s.stage1Preflight.DeviceID == s.initramfs.DeviceID || s.stage1Preflight.DeviceID == "" && s.initramfs.DeviceID == device.MF289F)
 	g.Stage1ExecuteReady = g.ImagesReady &&
 		g.BackupReady &&
 		!g.CriticalRollbackHold &&
 		s.stage1Preflight != nil &&
 		s.stage1Preflight.Status == stage1.StatusPreflightOK &&
-		s.stage1Preflight.ImageMD5 == s.initramfs.MD5
-	g.Stage1Complete = s.stage1Execute != nil && s.stage1Execute.Status == stage1.StatusStage1VerifiedOK
+		s.stage1Preflight.ImageMD5 == s.initramfs.MD5 &&
+		preflightDeviceMatches
+	executeDeviceMatches := s.stage1Execute != nil && s.initramfs != nil &&
+		(s.stage1Execute.DeviceID == s.initramfs.DeviceID || s.stage1Execute.DeviceID == "" && s.initramfs.DeviceID == device.MF289F)
+	g.Stage1Complete = s.stage1Execute != nil &&
+		s.stage1Execute.Status == stage1.StatusStage1VerifiedOK &&
+		executeDeviceMatches
 	g.Stage2FlashReady = s.sysupgrade != nil &&
 		!g.CriticalRollbackHold &&
 		s.stage2Inspect != nil &&
-		s.stage2Inspect.ReadyForStage2
+		s.stage2Inspect.ReadyForStage2 &&
+		s.stage2Inspect.DeviceID == s.sysupgrade.DeviceID
 	return g
 }
 

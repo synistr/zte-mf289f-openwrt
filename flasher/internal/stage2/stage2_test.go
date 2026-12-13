@@ -1,11 +1,9 @@
 package stage2
 
 import (
-	"archive/tar"
 	"bytes"
 	"context"
 	"crypto/md5"
-	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -16,103 +14,32 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/fit"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/device"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/testdata"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/transport"
 )
 
-func writeValidSysupgradeFixture(t *testing.T) string {
+func mustDeviceProfile(t *testing.T, id string) device.Profile {
 	t.Helper()
-	const (
-		fdtBeginNode = uint32(1)
-		fdtEndNode   = uint32(2)
-		fdtProp      = uint32(3)
-		fdtEnd       = uint32(9)
-	)
-	var strBuf bytes.Buffer
-	strOff := func(s string) uint32 {
-		off := uint32(strBuf.Len())
-		strBuf.WriteString(s)
-		strBuf.WriteByte(0)
-		return off
+	profile, ok := device.ByID(id)
+	if !ok {
+		t.Fatalf("missing device profile %s", id)
 	}
-	var st bytes.Buffer
-	writeU32 := func(v uint32) { _ = binary.Write(&st, binary.BigEndian, v) }
-	pad4 := func() {
-		for st.Len()%4 != 0 {
-			st.WriteByte(0)
-		}
-	}
-	begin := func(name string) {
-		writeU32(fdtBeginNode)
-		st.WriteString(name)
-		st.WriteByte(0)
-		pad4()
-	}
-	end := func() { writeU32(fdtEndNode) }
-	propStr := func(name, val string) {
-		b := append([]byte(val), 0)
-		writeU32(fdtProp)
-		writeU32(uint32(len(b)))
-		writeU32(strOff(name))
-		st.Write(b)
-		pad4()
-	}
-	propU32 := func(name string, val uint32) {
-		writeU32(fdtProp)
-		writeU32(4)
-		writeU32(strOff(name))
-		writeU32(val)
-	}
-	begin("")
-	begin("images")
-	begin("kernel-1")
-	propStr("description", "ARM OpenWrt Linux-6.6.144")
-	propStr("type", "kernel")
-	propU32("load", uint32(fit.ExpectedLoadEntry))
-	propU32("entry", uint32(fit.ExpectedLoadEntry))
-	begin("hash-1")
-	propStr("algo", "sha1")
-	end()
-	end()
-	end()
-	begin("configurations")
-	propStr("default", fit.ExpectedDefaultConfig)
-	begin(fit.ExpectedDefaultConfig)
-	propStr("kernel", "kernel-1")
-	end()
-	end()
-	end()
-	writeU32(fdtEnd)
+	return profile
+}
 
-	offStruct := uint32(40)
-	sizeStruct := uint32(st.Len())
-	offStrings := offStruct + sizeStruct
-	sizeStrings := uint32(strBuf.Len())
-	totalSize := offStrings + sizeStrings
-	var khdr bytes.Buffer
-	for _, v := range []uint32{
-		fit.FDTHeaderMagic, totalSize, offStruct, offStrings, 40, 17, 16, 0, sizeStrings, sizeStruct,
-	} {
-		_ = binary.Write(&khdr, binary.BigEndian, v)
-	}
-	khdr.Write(st.Bytes())
-	khdr.Write(strBuf.Bytes())
+func writeValidSysupgradeFixture(t *testing.T) string {
+	return writeSysupgradeFixtureForDevice(t, device.MF289F)
+}
 
-	root := append([]byte("hsqs"), make([]byte, 4096)...)
-	var tarBuf bytes.Buffer
-	tw := tar.NewWriter(&tarBuf)
-	add := func(n string, d []byte) {
-		_ = tw.WriteHeader(&tar.Header{Name: n, Mode: 0644, Size: int64(len(d))})
-		_, _ = tw.Write(d)
-	}
-	add("sysupgrade-zte_mf289f/CONTROL", []byte("BOARD=zte_mf289f\n"))
-	add("sysupgrade-zte_mf289f/kernel", khdr.Bytes())
-	add("sysupgrade-zte_mf289f/root", root)
-	_ = tw.Close()
+func writeSysupgradeFixtureForDevice(t *testing.T, deviceID string) string {
+	t.Helper()
+	profile := mustDeviceProfile(t, deviceID)
+	kernel := testdata.BuildFIT(profile.OpenWrtProfile, profile.FITCompatible, profile.Model, "ARM OpenWrt Linux-6.6.144", "sha1", false)
+	tarBuf := testdata.BuildSysupgrade(profile.OpenWrtProfile, kernel)
 
 	p := filepath.Join(t.TempDir(), "openwrt-24.10.8-sysupgrade.bin")
-	if err := os.WriteFile(p, tarBuf.Bytes(), 0600); err != nil {
+	if err := os.WriteFile(p, tarBuf, 0600); err != nil {
 		t.Fatal(err)
 	}
 	return p
@@ -124,6 +51,8 @@ type fakeRouter struct {
 	mounts          string
 	procMTD         string
 	boardName       string
+	rootfsMTD       int
+	modemUSB        string
 	editUBI         func(string) string
 	imageCheck      *transport.ShellResult
 	failRemoval     bool
@@ -150,11 +79,22 @@ DISTRIB_TAINTS=''
 		mounts:          "tmpfs / tmpfs rw 0 0\ntmpfs /tmp tmpfs rw 0 0\n",
 		procMTD:         testdata.OpenWrtMTD,
 		boardName:       "zte,mf289f",
+		rootfsMTD:       17,
+		modemUSB:        "19d2:1432",
 		badPEBs:         0,
 		hasStockRootfs:  true,
 		disconnectFlash: true,
 		uploaded:        map[string][]byte{},
 	}
+}
+
+func newMF286DInitramfsRouter() *fakeRouter {
+	r := newInitramfsRouter()
+	r.boardName = "zte,mf286d"
+	r.rootfsMTD = 9
+	r.modemUSB = "19d2:1485"
+	r.procMTD = testdata.MF286DOpenWrtMTD
+	return r
 }
 
 func (f *fakeRouter) Mode() string { return "mock-ssh" }
@@ -186,16 +126,16 @@ func (f *fakeRouter) Run(ctx context.Context, cmd string) (*transport.ShellResul
 	switch {
 	case strings.Contains(cmd, "===UNAME===") && strings.Contains(cmd, "===RADIOS==="):
 		out := fmt.Sprintf(
-			"===UNAME===\n%s\n===RELEASE===\n%s\n===BOARD===\n%s\n===MOUNTS===\n%s\n===TMPFREE===\n110000\n===MTD===\n%s\n===RADIOS===\nphy0\nphy1\n===MODEM===\n/dev/cdc-wdm0\n/dev/ttyUSB0\n===USBID===\n19d2:1432\n===DMESG===\nath10k_ahb ok\n",
-			f.uname, f.release, f.boardName, f.mounts, f.procMTD,
+			"===UNAME===\n%s\n===RELEASE===\n%s\n===BOARD===\n%s\n===MOUNTS===\n%s\n===TMPFREE===\n110000\n===MTD===\n%s\n===RADIOS===\nphy0\nphy1\n===MODEM===\n/dev/cdc-wdm0\n/dev/ttyUSB0\n===USBID===\n%s\n===DMESG===\nath10k_ahb ok\n",
+			f.uname, f.release, f.boardName, f.mounts, f.procMTD, f.modemUSB,
 		)
 		return &transport.ShellResult{ExitCode: 0, Stdout: out}, nil
 
 	case strings.Contains(cmd, "===UNAME===") && strings.Contains(cmd, "===OVERLAY==="):
 		wifiJSON := `{"radio0":{"up":true,"config":{"band":"2g","channel":"1","country":"DE"},"interfaces":[{"config":{"ssid":"MF289F-OpenWrt-2G"}}]},"radio1":{"up":true,"config":{"band":"5g","channel":"36","country":"DE"},"interfaces":[{"config":{"ssid":"MF289F-OpenWrt-5G"}}]}}`
 		out := fmt.Sprintf(
-			"===UNAME===\n%s\n===RELEASE===\n%s\n===MOUNTS===\n%s\n===MTD===\n%s\n===OVERLAY===\n/dev/ubi0_2 13.3M 0.7M 12.6M 5%% /overlay\n===WIFI===\n%s\n===MODEM===\n/dev/cdc-wdm0\n/dev/ttyUSB0\n===TUNING===\nflow=1\nirq=1\n===CRASHES===\n",
-			f.uname, f.release, f.mounts, f.procMTD, wifiJSON,
+			"===UNAME===\n%s\n===BOARD===\n%s\n===RELEASE===\n%s\n===MOUNTS===\n%s\n===MTD===\n%s\n===OVERLAY===\n/dev/ubi0_2 13.3M 0.7M 12.6M 5%% /overlay\n===WIFI===\n%s\n===MODEM===\n/dev/cdc-wdm0\n/dev/ttyUSB0\n===TUNING===\nflow=1\nirq=1\n===CRASHES===\n",
+			f.uname, f.boardName, f.release, f.mounts, f.procMTD, wifiJSON,
 		)
 		return &transport.ShellResult{ExitCode: 0, Stdout: out}, nil
 
@@ -216,7 +156,7 @@ func (f *fakeRouter) Run(ctx context.Context, cmd string) (*transport.ShellResul
 				avail = 148
 			}
 		}
-		out := fmt.Sprintf("MTD_NUM=17\nBAD_PEBS=%d\nAVAIL_LEBS=%d\nEB_SIZE=126976\nVOL_COUNT=%d\n%s===UBINFO===\nubi0 ok\n", f.badPEBs, avail, strings.Count(vols.String(), "VOL="), vols.String())
+		out := fmt.Sprintf("MTD_NUM=%d\nBAD_PEBS=%d\nAVAIL_LEBS=%d\nEB_SIZE=126976\nVOL_COUNT=%d\n%s===UBINFO===\nubi0 ok\n", f.rootfsMTD, f.badPEBs, avail, strings.Count(vols.String(), "VOL="), vols.String())
 		if f.editUBI != nil {
 			out = f.editUBI(out)
 		}
@@ -237,7 +177,7 @@ func (f *fakeRouter) Run(ctx context.Context, cmd string) (*transport.ShellResul
 		if f.imageCheck != nil {
 			return f.imageCheck, nil
 		}
-		return &transport.ShellResult{Stdout: "MF289F_IMAGE_OK\n"}, nil
+		return &transport.ShellResult{Stdout: "DEVICE_IMAGE_OK\n"}, nil
 
 	case cmd == "ubirmvol /dev/ubi0 -N ubi_rootfs":
 		f.steps = append(f.steps, "remove")
@@ -353,6 +293,34 @@ func TestInspectInitramfsAndSafetyBlocks(t *testing.T) {
 	}
 }
 
+func TestMF286DInspectAndSysupgradeProfile(t *testing.T) {
+	r := newMF286DInitramfsRouter()
+	rep, err := InspectInitramfs(t.Context(), r, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rep.ReadyForStage2 || rep.DeviceID != device.MF286D || rep.RootfsMTD != 9 || !rep.UBI0OnRootfs || rep.UBI0OnMTD17 || !rep.ModemUSBMatch {
+		t.Fatalf("unexpected MF286D inspection: %+v", rep)
+	}
+
+	result, err := ExecuteSysupgrade(t.Context(), r, writeSysupgradeFixtureForDevice(t, device.MF286D), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.RemovedStockVol || !result.TestPassed || !result.FlashInitiated {
+		t.Fatalf("unexpected MF286D sysupgrade result: %+v", result)
+	}
+
+	mismatchRouter := newMF286DInitramfsRouter()
+	_, err = ExecuteSysupgrade(t.Context(), mismatchRouter, writeValidSysupgradeFixture(t), nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "sysupgrade is for mf289f but running initramfs is mf286d") {
+		t.Fatalf("expected cross-model image rejection, got %v", err)
+	}
+	if !mismatchRouter.hasStockRootfs || slices.Contains(mismatchRouter.steps, "md5") || slices.Contains(mismatchRouter.steps, "remove") {
+		t.Fatalf("cross-model rejection advanced too far: %v", mismatchRouter.steps)
+	}
+}
+
 // Run the actual shell guard with stand-ins for the OpenWrt libraries. Either
 // fwtool failure must stop the script before it emits the success marker.
 func TestUploadedImageGuard(t *testing.T) {
@@ -378,7 +346,7 @@ fwtool_check_image() {
 		". /lib/functions/system.sh", "",
 		". /usr/share/libubox/jshn.sh", "",
 		"/usr/libexec/validate_firmware_image", `"$VALIDATOR"`,
-	).Replace(checkUploadedImage)
+	).Replace(checkUploadedImage(mustDeviceProfile(t, device.MF289F)))
 	for _, tc := range []struct{ fail, wantError string }{
 		{"validator", "validator unavailable"},
 		{"signature", "signature check failed"},
@@ -397,7 +365,7 @@ fwtool_check_image() {
 			cmd.Stderr = &stderr
 			out, err := cmd.Output()
 			if tc.wantError == "" {
-				if err != nil || strings.TrimSpace(string(out)) != "MF289F_IMAGE_OK" {
+				if err != nil || strings.TrimSpace(string(out)) != "DEVICE_IMAGE_OK" {
 					t.Fatalf("check failed: %v, stdout=%q, stderr=%q", err, out, stderr.String())
 				}
 			} else if err == nil || len(out) != 0 || !strings.Contains(stderr.String(), tc.wantError) {
@@ -439,7 +407,7 @@ func TestStage2PreservesStockOnPreflightError(t *testing.T) {
 		modify func(*fakeRouter)
 		want   string
 	}{
-		{"wrong board", func(r *fakeRouter) { r.boardName = "zte,mf286d" }, "zte,mf286d"},
+		{"wrong board", func(r *fakeRouter) { r.boardName = "zte,mf286d" }, "MTD guard failed"},
 		{"missing mounts", func(r *fakeRouter) { r.mounts = "" }, "initramfs root"},
 		{"flash root", func(r *fakeRouter) { r.mounts = "/dev/root / squashfs ro 0 0\n" }, "initramfs root"},
 		{"corrupt upload", func(r *fakeRouter) { r.corruptUpload = true }, "MD5 mismatch"},

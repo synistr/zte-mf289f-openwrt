@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -14,93 +13,18 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/fit"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/testdata"
 )
 
 func buildValidTestFIT(kernelDesc, hashAlgo string) []byte {
-	const (
-		fdtBeginNode = uint32(1)
-		fdtEndNode   = uint32(2)
-		fdtProp      = uint32(3)
-		fdtEnd       = uint32(9)
-	)
-	var strBuf bytes.Buffer
-	strOff := func(s string) uint32 {
-		off := uint32(strBuf.Len())
-		strBuf.WriteString(s)
-		strBuf.WriteByte(0)
-		return off
-	}
-	var st bytes.Buffer
-	writeU32 := func(v uint32) { _ = binary.Write(&st, binary.BigEndian, v) }
-	pad4 := func() {
-		for st.Len()%4 != 0 {
-			st.WriteByte(0)
-		}
-	}
-	begin := func(name string) {
-		writeU32(fdtBeginNode)
-		st.WriteString(name)
-		st.WriteByte(0)
-		pad4()
-	}
-	end := func() { writeU32(fdtEndNode) }
-	propStr := func(name, val string) {
-		b := append([]byte(val), 0)
-		writeU32(fdtProp)
-		writeU32(uint32(len(b)))
-		writeU32(strOff(name))
-		st.Write(b)
-		pad4()
-	}
-	propU32 := func(name string, val uint32) {
-		writeU32(fdtProp)
-		writeU32(4)
-		writeU32(strOff(name))
-		writeU32(val)
-	}
-
-	begin("")
-	begin("images")
-	begin("kernel-1")
-	propStr("description", kernelDesc)
-	propStr("type", "kernel")
-	propU32("load", uint32(fit.ExpectedLoadEntry))
-	propU32("entry", uint32(fit.ExpectedLoadEntry))
-	begin("hash-1")
-	propStr("algo", hashAlgo)
-	end()
-	end()
-	end()
-	begin("configurations")
-	propStr("default", fit.ExpectedDefaultConfig)
-	begin(fit.ExpectedDefaultConfig)
-	propStr("kernel", "kernel-1")
-	end()
-	end()
-	end()
-	writeU32(fdtEnd)
-
-	offStruct := uint32(40)
-	sizeStruct := uint32(st.Len())
-	offStrings := offStruct + sizeStruct
-	sizeStrings := uint32(strBuf.Len())
-	totalSize := offStrings + sizeStrings
-
-	var hdr bytes.Buffer
-	for _, v := range []uint32{
-		fit.FDTHeaderMagic, totalSize, offStruct, offStrings, 40, 17, 16, 0, sizeStrings, sizeStruct,
-	} {
-		_ = binary.Write(&hdr, binary.BigEndian, v)
-	}
-	hdr.Write(st.Bytes())
-	hdr.Write(strBuf.Bytes())
-	return hdr.Bytes()
+	return testdata.BuildFIT("zte_mf289f", "zte,mf289f", "ZTE MF289F", kernelDesc, hashAlgo, false)
 }
 
 func buildValidTestSysupgradeTar(kernel, root []byte) []byte {
@@ -139,6 +63,25 @@ func TestDefaultPackagesMatchTemplateFile(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("package[%d] mismatch: got %q, template has %q", i, got[i], want[i])
 		}
+	}
+}
+
+func TestMF286DImageSelectionAndPackages(t *testing.T) {
+	initName, err := InitramfsFilenameForDevice("25.12.6", "mf286d")
+	if err != nil || initName != "openwrt-25.12.6-ipq40xx-generic-zte_mf286d-initramfs-zImage.itb" {
+		t.Fatalf("unexpected MF286D initramfs name: %q, %v", initName, err)
+	}
+	sysName, err := SysupgradeFilenameForDevice("24.10.8", "mf286d")
+	if err != nil || sysName != "openwrt-24.10.8-ipq40xx-generic-zte_mf286d-squashfs-sysupgrade.bin" {
+		t.Fatalf("unexpected MF286D sysupgrade name: %q, %v", sysName, err)
+	}
+	pkgs, diff := PackagesForDeviceVersion("24.10.8", "mf286d")
+	if diff || slices.Contains(pkgs, "ath10k-firmware-qca9984-ct") || !slices.Contains(pkgs, "kmod-usb-net-qmi-wwan") {
+		t.Fatalf("unexpected MF286D 24.10 packages: diff=%v pkgs=%v", diff, pkgs)
+	}
+	cfg := DefaultsForDevice(WifiDefaultsConfig{}, "mf286d")
+	if cfg.Hostname != "MF286D-OpenWrt" || cfg.MultiCoreTuningEnabled() {
+		t.Fatalf("unexpected MF286D defaults: %+v", cfg)
 	}
 }
 

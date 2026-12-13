@@ -23,7 +23,7 @@ body:
     id: stock_fw
     attributes:
       label: Stock firmware version (cr_version)
-      description: Shown in the stock web UI or read-only chkSvr probe (e.g. CR_VDFDEMF289FV1.0.0B08).
+      description: Shown in the stock web UI or read-only chkSvr probe (e.g. CR_VDFDEMF289FV1.0.0B08 or Nordic_MF286D_B14).
       placeholder: CR_VDFDEMF289FV1.0.0B08
     validations:
       required: true

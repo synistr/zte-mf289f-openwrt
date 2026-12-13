@@ -1,6 +1,6 @@
-# ZTE MF289F: No-UART OpenWrt Flasher
+# ZTE MF289F / MF286D: No-UART OpenWrt Flasher
 
-**Read-only compatibility reporting is also available for the MF286D, MF289D, MF297D, and other ZTE LTE routers.**
+**A strict MF286D Nordic B14 installation profile is included; read-only compatibility reporting is also available for MF289D, MF297D, and other ZTE LTE routers.**
 
 [Deutsche Version](README.de.md) · [Download latest release](https://github.com/synistr/zte-mf289f-openwrt/releases/latest) · [Installation guide](guides/02-openwrt-installation.md) · [Report an issue](https://github.com/synistr/zte-mf289f-openwrt/issues)
 
@@ -12,15 +12,15 @@ The complete migration has been tested on the **ZTE MF289F with Vodafone DE B08,
 
 ## Choose your path
 
-### Install OpenWrt on a verified MF289F
+### Install OpenWrt on a supported MF289F or MF286D
 
-Have a Vodafone DE MF289F with B08 firmware on Ver.A(T2)?
+Have a Vodafone DE MF289F with B08 firmware on Ver.A(T2), or an MF286D with Nordic B14?
 
-[Download the latest flasher](https://github.com/synistr/zte-mf289f-openwrt/releases/latest) and follow the [installation guide](guides/02-openwrt-installation.md).
+[Download the latest flasher](https://github.com/synistr/zte-mf289f-openwrt/releases/latest). Select the exact model in the Web UI, or pass `wizard --device mf289f|mf286d` in terminal mode. MF289F is live-verified end to end; MF286D uses the dedicated strict compatibility profile and still awaits its first complete hardware report.
 
 ### Help add support for another ZTE router
 
-Have an **MF286D, MF289D, MF297D, MF287 Pro, MF286C, MF282+**, an untested MF289F firmware, or another ZTE LTE router?
+Have an **MF289D, MF297D, MF287 Pro, MF286C, MF282+**, a non-Nordic MF286D, an untested MF289F firmware, or another ZTE LTE router?
 
 You can help add support in about one minute:
 
@@ -50,8 +50,9 @@ You can help add support in about one minute:
 |---|---|---|
 | **MF289F Vodafone DE B08, Ver.A(T2)** | ✅ **Live verified** | Complete backup, temporary boot, and permanent OpenWrt installation tested end to end. |
 | **MF289F Vodafone IT B01 and T-Mobile PL** | ✅ **Exact root path confirmed in firmware** | Decompilation confirms the same factory-mode activation, `chkSvr` service, version-read command, and `0xd1` root command handler. Live installation reports are wanted. |
-| **Other MF289F regional builds and Ver.A(T1)** | ⚡ **Highly likely compatible — report wanted** | The analyzed regional builds share the exact path. The flasher permits installation after a warning while retaining all MTD, UBI, FIT, and Secure Boot guards. |
-| **MF286D Nordic B14 and T-Mobile PL** | ✅ **Exact root path confirmed — report available** | Decompilation confirms the same factory-mode and `chkSvr` root chain. Flashing remains blocked until the different MF286D partition layout has a dedicated profile. |
+| **Other MF289F regional builds and Ver.A(T1)** | ⚡ **Highly likely compatible — report wanted** | The analyzed regional builds share the exact path. The flasher permits installation after a warning while retaining all exact device-profile, MTD, UBI, and stock-FIT guards. |
+| **MF286D Nordic B14** | 🧪 **Dedicated installation profile — first end-to-end report wanted** | A real Nordic B14 report defines the exact inverted MTD/UBI layout. Official 24.10.8 and 25.12.6 images pass embedded-device-tree verification; backup, Stage 1, and Stage 2 have profile-specific regression tests. No complete hardware flash has been reported yet. |
+| **MF286D T-Mobile PL** | ✅ **Exact root path confirmed — compatibility report wanted** | The root chain is present, but Nordic B14's exact firmware and partition identity are required by the installation profile. |
 | **MF289D, MF297D, MF287 Pro, MF286C, MF282+**, and other ZTE routers | ⚡ **Highly likely affected — report wanted** | The factory stack is shared across this ZTE router family. The read-only report checks whether each firmware has the same handler and maps its partition layout. |
 | **MF287+, MF286R, MF286A, and MF286** | ⚠️ **Current method unsupported** | Factory mode and version reading are present, while the required `0xd1` command handler is absent. |
 

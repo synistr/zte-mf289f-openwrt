@@ -97,10 +97,10 @@ func (s ubiState) hasStockRootfs() bool {
 
 // Stage 1 leaves kernel and ubi_rootfs. A retry after successful cleanup has
 // only kernel. Never remove additional volumes (including ubi_rootfs_data).
-func (s ubiState) checkStage2Layout() error {
+func (s ubiState) checkStage2Layout(rootfsMTD int) error {
 	switch {
-	case s.mtdNum != 17:
-		return fmt.Errorf("ubi0 is attached to mtd%d (expected mtd17)", s.mtdNum)
+	case s.mtdNum != rootfsMTD:
+		return fmt.Errorf("ubi0 is attached to mtd%d (expected mtd%d)", s.mtdNum, rootfsMTD)
 	case s.badPEBs < 0:
 		return fmt.Errorf("could not read ubi0 bad_peb_count (got %d)", s.badPEBs)
 	case s.availLEBs < 0:
@@ -124,12 +124,12 @@ func (s ubiState) checkStage2Layout() error {
 	return nil
 }
 
-func readStage2UBI(ctx context.Context, runner transport.Runner, expectStock bool) (ubiState, error) {
+func readStage2UBI(ctx context.Context, runner transport.Runner, rootfsMTD int, expectStock bool) (ubiState, error) {
 	s, err := readUBIState(ctx, runner)
 	if err != nil {
 		return s, err
 	}
-	if err := s.checkStage2Layout(); err != nil {
+	if err := s.checkStage2Layout(rootfsMTD); err != nil {
 		return s, err
 	}
 	if present := s.hasStockRootfs(); present != expectStock {

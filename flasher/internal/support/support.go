@@ -306,9 +306,9 @@ func kernelMagicSummary(raw string) string {
 	}
 	lower := strings.ToLower(raw)
 	if strings.Contains(lower, "d00dfeed") {
-		return raw + " (raw unsigned FIT, Secure Boot OFF)"
+		return raw + " (raw FIT header; Secure Boot state not inferred)"
 	}
-	return raw + " (non-FIT header, check for MBN / Secure Boot)"
+	return raw + " (non-FIT header; inspect the boot format separately)"
 }
 
 func firstNonEmpty(vals ...string) string {
@@ -341,7 +341,7 @@ func FormatMarkdown(r *Report) string {
 	fwVal := firstNonEmpty(r.Firmware)
 	if r.Firmware != "" {
 		if r.VerifiedFirmware {
-			fwVal += " (live-verified)"
+			fwVal += " (exact supported profile)"
 		} else {
 			fwVal += " (untested)"
 		}

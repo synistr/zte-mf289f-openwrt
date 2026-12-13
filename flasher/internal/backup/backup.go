@@ -18,63 +18,29 @@ import (
 	"sync"
 	"time"
 
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/device"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/fit"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/transport"
 )
 
-// PartitionSpec defines one expected MTD partition on Vodafone DE ZTE MF289F Ver.A(T2).
-type PartitionSpec struct {
-	Index        int    `json:"index"`
-	MTD          string `json:"partition"`
-	File         string `json:"file"`
-	ExpectedName string `json:"expected_name"`
-	ExpectedSize int64  `json:"expected_size"`
-	IsNAND       bool   `json:"is_nand"`
-	Critical     bool   `json:"critical"`
-	openWrtName  string // Optional alternate label from the MF289F OpenWrt device tree.
-}
+// PartitionSpec remains an alias for callers that render partition metadata.
+type PartitionSpec = device.PartitionSpec
 
 // ExpectedTotalBytes is the exact sum across mtd0..mtd19 (130 MiB).
-const ExpectedTotalBytes = int64(136314880)
+const ExpectedTotalBytes = device.ExpectedTotalBytes
 
 // MF289FPartitions lists all 20 SPI-NOR (mtd0..mtd7) and SPI-NAND (mtd8..mtd19) partitions.
-var MF289FPartitions = []PartitionSpec{
-	{Index: 0, MTD: "mtd0", File: "mtd00.bin", ExpectedName: "0:SBL1", ExpectedSize: 0x040000, IsNAND: false, Critical: true},
-	{Index: 1, MTD: "mtd1", File: "mtd01.bin", ExpectedName: "0:MIBIB", ExpectedSize: 0x020000, IsNAND: false, Critical: true},
-	{Index: 2, MTD: "mtd2", File: "mtd02.bin", ExpectedName: "0:QSEE", ExpectedSize: 0x060000, IsNAND: false, Critical: true},
-	{Index: 3, MTD: "mtd3", File: "mtd03.bin", ExpectedName: "0:CDT", ExpectedSize: 0x010000, IsNAND: false, Critical: true},
-	{Index: 4, MTD: "mtd4", File: "mtd04.bin", ExpectedName: "0:DDRPARAMS", ExpectedSize: 0x010000, IsNAND: false, Critical: true},
-	{Index: 5, MTD: "mtd5", File: "mtd05.bin", ExpectedName: "0:APPSBLENV", ExpectedSize: 0x010000, IsNAND: false, Critical: true},
-	{Index: 6, MTD: "mtd6", File: "mtd06.bin", ExpectedName: "0:APPSBL", ExpectedSize: 0x0c0000, IsNAND: false, Critical: true},
-	{Index: 7, MTD: "mtd7", File: "mtd07.bin", ExpectedName: "reserved1", openWrtName: "0:reserved1", ExpectedSize: 0x050000, IsNAND: false, Critical: false},
-	{Index: 8, MTD: "mtd8", File: "mtd08.bin", ExpectedName: "fota-flag", ExpectedSize: 0x0a0000, IsNAND: true, Critical: false},
-	{Index: 9, MTD: "mtd9", File: "mtd09.bin", ExpectedName: "0:ART", openWrtName: "ART", ExpectedSize: 0x080000, IsNAND: true, Critical: true},
-	{Index: 10, MTD: "mtd10", File: "mtd10.bin", ExpectedName: "mac", ExpectedSize: 0x080000, IsNAND: true, Critical: true},
-	{Index: 11, MTD: "mtd11", File: "mtd11.bin", ExpectedName: "reserved2", ExpectedSize: 0x0c0000, IsNAND: true, Critical: false},
-	{Index: 12, MTD: "mtd12", File: "mtd12.bin", ExpectedName: "cfg-param", ExpectedSize: 0x400000, IsNAND: true, Critical: true},
-	{Index: 13, MTD: "mtd13", File: "mtd13.bin", ExpectedName: "log", ExpectedSize: 0x400000, IsNAND: true, Critical: false},
-	{Index: 14, MTD: "mtd14", File: "mtd14.bin", ExpectedName: "oops", ExpectedSize: 0x0a0000, IsNAND: true, Critical: false},
-	{Index: 15, MTD: "mtd15", File: "mtd15.bin", ExpectedName: "reserved3", ExpectedSize: 0x500000, IsNAND: true, Critical: false},
-	{Index: 16, MTD: "mtd16", File: "mtd16.bin", ExpectedName: "web", ExpectedSize: 0x800000, IsNAND: true, Critical: true},
-	{Index: 17, MTD: "mtd17", File: "mtd17.bin", ExpectedName: "rootfs", ExpectedSize: 0x1d00000, IsNAND: true, Critical: true},
-	{Index: 18, MTD: "mtd18", File: "mtd18.bin", ExpectedName: "data", ExpectedSize: 0x1900000, IsNAND: true, Critical: false},
-	{Index: 19, MTD: "mtd19", File: "mtd19.bin", ExpectedName: "fota", ExpectedSize: 0x3200000, IsNAND: true, Critical: false},
-}
+var (
+	MF289FPartitions = mustProfile(device.MF289F).Partitions
+	MF286DPartitions = mustProfile(device.MF286D).Partitions
+)
 
-// DumpCmd returns the exact read-only dump command for a partition.
-func (p PartitionSpec) DumpCmd() string {
-	if p.IsNAND {
-		return fmt.Sprintf("nanddump --bb=padbad /dev/%s", p.MTD)
+func mustProfile(id string) device.Profile {
+	p, ok := device.ByID(id)
+	if !ok {
+		panic("missing built-in device profile " + id)
 	}
-	return fmt.Sprintf("cat /dev/mtdblock%d", p.Index)
-}
-
-// Method returns the manifest method tag matching the community documentation.
-func (p PartitionSpec) Method() string {
-	if p.IsNAND {
-		return "nanddump-padbad-data-only"
-	}
-	return "mtdblock"
+	return p
 }
 
 // PartitionRecord represents one verified partition in manifest.json.
@@ -95,6 +61,7 @@ type PartitionRecord struct {
 // Manifest is written to manifest.json inside the backup directory.
 type Manifest struct {
 	CreatedAt  string                     `json:"created_at"`
+	DeviceID   string                     `json:"device_id"`
 	Device     string                     `json:"device"`
 	TotalBytes int64                      `json:"total_bytes"`
 	Verified   bool                       `json:"verified"`
@@ -139,31 +106,51 @@ func ParseProcMTD(text string) (map[string]MTDEntry, error) {
 	return out, nil
 }
 
-// ValidateMF289FMTDTable checks all MF289F partition names and sizes. Stock
-// backups require the stock labels. OpenWrt may also use the per-partition aliases.
-func ValidateMF289FMTDTable(entries map[string]MTDEntry, allowOpenWrtNames bool) error {
-	for _, spec := range MF289FPartitions {
+// ValidateMTDTable checks every static partition name and size for one profile.
+func ValidateMTDTable(entries map[string]MTDEntry, profile device.Profile, allowOpenWrtNames bool) error {
+	for _, spec := range profile.Partitions {
 		e, ok := entries[spec.MTD]
 		if !ok {
 			return fmt.Errorf("missing %s (%s) in /proc/mtd", spec.MTD, spec.ExpectedName)
 		}
-		allowAlias := allowOpenWrtNames && spec.openWrtName != ""
-		nameOK := e.Name == spec.ExpectedName || (allowAlias && e.Name == spec.openWrtName)
+		allowAlias := allowOpenWrtNames && spec.OpenWrtName != ""
+		nameOK := e.Name == spec.ExpectedName || (allowAlias && e.Name == spec.OpenWrtName)
 		if !nameOK {
-			if spec.Index == 9 && e.Name == "rootfs" {
+			if profile.ID == device.MF289F && spec.Index == 9 && e.Name == "rootfs" {
 				return fmt.Errorf("ABORT: mtd9 is %q (looks like ZTE MF286D, NOT MF289F where mtd9 is 0:ART!)", e.Name)
 			}
 			expected := strconv.Quote(spec.ExpectedName)
 			if allowAlias {
-				expected += " or " + strconv.Quote(spec.openWrtName)
+				expected += " or " + strconv.Quote(spec.OpenWrtName)
 			}
 			return fmt.Errorf("partition %s name mismatch: got %q, expected %s", spec.MTD, e.Name, expected)
 		}
 		if e.Size != spec.ExpectedSize {
 			return fmt.Errorf("partition %s (%s) size mismatch: got 0x%x, expected 0x%x", spec.MTD, e.Name, e.Size, spec.ExpectedSize)
 		}
+		if e.EraseSize != spec.EraseSize {
+			return fmt.Errorf("partition %s (%s) erase size mismatch: got 0x%x, expected 0x%x", spec.MTD, e.Name, e.EraseSize, spec.EraseSize)
+		}
 	}
 	return nil
+}
+
+// DetectProfileFromMTD returns the one profile matching all static partitions.
+func DetectProfileFromMTD(entries map[string]MTDEntry, allowOpenWrtNames bool) (device.Profile, error) {
+	var reasons []string
+	for _, profile := range device.Profiles() {
+		if err := ValidateMTDTable(entries, profile, allowOpenWrtNames); err == nil {
+			return profile, nil
+		} else {
+			reasons = append(reasons, profile.ID+": "+err.Error())
+		}
+	}
+	return device.Profile{}, fmt.Errorf("unsupported MTD layout (%s)", strings.Join(reasons, "; "))
+}
+
+// ValidateMF289FMTDTable preserves the original strict MF289F API.
+func ValidateMF289FMTDTable(entries map[string]MTDEntry, allowOpenWrtNames bool) error {
+	return ValidateMTDTable(entries, mustProfile(device.MF289F), allowOpenWrtNames)
 }
 
 // Progress reports live partition-by-partition backup status.
@@ -178,12 +165,13 @@ type Progress struct {
 	Message   string `json:"message"`
 }
 
-func loadManifest(dir string) *Manifest {
+func loadManifestForProfile(dir string, profile device.Profile) *Manifest {
 	raw, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
 	if err != nil {
 		return &Manifest{
 			CreatedAt:  time.Now().UTC().Format(time.RFC3339),
-			Device:     "ZTE MF289F Ver.A(T2)",
+			DeviceID:   profile.ID,
+			Device:     profile.Model,
 			Partitions: make(map[string]PartitionRecord),
 		}
 	}
@@ -191,19 +179,43 @@ func loadManifest(dir string) *Manifest {
 	if err := json.Unmarshal(raw, &m); err != nil || m.Partitions == nil {
 		return &Manifest{
 			CreatedAt:  time.Now().UTC().Format(time.RFC3339),
-			Device:     "ZTE MF289F Ver.A(T2)",
+			DeviceID:   profile.ID,
+			Device:     profile.Model,
 			Partitions: make(map[string]PartitionRecord),
 		}
+	}
+	if m.DeviceID == "" {
+		m.DeviceID = device.MF289F
 	}
 	return &m
 }
 
+func loadManifest(dir string) *Manifest {
+	return loadManifestForProfile(dir, mustProfile(device.MF289F))
+}
+
+func profileForManifest(m *Manifest) (device.Profile, error) {
+	id := m.DeviceID
+	if id == "" {
+		id = device.MF289F
+	}
+	profile, ok := device.ByID(id)
+	if !ok {
+		return device.Profile{}, fmt.Errorf("unsupported backup device_id %q", id)
+	}
+	return profile, nil
+}
+
 func saveManifestAndChecksums(dir string, m *Manifest) error {
+	profile, err := profileForManifest(m)
+	if err != nil {
+		return err
+	}
 	var total int64
-	allOK := len(m.Partitions) == len(MF289FPartitions)
+	allOK := len(m.Partitions) == len(profile.Partitions)
 	var shaLines []string
 
-	for _, spec := range MF289FPartitions {
+	for _, spec := range profile.Partitions {
 		rec, ok := m.Partitions[spec.MTD]
 		if !ok || !rec.Verified || rec.Size != spec.ExpectedSize {
 			allOK = false
@@ -266,14 +278,20 @@ func RunAutomatedBackup(ctx context.Context, runner transport.Runner, dir string
 	if err != nil {
 		return nil, err
 	}
-	if err := ValidateMF289FMTDTable(entries, false); err != nil {
+	profile, err := DetectProfileFromMTD(entries, false)
+	if err != nil {
 		return nil, err
 	}
 
-	m := loadManifest(dir)
+	m := loadManifestForProfile(dir, profile)
+	if m.DeviceID != profile.ID {
+		return nil, fmt.Errorf("backup directory belongs to %s, live router is %s", m.DeviceID, profile.ID)
+	}
+	m.DeviceID = profile.ID
+	m.Device = profile.Model
 	m.CreatedAt = time.Now().UTC().Format(time.RFC3339)
 
-	for i, spec := range MF289FPartitions {
+	for i, spec := range profile.Partitions {
 		select {
 		case <-ctx.Done():
 			return m, ctx.Err()
@@ -286,7 +304,7 @@ func RunAutomatedBackup(ctx context.Context, runner transport.Runner, dir string
 			if sz, fMD5, fSHA, err := hashLocalFile(dstPath); err == nil && sz == spec.ExpectedSize && fMD5 == existing.MD5 && fSHA == existing.SHA256 {
 				if onProgress != nil {
 					onProgress(Progress{
-						Index: i + 1, Total: len(MF289FPartitions), Partition: spec.MTD, Name: spec.ExpectedName,
+						Index: i + 1, Total: len(profile.Partitions), Partition: spec.MTD, Name: spec.ExpectedName,
 						Phase: "skipped", Bytes: sz, MD5: fMD5,
 						Message: fmt.Sprintf("%s (%s) already verified on disk (%d bytes)", spec.MTD, spec.ExpectedName, sz),
 					})
@@ -297,7 +315,7 @@ func RunAutomatedBackup(ctx context.Context, runner transport.Runner, dir string
 
 		if onProgress != nil {
 			onProgress(Progress{
-				Index: i + 1, Total: len(MF289FPartitions), Partition: spec.MTD, Name: spec.ExpectedName,
+				Index: i + 1, Total: len(profile.Partitions), Partition: spec.MTD, Name: spec.ExpectedName,
 				Phase: "dumping", Bytes: spec.ExpectedSize,
 				Message: fmt.Sprintf("Dumping %s (%s, %.2f MiB) via %s...", spec.MTD, spec.ExpectedName, float64(spec.ExpectedSize)/1048576.0, spec.DumpCmd()),
 			})
@@ -340,7 +358,7 @@ func RunAutomatedBackup(ctx context.Context, runner transport.Runner, dir string
 			// Dual-read verification: compute independent MD5 directly on the router
 			if onProgress != nil {
 				onProgress(Progress{
-					Index: i + 1, Total: len(MF289FPartitions), Partition: spec.MTD, Name: spec.ExpectedName,
+					Index: i + 1, Total: len(profile.Partitions), Partition: spec.MTD, Name: spec.ExpectedName,
 					Phase: "verifying", Bytes: sRes.Bytes, MD5: sRes.MD5,
 					Message: fmt.Sprintf("Verifying on-device MD5 for %s (attempt %d/3)...", spec.MTD, attempt),
 				})
@@ -367,7 +385,7 @@ func RunAutomatedBackup(ctx context.Context, runner transport.Runner, dir string
 				lastErr = fmt.Errorf("MD5 mismatch on %s (attempt %d/3): local=%s on_device=%s (transfer or live YAFFS2 change)", spec.MTD, attempt, sRes.MD5, candMD5)
 				if onProgress != nil && attempt < 3 {
 					onProgress(Progress{
-						Index: i + 1, Total: len(MF289FPartitions), Partition: spec.MTD, Name: spec.ExpectedName,
+						Index: i + 1, Total: len(profile.Partitions), Partition: spec.MTD, Name: spec.ExpectedName,
 						Phase: "dumping", Bytes: spec.ExpectedSize,
 						Message: fmt.Sprintf("Retrying %s after live MD5 mismatch (%d/3)...", spec.MTD, attempt+1),
 					})
@@ -406,14 +424,14 @@ func RunAutomatedBackup(ctx context.Context, runner transport.Runner, dir string
 
 		if onProgress != nil {
 			onProgress(Progress{
-				Index: i + 1, Total: len(MF289FPartitions), Partition: spec.MTD, Name: spec.ExpectedName,
+				Index: i + 1, Total: len(profile.Partitions), Partition: spec.MTD, Name: spec.ExpectedName,
 				Phase: "verified", Bytes: streamRes.Bytes, MD5: streamRes.MD5,
 				Message: fmt.Sprintf("%s (%s) verified: %d B, md5=%s", spec.MTD, spec.ExpectedName, streamRes.Bytes, streamRes.MD5),
 			})
 		}
 	}
 
-	audit, err := fit.AuditBackupDir(dir)
+	audit, err := fit.AuditBackupDirForProfile(dir, profile)
 	if err != nil {
 		return m, fmt.Errorf("offline backup audit failed: %w", err)
 	}
@@ -428,8 +446,29 @@ func RunAutomatedBackup(ctx context.Context, runner transport.Runner, dir string
 // (exact sizes totaling 130 MiB, manifest checksums if present, plus U-Boot/ART/UBI audit).
 func VerifyExistingBackupDir(dir string) (*Manifest, error) {
 	m := loadManifest(dir)
+	profile, err := profileForManifest(m)
+	if err != nil {
+		return nil, err
+	}
+	return verifyExistingBackupDirForProfile(dir, m, profile)
+}
+
+// VerifyExistingBackupDirForProfile validates a backup against one explicit profile.
+func VerifyExistingBackupDirForProfile(dir, profileID string) (*Manifest, error) {
+	profile, ok := device.ByID(profileID)
+	if !ok {
+		return nil, fmt.Errorf("unsupported device profile %q", profileID)
+	}
+	m := loadManifestForProfile(dir, profile)
+	if m.DeviceID != profile.ID {
+		return nil, fmt.Errorf("backup manifest device_id=%q, expected %q", m.DeviceID, profile.ID)
+	}
+	return verifyExistingBackupDirForProfile(dir, m, profile)
+}
+
+func verifyExistingBackupDirForProfile(dir string, m *Manifest, profile device.Profile) (*Manifest, error) {
 	var total int64
-	for _, spec := range MF289FPartitions {
+	for _, spec := range profile.Partitions {
 		p := filepath.Join(dir, spec.File)
 		sz, fMD5, fSHA, err := hashLocalFile(p)
 		if err != nil {
@@ -463,11 +502,13 @@ func VerifyExistingBackupDir(dir string) (*Manifest, error) {
 	if total != ExpectedTotalBytes {
 		return nil, fmt.Errorf("total backup size mismatch: %d != %d", total, ExpectedTotalBytes)
 	}
-	audit, err := fit.AuditBackupDir(dir)
+	audit, err := fit.AuditBackupDirForProfile(dir, profile)
 	if err != nil {
 		return nil, fmt.Errorf("offline backup audit failed: %w", err)
 	}
 	m.Audit = audit
+	m.DeviceID = profile.ID
+	m.Device = profile.Model
 	m.TotalBytes = total
 	m.Verified = true
 	if err := saveManifestAndChecksums(dir, m); err != nil {
@@ -482,6 +523,7 @@ func VerifyExistingBackupDir(dir string) (*Manifest, error) {
 type RelayBackupSession struct {
 	mu         sync.Mutex
 	Dir        string
+	Profile    device.Profile
 	Relay      *transport.LANRelayServer
 	ScriptURL  string
 	ShellCmd   string
@@ -495,6 +537,15 @@ type RelayBackupSession struct {
 // StartRelayBackupSession starts a LAN relay session that serves backup.sh and accepts
 // verified PUT uploads for mtd00.bin..mtd19.bin.
 func StartRelayBackupSession(localIP, routerIP, dir string, onProgress func(Progress), onLog func(string)) (*RelayBackupSession, error) {
+	return StartRelayBackupSessionForProfile(localIP, routerIP, dir, device.MF289F, onProgress, onLog)
+}
+
+// StartRelayBackupSessionForProfile starts a relay constrained to one exact device layout.
+func StartRelayBackupSessionForProfile(localIP, routerIP, dir, profileID string, onProgress func(Progress), onLog func(string)) (*RelayBackupSession, error) {
+	profile, ok := device.ByID(profileID)
+	if !ok {
+		return nil, fmt.Errorf("unsupported device profile %q", profileID)
+	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, fmt.Errorf("create backup dir: %w", err)
 	}
@@ -505,15 +556,22 @@ func StartRelayBackupSession(localIP, routerIP, dir string, onProgress func(Prog
 
 	s := &RelayBackupSession{
 		Dir:        dir,
+		Profile:    profile,
 		Relay:      relay,
-		Manifest:   loadManifest(dir),
+		Manifest:   loadManifestForProfile(dir, profile),
 		onProgress: onProgress,
 		onLog:      onLog,
 	}
+	if s.Manifest.DeviceID != profile.ID {
+		_ = relay.Close()
+		return nil, fmt.Errorf("backup directory belongs to %s, selected profile is %s", s.Manifest.DeviceID, profile.ID)
+	}
+	s.Manifest.DeviceID = profile.ID
+	s.Manifest.Device = profile.Model
 
 	// Detect already-verified partitions on disk so resumed relay runs skip them safely.
 	skipFiles := make(map[string]bool)
-	for _, spec := range MF289FPartitions {
+	for _, spec := range profile.Partitions {
 		if existing, ok := s.Manifest.Partitions[spec.MTD]; ok && existing.Verified && existing.Size == spec.ExpectedSize {
 			dstPath := filepath.Join(dir, spec.File)
 			if sz, fMD5, fSHA, err := hashLocalFile(dstPath); err == nil && sz == spec.ExpectedSize && fMD5 == existing.MD5 && fSHA == existing.SHA256 {
@@ -522,8 +580,8 @@ func StartRelayBackupSession(localIP, routerIP, dir string, onProgress func(Prog
 		}
 	}
 
-	byFile := make(map[string]PartitionSpec, len(MF289FPartitions))
-	for _, spec := range MF289FPartitions {
+	byFile := make(map[string]PartitionSpec, len(profile.Partitions))
+	for _, spec := range profile.Partitions {
 		byFile[spec.File] = spec
 	}
 
@@ -541,7 +599,7 @@ func StartRelayBackupSession(localIP, routerIP, dir string, onProgress func(Prog
 		}
 
 		s.emitProgress(Progress{
-			Index: spec.Index + 1, Total: len(MF289FPartitions), Partition: spec.MTD, Name: spec.ExpectedName,
+			Index: spec.Index + 1, Total: len(profile.Partitions), Partition: spec.MTD, Name: spec.ExpectedName,
 			Phase: "dumping", Bytes: spec.ExpectedSize,
 			Message: fmt.Sprintf("Receiving %s (%s, %.2f MiB) from router...", spec.MTD, spec.ExpectedName, float64(spec.ExpectedSize)/1048576.0),
 		})
@@ -604,7 +662,7 @@ func StartRelayBackupSession(localIP, routerIP, dir string, onProgress func(Prog
 		auditPassed := false
 		var auditErrMsg string
 		if complete {
-			if audit, err := fit.AuditBackupDir(s.Dir); err == nil {
+			if audit, err := fit.AuditBackupDirForProfile(s.Dir, profile); err == nil {
 				s.Manifest.Audit = audit
 				_ = saveManifestAndChecksums(s.Dir, s.Manifest)
 				s.Done = true
@@ -619,7 +677,7 @@ func StartRelayBackupSession(localIP, routerIP, dir string, onProgress func(Prog
 		s.mu.Unlock()
 
 		s.emitProgress(Progress{
-			Index: spec.Index + 1, Total: len(MF289FPartitions), Partition: spec.MTD, Name: spec.ExpectedName,
+			Index: spec.Index + 1, Total: len(profile.Partitions), Partition: spec.MTD, Name: spec.ExpectedName,
 			Phase: "verified", Bytes: n, MD5: gotMD5,
 			Message: fmt.Sprintf("%s (%s) verified: %d B, md5=%s", spec.MTD, spec.ExpectedName, n, gotMD5),
 		})
@@ -641,7 +699,7 @@ func StartRelayBackupSession(localIP, routerIP, dir string, onProgress func(Prog
 		w.WriteHeader(http.StatusOK)
 	})
 
-	script := buildRelayBackupScript(uploadBase, reportURL, skipFiles)
+	script := buildRelayBackupScript(profile, uploadBase, reportURL, skipFiles)
 	s.ScriptURL = relay.RegisterBytes("backup.sh", "text/plain; charset=utf-8", []byte(script))
 	s.ShellCmd = fmt.Sprintf("curl -fsSL %s | sh", s.ScriptURL)
 	return s, nil
@@ -660,7 +718,22 @@ func RunRelayBackup(
 	if runner == nil {
 		return nil, errors.New("backup root runner is nil")
 	}
-	sess, err := StartRelayBackupSession(localIP, routerIP, dir, onProgress, onLog)
+	mtdRes, err := runner.Run(ctx, "cat /proc/mtd")
+	if err != nil {
+		return nil, fmt.Errorf("read /proc/mtd before relay backup: %w", err)
+	}
+	if mtdRes.ExitCode != 0 {
+		return nil, fmt.Errorf("cat /proc/mtd exited with %d before relay backup: %s", mtdRes.ExitCode, strings.TrimSpace(mtdRes.Stderr))
+	}
+	entries, err := ParseProcMTD(mtdRes.Stdout)
+	if err != nil {
+		return nil, err
+	}
+	profile, err := DetectProfileFromMTD(entries, false)
+	if err != nil {
+		return nil, err
+	}
+	sess, err := StartRelayBackupSessionForProfile(localIP, routerIP, dir, profile.ID, onProgress, onLog)
 	if err != nil {
 		return nil, err
 	}
@@ -682,7 +755,7 @@ func RunRelayBackup(
 	if snap.LastError != "" {
 		return nil, errors.New(snap.LastError)
 	}
-	manifest, err := VerifyExistingBackupDir(dir)
+	manifest, err := VerifyExistingBackupDirForProfile(dir, profile.ID)
 	if err != nil {
 		return nil, fmt.Errorf("verify completed relay backup: %w", err)
 	}
@@ -728,7 +801,7 @@ func (s *RelayBackupSession) Snapshot() RelayBackupSnapshot {
 		Done:          s.Done,
 		LastError:     s.LastError,
 		VerifiedCount: verified,
-		TotalCount:    len(MF289FPartitions),
+		TotalCount:    len(s.Profile.Partitions),
 		TotalBytes:    s.Manifest.TotalBytes,
 		Audit:         auditCopy,
 		Partitions:    parts,
@@ -762,7 +835,7 @@ func (s *RelayBackupSession) Close() error {
 	return nil
 }
 
-func buildRelayBackupScript(uploadBase, reportURL string, skipFiles map[string]bool) string {
+func buildRelayBackupScript(profile device.Profile, uploadBase, reportURL string, skipFiles map[string]bool) string {
 	var b strings.Builder
 	b.WriteString("#!/bin/sh\n")
 	b.WriteString("set -eu\n")
@@ -773,13 +846,15 @@ func buildRelayBackupScript(uploadBase, reportURL string, skipFiles map[string]b
 	b.WriteString("for tool in curl nanddump md5sum awk head hexdump; do\n")
 	b.WriteString("  which \"$tool\" >/dev/null 2>&1 || { report \"FAIL: missing required tool: ${tool}\"; exit 14; }\n")
 	b.WriteString("done\n")
-	b.WriteString("grep -q '^mtd9: .*\"0:ART\"$' /proc/mtd || { report 'FAIL: mtd9 is not 0:ART (refusing to continue — MF286D?)'; exit 11; }\n")
-	b.WriteString("grep -q '^mtd10: .*\"mac\"$' /proc/mtd || { report 'FAIL: mtd10 is not mac'; exit 12; }\n")
-	b.WriteString("grep -q '^mtd17: 01d00000 .*\"rootfs\"$' /proc/mtd || { report 'FAIL: mtd17 is not 29 MiB rootfs'; exit 13; }\n")
+	for _, spec := range profile.Partitions {
+		b.WriteString(fmt.Sprintf("grep -q '^mtd%d: %08x %08x \\\"%s\\\"$' /proc/mtd || { report 'FAIL: %s layout mismatch'; exit 13; }\n",
+			spec.Index, spec.ExpectedSize, spec.EraseSize, spec.ExpectedName, spec.MTD))
+	}
 	b.WriteString("UBI0_MTD=$(cat /sys/class/ubi/ubi0/mtd_num 2>/dev/null || echo unknown)\n")
+	b.WriteString(fmt.Sprintf("[ \"$UBI0_MTD\" = %s ] || { report \"FAIL: ubi0 is attached to mtd${UBI0_MTD}, expected mtd%s\"; exit 26; }\n", transport.ShellQuote(strconv.Itoa(profile.RootfsMTD)), strconv.Itoa(profile.RootfsMTD)))
 	b.WriteString("BAD_PEBS=$(cat /sys/class/ubi/ubi0/bad_peb_count 2>/dev/null || echo unknown)\n")
 	b.WriteString("FIT_HEX=$(head -c 4 /dev/ubi0_0 2>/dev/null | hexdump -v -e '1/1 \"%02x\"' || echo unreadable)\n")
-	b.WriteString("report \"MTD_OK mtd9=0:ART mtd10=mac mtd17=rootfs ubi0_mtd=${UBI0_MTD} bad_pebs=${BAD_PEBS} stock_ubi0_0_magic=${FIT_HEX}\"\n")
+	b.WriteString(fmt.Sprintf("report \"MTD_OK device=%s art=mtd%d mac=mtd%d rootfs=mtd%d ubi0_mtd=${UBI0_MTD} bad_pebs=${BAD_PEBS} stock_ubi0_0_magic=${FIT_HEX}\"\n", profile.ID, profile.ARTMTD, profile.MacMTD, profile.RootfsMTD))
 	b.WriteString("dump_one() {\n")
 	b.WriteString("  idx=\"$1\"; fname=\"$2\"; is_nand=\"$3\"\n")
 	b.WriteString("  attempt=1\n")
@@ -804,7 +879,7 @@ func buildRelayBackupScript(uploadBase, reportURL string, skipFiles map[string]b
 	b.WriteString("  report \"FAIL: mtd${idx} (${fname}) failed after 3 attempts\"\n")
 	b.WriteString("  return 1\n")
 	b.WriteString("}\n")
-	for _, spec := range MF289FPartitions {
+	for _, spec := range profile.Partitions {
 		if skipFiles[spec.File] {
 			b.WriteString(fmt.Sprintf("report 'SKIP mtd%d (%s) — already verified on PC'\n", spec.Index, spec.File))
 			continue

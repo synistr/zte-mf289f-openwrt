@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/device"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/testdata"
 )
 
@@ -29,6 +30,27 @@ func TestPartitionTableSumsTo130MiB(t *testing.T) {
 	}
 	if sum != ExpectedTotalBytes {
 		t.Fatalf("partition sum mismatch: got %d, expected %d", sum, ExpectedTotalBytes)
+	}
+}
+
+func TestDetectMF286DLayout(t *testing.T) {
+	entries, err := ParseProcMTD(testdata.MF286DOpenWrtMTD)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err := DetectProfileFromMTD(entries, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if profile.ID != device.MF286D || profile.ARTMTD != 1 || profile.RootfsMTD != 9 || profile.UBootMTD != 18 {
+		t.Fatalf("unexpected MF286D profile: %+v", profile)
+	}
+	if err := ValidateMF289FMTDTable(entries, true); err == nil {
+		t.Fatal("MF286D layout must not pass the MF289F guard")
+	}
+	entries["mtd9"] = MTDEntry{Dev: "mtd9", Size: 0x1d00000, EraseSize: 0x10000, Name: "rootfs"}
+	if err := ValidateMTDTable(entries, profile, true); err == nil || !strings.Contains(err.Error(), "erase size") {
+		t.Fatalf("expected strict erase-size failure, got %v", err)
 	}
 }
 
@@ -144,6 +166,9 @@ func TestRelayBackupSessionUploadValidation(t *testing.T) {
 	}
 	scriptBody, _ := io.ReadAll(scriptResp.Body)
 	scriptResp.Body.Close()
+	if !strings.Contains(string(scriptBody), `mtd0: 00040000 00010000 \"0:SBL1\"`) {
+		t.Fatalf("relay script does not enforce the exact erase size: %s", scriptBody)
+	}
 	if shPath, err := exec.LookPath("sh"); err == nil {
 		cmd := exec.Command(shPath, "-n")
 		cmd.Stdin = bytes.NewReader(scriptBody)

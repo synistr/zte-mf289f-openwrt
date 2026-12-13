@@ -1,20 +1,20 @@
 # mf289f-flasher
 
-Cross-platform Go application for migrating the ZTE MF289F to OpenWrt (live-verified on Vodafone DE B08 Ver.A(T2)). It compiles to a single static binary for Linux, macOS, and Windows with zero external runtime dependencies: no Python, no dumpimage, and no external SSH client.
+Cross-platform Go application for migrating the ZTE MF289F and MF286D to OpenWrt. The MF289F Vodafone DE B08 Ver.A(T2) path is live-verified end to end. The MF286D Nordic B14 profile is based on a real device report plus official OpenWrt images and strict offline tests; its first complete hardware installation report is still wanted. It compiles to a single static binary for Linux, macOS, and Windows with zero external runtime dependencies.
 
-The embedded local Web UI automatically switches between German and English based on the browser language, with a manual "DE / EN" toggle in the header. For terminal-only use, `./mf289f-flasher wizard` provides the same guided 5-step workflow and safety gates directly in the CLI. It auto-detects German or English from your locale, and you can override that with `--lang en` or `--lang de`.
+The embedded local Web UI automatically switches between German and English based on the browser language, with a manual "DE / EN" toggle in the header. For terminal-only use, `./mf289f-flasher wizard` provides the same guided 5-step workflow and strict gates directly in the CLI. It auto-detects German or English from your locale, and you can override that with `--lang en` or `--lang de`.
 
-## Safety checks and workflow
+## Strict checks and workflow
 
-- **Automatic stock root access:** Implements the discovered ZTE MF289F factory-mode and chkSvr root transport directly in Go. If TCP 3535 is closed in normal mode (`fac_mode=0`), it enables factory mode automatically via the unauthenticated stock web API (`CHANGE_MODE`) without rebooting and waits for chkSvr to start. A read-only 0xe6 request reads `cr_version`: Vodafone DE "CR_VDFDEMF289FV1.0.0B08" is live-verified, while untested builds warn instead of blocking so the user can choose to continue (with an explicit confirmation prompt in `wizard` and an untested badge in the Web UI). Opcode 0xd1 then runs a temporary root command and returns output through a short-lived random-token HTTP callback on the PC. No admin password, SSH server, Python, helper file, or persistent service is required on the router.
-- **MTD layout checks** protect against the inverted MF286D partition numbering. Stage 2 and post-install verification check all 20 MF289F partition names and sizes. OpenWrt may label mtd7 `0:reserved1` and mtd9 `ART` where stock uses `reserved1` and `0:ART`. The flasher requires ubi0 on mtd17 (`rootfs`, 0x01d00000 bytes). It never modifies SPI-NOR partitions mtd0 to mtd7, mtd9, mtd10, mtd12, or the Snapdragon X24 modem.
-- **DE B08 U-Boot 2012.07 FIT verifier:** Requires raw FIT magic 0xd00dfeed, configuration `config@ap.dk04.1-c1`, load and entry address 0x80208000, and only crc32, sha1, or md5 hashes. It rejects sha256 hashes and external ramdisk-1 overlays, and supports both OpenWrt 25.12.x and 24.10.x.
+- **Automatic stock root access:** Implements the shared ZTE factory-mode and chkSvr root transport directly in Go. If TCP 3535 is closed in normal mode (`fac_mode=0`), it enables factory mode automatically through the stock web API (`CHANGE_MODE`) without rebooting and waits for chkSvr to start. A read-only 0xe6 request reads `cr_version`: Vodafone DE `CR_VDFDEMF289FV1.0.0B08` selects MF289F and Nordic `Nordic_MF286D_B14` selects MF286D; unknown builds warn instead of bypassing the later exact profile checks. Opcode 0xd1 then runs a temporary root command and returns output through a short-lived random-token HTTP callback on the PC. No admin password, SSH server, Python, helper file, or persistent service is required on the router.
+- **Device profiles and MTD checks:** Every stock and OpenWrt step checks all 20 static names, sizes, and erase sizes against exactly one profile. MF289F uses ART/rootfs on mtd9/mtd17; MF286D uses mtd1/mtd9. The flasher also requires ubi0 on that profile's rootfs partition and binds backup, initramfs, and sysupgrade identities together.
+- **Strict FIT verifier:** Requires raw FIT magic 0xd00dfeed, configuration `config@ap.dk04.1-c1`, load and entry address 0x80208000, supported legacy hashes, and an embedded device tree identifying exactly `zte,mf289f` or `zte,mf286d`. It rejects cross-model images, sha256 hashes, and external ramdisk-1 overlays.
 - **Device support report for GitHub Issues:** If root access succeeds on an untested firmware or related ZTE model and a read-only partition or Stage 1 preflight guard rejects the layout, the Web UI, CLI wizard, and single-step commands automatically gather a sanitized, read-only Markdown report (saved as `device-support-report.md` in the workspace) with a one-click Copy button and GitHub issue link. It includes firmware, kernel, `/proc/mtd`, `ubinfo -a`, U-Boot banner, kernel FIT magic, hardware IDs, and available tools while excluding MAC addresses, IMEI, NVRAM, credentials, and raw ART calibration bytes. You can also generate one anytime via `mf289f-flasher report` or the **Create support report** button in Step 2.
-- **Step 1, Images:** Lets you choose the OpenWrt version, download the official initramfs-zImage.itb with upstream sha256sums verification, build a custom squashfs-sysupgrade.bin via OpenWrt ASU with race-free Wi-Fi and 4-core speed tuning enabled by default, or upload and verify local files.
-- **Step 2, Full backup:** Automatically opens root access through chkSvr, dumps and double-checks all 20 partitions from mtd00 to mtd19 totaling 130 MiB, verifies existing backup folders, and runs an offline audit of mtd06, mtd09, and mtd17. Manual root-shell relay and SSH remain available as advanced alternatives.
+- **Step 1, Images:** Lets you select MF289F or MF286D, choose the OpenWrt version, download official images with upstream sha256sums verification, build a custom sysupgrade via OpenWrt ASU, or upload local files. MF289F-only IRQ tuning is automatically disabled for MF286D.
+- **Step 2, Full backup:** Automatically opens root access through chkSvr, detects the exact profile, dumps and double-checks all 20 partitions totaling 130 MiB, and audits the profile's U-Boot, ART, and rootfs role partitions.
 - **Step 3, Temporary system:** Uses the same automatic chkSvr root transport and embeds the exact [router_stage1_initramfs.sh](../scripts/router_stage1_initramfs.sh) script, verified byte-for-byte by Go tests. Before writing ubi0_0, it requires verified images, a verified backup, and a passing read-only preflight, then performs a RAM backup, 3x MD5 read-back, automatic rollback with exit code 31, a strict do-not-reboot lock on rollback failure with exit code 32, and no automatic reboot. The flash script writes to a local RAM log so a network drop cannot interrupt it through a broken output pipe.
-- **Step 4, Permanent install** checks the MF289F board, initramfs, partitions and UBI volumes over SSH. It reports Wi-Fi and modem status and warns about bad blocks. Before removing the stock `ubi_rootfs`, it verifies the upload MD5, checks the image against OpenWrt's signature policy and device metadata, and calculates whether the installation will fit. It rechecks UBI space after removal and requires `sysupgrade -T -n` to pass before starting `sysupgrade -n`. A kernel-only retry skips removal. Unexpected volumes, including `ubi_rootfs_data`, stop the install.
-- **Step 5, Finish:** Verifies permanent overlay storage, the UBI layout of kernel, rootfs, and rootfs_data — warning on any nonzero `bad_peb_count` — plus Wi-Fi status, the X24 modem, 4-core tuning status, and dmesg health, with one-click installers for [mf289f-tune-irq.sh](../templates/mf289f-tune-irq.sh) and [lte-reconnect.sh](../templates/lte-reconnect.sh).
+- **Step 4, Permanent install** checks the running board, full profile, profile-specific rootfs attachment, and UBI volumes over SSH. The selected sysupgrade must identify the same device before the stock `ubi_rootfs` can be removed.
+- **Step 5, Finish:** Verifies permanent overlay storage, UBI layout, Wi-Fi, modem, and dmesg health. MF289F retains the one-click IRQ tuning; the generic LTE reconnect helper remains available on both profiles.
 
 ## Download or build and run
 
@@ -31,9 +31,12 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o mf289f-flasher ./cmd/mf289f
 
 # Guided terminal workflow with the same steps and safety gates
 ./mf289f-flasher wizard
+
+# MF286D Nordic B14 profile
+./mf289f-flasher wizard --device mf286d
 ```
 
-The `wizard` subcommand runs the same guided steps and safety gates as the Web UI directly in the terminal, covering image selection, automatic stock root access, the 20-partition backup, Stage 1, reboot handoff with SSH wait and retry, Stage 2, and post-install checks. Individual subcommands such as `root`, `backup`, `stage1`, `stage2`, and the offline verifiers are also available for scripting.
+The `wizard` subcommand runs the same guided steps and strict gates as the Web UI directly in the terminal, covering image selection, automatic stock root access, the 20-partition backup, Stage 1, reboot handoff with SSH wait and retry, Stage 2, and post-install checks. Individual subcommands such as `root`, `backup`, `stage1`, `stage2`, and the offline verifiers are also available for scripting.
 
 Useful wizard options:
 
@@ -94,7 +97,7 @@ The server binds to loopback only at http://127.0.0.1:18289 by default, protects
 Flag summary:
 
 - **All stock live commands:** Accept `--router`, `--local-ip`, `--chk-port`, and `--timeout`.
-- **`wizard` command:** Also accepts `--workdir`, `--from` with "images", "backup", "stage1", "stage2", or "postinstall", `--lang` with "auto", "en", or "de", plus `--initramfs`, `--sysupgrade`, `--backup-dir`, `--ssh-host`, `--ssh-port`, `--ssh-user`, and `--ssh-password`.
+- **`wizard` command:** Also accepts `--device mf289f|mf286d`, `--workdir`, `--from`, `--lang`, local image and backup paths, and OpenWrt SSH settings.
 - **`stage2` command:** Accepts `--mode`, `--image`, `--confirm`, `--ssh-host`, `--ssh-port`, `--ssh-user`, `--ssh-password`, and `--timeout`.
 - **Language and networking:** Single-step CLI commands follow your system locale or `MF289F_LANG=en|de`. Your PC and router must be able to reach each other over the stock LAN. The `--local-ip` address is auto-detected normally, so set it explicitly only if multiple interfaces or a VPN are active, and make sure your firewall allows the temporary callback from the router. Stage 1 never reboots automatically.
 

@@ -16,11 +16,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/device"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/fit"
 )
 
 const (
-	MaxImageBytes = int64(32 * 1024 * 1024) // 32 MiB cap (mtd17 is 29 MiB)
+	MaxImageBytes = int64(32 * 1024 * 1024) // 32 MiB cap (the rootfs MTD is 29 MiB)
 )
 
 // Client manages downloading and verifying official OpenWrt images
@@ -206,8 +207,13 @@ func (c *Client) DownloadOfficialInitramfs(ctx context.Context, destDir string, 
 }
 
 // DownloadOfficialInitramfsForVersion downloads the unmodified official OpenWrt initramfs-zImage.itb
-// for version, verifies its SHA-256 against upstream sha256sums, and runs strict DE B08 U-Boot 2012.07 FIT verification.
+// for version, verifies its SHA-256 against upstream sha256sums, and runs strict FIT verification.
 func (c *Client) DownloadOfficialInitramfsForVersion(ctx context.Context, version, destDir string, onProgress func(got, total int64), onLog func(string)) (*fit.InitramfsReport, error) {
+	return c.DownloadOfficialInitramfsForDeviceVersion(ctx, version, device.MF289F, destDir, onProgress, onLog)
+}
+
+// DownloadOfficialInitramfsForDeviceVersion downloads and verifies one supported device image.
+func (c *Client) DownloadOfficialInitramfsForDeviceVersion(ctx context.Context, version, deviceID, destDir string, onProgress func(got, total int64), onLog func(string)) (*fit.InitramfsReport, error) {
 	ver, err := ValidateVersion(version)
 	if err != nil {
 		return nil, err
@@ -221,7 +227,10 @@ func (c *Client) DownloadOfficialInitramfsForVersion(ctx context.Context, versio
 		}
 	}
 
-	filename := InitramfsFilenameFor(ver)
+	filename, err := InitramfsFilenameForDevice(ver, deviceID)
+	if err != nil {
+		return nil, err
+	}
 	base := c.releaseBaseFor(ver)
 	sumsURL := base + "/sha256sums"
 	emit("Fetching upstream sha256sums from " + sumsURL + " ...")
@@ -237,7 +246,7 @@ func (c *Client) DownloadOfficialInitramfsForVersion(ctx context.Context, versio
 
 	dstPath := filepath.Join(destDir, filename)
 	if existingSHA, err := fileSHA256(dstPath); err == nil && strings.EqualFold(existingSHA, wantSHA) {
-		if rep, verr := fit.VerifyInitramfs(dstPath, false); verr == nil {
+		if rep, verr := fit.VerifyInitramfsForProfile(dstPath, deviceID, false); verr == nil {
 			emit(fmt.Sprintf("Verified existing OpenWrt %s initramfs on disk.", ver))
 			return rep, nil
 		}
@@ -249,9 +258,9 @@ func (c *Client) DownloadOfficialInitramfsForVersion(ctx context.Context, versio
 	if _, err := c.downloadToFile(ctx, imgURL, tmpPath, wantSHA, onProgress); err != nil {
 		return nil, err
 	}
-	emit("SHA-256 matches upstream sha256sums. Verifying FIT structure for DE B08 U-Boot 2012.07...")
+	emit("SHA-256 matches upstream sha256sums. Verifying FIT structure and embedded device identity...")
 
-	rep, err := fit.VerifyInitramfs(tmpPath, false)
+	rep, err := fit.VerifyInitramfsForProfile(tmpPath, deviceID, false)
 	if err != nil {
 		_ = os.Remove(tmpPath)
 		return nil, fmt.Errorf("offline FIT verification failed: %w", err)
@@ -273,6 +282,11 @@ func (c *Client) DownloadOfficialSysupgrade(ctx context.Context, destDir string,
 // DownloadOfficialSysupgradeForVersion downloads the standard official OpenWrt squashfs-sysupgrade.bin
 // for version, verifies its SHA-256 against upstream sha256sums, and runs strict offline sysupgrade verification.
 func (c *Client) DownloadOfficialSysupgradeForVersion(ctx context.Context, version, destDir string, onProgress func(got, total int64), onLog func(string)) (*fit.SysupgradeReport, error) {
+	return c.DownloadOfficialSysupgradeForDeviceVersion(ctx, version, device.MF289F, destDir, onProgress, onLog)
+}
+
+// DownloadOfficialSysupgradeForDeviceVersion downloads and verifies one supported device image.
+func (c *Client) DownloadOfficialSysupgradeForDeviceVersion(ctx context.Context, version, deviceID, destDir string, onProgress func(got, total int64), onLog func(string)) (*fit.SysupgradeReport, error) {
 	ver, err := ValidateVersion(version)
 	if err != nil {
 		return nil, err
@@ -286,7 +300,10 @@ func (c *Client) DownloadOfficialSysupgradeForVersion(ctx context.Context, versi
 		}
 	}
 
-	filename := SysupgradeFilenameFor(ver)
+	filename, err := SysupgradeFilenameForDevice(ver, deviceID)
+	if err != nil {
+		return nil, err
+	}
 	base := c.releaseBaseFor(ver)
 	sumsURL := base + "/sha256sums"
 	emit("Fetching upstream sha256sums from " + sumsURL + " ...")
@@ -301,7 +318,7 @@ func (c *Client) DownloadOfficialSysupgradeForVersion(ctx context.Context, versi
 
 	dstPath := filepath.Join(destDir, filename)
 	if existingSHA, err := fileSHA256(dstPath); err == nil && strings.EqualFold(existingSHA, wantSHA) {
-		if rep, verr := fit.VerifySysupgrade(dstPath); verr == nil {
+		if rep, verr := fit.VerifySysupgradeForProfile(dstPath, deviceID); verr == nil {
 			emit(fmt.Sprintf("Verified existing OpenWrt %s sysupgrade on disk.", ver))
 			return rep, nil
 		}
@@ -313,7 +330,7 @@ func (c *Client) DownloadOfficialSysupgradeForVersion(ctx context.Context, versi
 	if _, err := c.downloadToFile(ctx, imgURL, tmpPath, wantSHA, onProgress); err != nil {
 		return nil, err
 	}
-	rep, err := fit.VerifySysupgrade(tmpPath)
+	rep, err := fit.VerifySysupgradeForProfile(tmpPath, deviceID)
 	if err != nil {
 		_ = os.Remove(tmpPath)
 		return nil, fmt.Errorf("offline sysupgrade verification failed: %w", err)
@@ -373,11 +390,24 @@ func (c *Client) BuildCustomSysupgradeASU(
 }
 
 // BuildCustomSysupgradeASUForVersion requests a personalized OpenWrt squashfs-sysupgrade.bin
-// for version from the official OpenWrt Attended Sysupgrade server using the MF289F package list
+// for version from the official OpenWrt Attended Sysupgrade server using the legacy MF289F defaults.
 // and race-free Wi-Fi + 4-core tuning first-boot script, verifies SHA-256, and runs offline FIT/SquashFS checks.
 func (c *Client) BuildCustomSysupgradeASUForVersion(
 	ctx context.Context,
 	version string,
+	destDir string,
+	wifiCfg WifiDefaultsConfig,
+	extraPackages []string,
+	onProgress func(got, total int64),
+	onLog func(string),
+) (*fit.SysupgradeReport, error) {
+	return c.BuildCustomSysupgradeASUForDeviceVersion(ctx, version, device.MF289F, destDir, wifiCfg, extraPackages, onProgress, onLog)
+}
+
+// BuildCustomSysupgradeASUForDeviceVersion requests and verifies an image for one device profile.
+func (c *Client) BuildCustomSysupgradeASUForDeviceVersion(
+	ctx context.Context,
+	version, deviceID string,
 	destDir string,
 	wifiCfg WifiDefaultsConfig,
 	extraPackages []string,
@@ -397,12 +427,17 @@ func (c *Client) BuildCustomSysupgradeASUForVersion(
 		}
 	}
 
+	profile, ok := device.ByID(deviceID)
+	if !ok {
+		return nil, fmt.Errorf("unsupported device profile %q", deviceID)
+	}
+	wifiCfg = DefaultsForDevice(wifiCfg, deviceID)
 	defaultsScript, err := RenderFirstBootDefaults(wifiCfg)
 	if err != nil {
 		return nil, fmt.Errorf("invalid Wi-Fi defaults config: %w", err)
 	}
 
-	basePkgs, diffPkgs := PackagesForVersion(ver)
+	basePkgs, diffPkgs := PackagesForDeviceVersion(ver, deviceID)
 	pkgSeen := make(map[string]bool)
 	var pkgs []string
 	for _, p := range basePkgs {
@@ -429,7 +464,7 @@ func (c *Client) BuildCustomSysupgradeASUForVersion(
 		Distro:       "openwrt",
 		Version:      ver,
 		Target:       TargetPlatform,
-		Profile:      TargetProfile,
+		Profile:      profile.OpenWrtProfile,
 		Packages:     pkgs,
 		DiffPackages: diffPkgs,
 		Defaults:     defaultsScript,
@@ -553,7 +588,7 @@ func (c *Client) BuildCustomSysupgradeASUForVersion(
 	}
 	emit("SHA-256 verified against ASU manifest. Running offline FIT/SquashFS checks...")
 
-	rep, err := fit.VerifySysupgrade(tmpPath)
+	rep, err := fit.VerifySysupgradeForProfile(tmpPath, deviceID)
 	if err != nil {
 		_ = os.Remove(tmpPath)
 		return nil, fmt.Errorf("ASU sysupgrade failed offline verification: %w", err)

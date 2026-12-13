@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/backup"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/device"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/fit"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/images"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stage1"
@@ -215,6 +216,7 @@ func (s *Server) handleGetState(w http.ResponseWriter, r *http.Request) {
 		"default_packages":      images.DefaultPackages(),
 		"firmware_selector_url": images.FirmwareSelectorURL,
 		"target_version":        images.TargetOpenWrtVersion,
+		"device_profiles":       device.Profiles(),
 	})
 }
 
@@ -280,24 +282,35 @@ func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request) {
 // --- Step 1 Handlers ---
 
 type versionReq struct {
-	Version string `json:"version"`
+	Version  string `json:"version"`
+	DeviceID string `json:"device_id"`
 }
 
-func decodeOptionalVersion(r *http.Request) (string, error) {
+func decodeOptionalVersion(r *http.Request) (string, string, error) {
 	if r.Body == nil {
-		return images.DefaultOpenWrtVersion, nil
+		return images.DefaultOpenWrtVersion, device.MF289F, nil
 	}
 	var req versionReq
 	if err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20)).Decode(&req); err != nil {
 		// Empty body is fine and falls back to default version
-		return images.DefaultOpenWrtVersion, nil
+		return images.DefaultOpenWrtVersion, device.MF289F, nil
 	}
-	return images.ValidateVersion(req.Version)
+	version, err := images.ValidateVersion(req.Version)
+	if err != nil {
+		return "", "", err
+	}
+	if strings.TrimSpace(req.DeviceID) == "" {
+		req.DeviceID = device.MF289F
+	}
+	if _, ok := device.ByID(req.DeviceID); !ok {
+		return "", "", fmt.Errorf("unsupported device profile %q", req.DeviceID)
+	}
+	return version, req.DeviceID, nil
 }
 
 func (s *Server) handleDownloadInitramfs(w http.ResponseWriter, r *http.Request) {
 	en := reqIsEnglish(r)
-	ver, err := decodeOptionalVersion(r)
+	ver, deviceID, err := decodeOptionalVersion(r)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
@@ -310,7 +323,7 @@ func (s *Server) handleDownloadInitramfs(w http.ResponseWriter, r *http.Request)
 	s.State.broadcastState()
 	go func() {
 		imgDir := filepath.Join(s.State.workspaceDir, "images")
-		rep, dlErr := s.ImagesClient.DownloadOfficialInitramfsForVersion(ctx, ver, imgDir,
+		rep, dlErr := s.ImagesClient.DownloadOfficialInitramfsForDeviceVersion(ctx, ver, deviceID, imgDir,
 			func(got, total int64) {
 				s.State.updateProgress(got, total, tr(en, "Lade initramfs-zImage.itb...", "Downloading initramfs-zImage.itb..."))
 			},
@@ -336,7 +349,7 @@ func (s *Server) handleDownloadInitramfs(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handleDownloadSysupgrade(w http.ResponseWriter, r *http.Request) {
 	en := reqIsEnglish(r)
-	ver, err := decodeOptionalVersion(r)
+	ver, deviceID, err := decodeOptionalVersion(r)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
@@ -349,7 +362,7 @@ func (s *Server) handleDownloadSysupgrade(w http.ResponseWriter, r *http.Request
 	s.State.broadcastState()
 	go func() {
 		imgDir := filepath.Join(s.State.workspaceDir, "images")
-		rep, dlErr := s.ImagesClient.DownloadOfficialSysupgradeForVersion(ctx, ver, imgDir,
+		rep, dlErr := s.ImagesClient.DownloadOfficialSysupgradeForDeviceVersion(ctx, ver, deviceID, imgDir,
 			func(got, total int64) {
 				s.State.updateProgress(got, total, tr(en, "Lade squashfs-sysupgrade.bin...", "Downloading squashfs-sysupgrade.bin..."))
 			},
@@ -371,6 +384,7 @@ func (s *Server) handleDownloadSysupgrade(w http.ResponseWriter, r *http.Request
 
 type buildASUReq struct {
 	Version       string                    `json:"version"`
+	DeviceID      string                    `json:"device_id"`
 	Wifi          images.WifiDefaultsConfig `json:"wifi"`
 	ExtraPackages []string                  `json:"extra_packages,omitempty"`
 }
@@ -387,6 +401,14 @@ func (s *Server) handleBuildASU(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if req.DeviceID == "" {
+		req.DeviceID = device.MF289F
+	}
+	if _, ok := device.ByID(req.DeviceID); !ok {
+		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("unsupported device profile %q", req.DeviceID))
+		return
+	}
+	req.Wifi = images.DefaultsForDevice(req.Wifi, req.DeviceID)
 	if _, err := req.Wifi.NormalizeAndValidate(); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
@@ -399,7 +421,7 @@ func (s *Server) handleBuildASU(w http.ResponseWriter, r *http.Request) {
 	s.State.broadcastState()
 	go func() {
 		imgDir := filepath.Join(s.State.workspaceDir, "images")
-		rep, bErr := s.ImagesClient.BuildCustomSysupgradeASUForVersion(ctx, ver, imgDir, req.Wifi, req.ExtraPackages,
+		rep, bErr := s.ImagesClient.BuildCustomSysupgradeASUForDeviceVersion(ctx, ver, req.DeviceID, imgDir, req.Wifi, req.ExtraPackages,
 			func(got, total int64) {
 				s.State.updateProgress(got, total, tr(en, "Lade fertiges Custom-sysupgrade...", "Downloading custom sysupgrade..."))
 			},
@@ -421,7 +443,8 @@ func (s *Server) handleBuildASU(w http.ResponseWriter, r *http.Request) {
 
 type renderDefaultsReq struct {
 	images.WifiDefaultsConfig
-	Version string `json:"version"`
+	Version  string `json:"version"`
+	DeviceID string `json:"device_id"`
 }
 
 func (s *Server) handleRenderDefaults(w http.ResponseWriter, r *http.Request) {
@@ -435,17 +458,26 @@ func (s *Server) handleRenderDefaults(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if req.DeviceID == "" {
+		req.DeviceID = device.MF289F
+	}
+	if _, ok := device.ByID(req.DeviceID); !ok {
+		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("unsupported device profile %q", req.DeviceID))
+		return
+	}
+	req.WifiDefaultsConfig = images.DefaultsForDevice(req.WifiDefaultsConfig, req.DeviceID)
 	script, err := images.RenderFirstBootDefaults(req.WifiDefaultsConfig)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	pkgs, _ := images.PackagesForVersion(ver)
+	pkgs, _ := images.PackagesForDeviceVersion(ver, req.DeviceID)
+	selectorURL, _ := images.FirmwareSelectorURLForDevice(ver, req.DeviceID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version":               ver,
 		"script":                script,
 		"packages":              strings.Join(pkgs, " "),
-		"firmware_selector_url": images.FirmwareSelectorURLFor(ver),
+		"firmware_selector_url": selectorURL,
 	})
 }
 
@@ -615,9 +647,9 @@ func (s *Server) handleStockProbe(w http.ResponseWriter, r *http.Request) {
 			), rep.Firmware, rep.Identity))
 		} else {
 			s.State.Log("warn", "stockroot", fmt.Sprintf(tr(en,
-				"Ungetestete Firmware %q, Root-Zugriff aktiv: %s. Live geprüft wurde nur %s; du kannst trotzdem fortfahren, die MTD-, UBI- und Secure-Boot-Prüfungen bleiben aktiv.",
-				"Untested firmware %q, root access active: %s. Only %s was live-verified; you can still continue, and MTD, UBI, and Secure Boot checks remain enforced.",
-			), rep.Firmware, rep.Identity, stockroot.SupportedFirmware))
+				"Ungetestete Firmware %q, Root-Zugriff aktiv: %s. Du kannst trotzdem fortfahren; exakte MTD-, UBI- und Stock-FIT-Prüfungen bleiben aktiv.",
+				"Untested firmware %q, root access active: %s. You can still continue; exact MTD, UBI, and stock FIT checks remain enforced.",
+			), rep.Firmware, rep.Identity))
 		}
 		s.State.finishTask(nil)
 	}()
@@ -737,9 +769,9 @@ func (s *Server) handleBackupAutoStart(w http.ResponseWriter, r *http.Request) {
 		s.recordStockRoot(rep)
 		if !rep.VerifiedFirmware {
 			s.State.Log("warn", "stockroot", fmt.Sprintf(tr(en,
-				"Ungetestete Firmware %q (live geprüft nur auf %s); fahre mit Backup und Hardware-Prüfungen fort.",
-				"Untested firmware %q (live-verified only on %s); continuing with backup and hardware checks.",
-			), rep.Firmware, stockroot.SupportedFirmware))
+				"Ungetestete Firmware %q; fahre mit Backup und exakter Profilprüfung fort.",
+				"Untested firmware %q; continuing with backup and exact profile validation.",
+			), rep.Firmware))
 		}
 		manifest, bErr := backup.RunRelayBackup(ctx, client, cfg.LocalIP, cfg.RouterIP, dir,
 			func(p backup.Progress) {
@@ -782,6 +814,7 @@ type backupRelayReq struct {
 	LocalIP  string `json:"local_ip"`
 	RouterIP string `json:"router_ip"`
 	Dir      string `json:"dir"`
+	DeviceID string `json:"device_id"`
 }
 
 func (s *Server) resolveBackupDir(raw string) (string, error) {
@@ -811,6 +844,16 @@ func (s *Server) handleBackupRelayStart(w http.ResponseWriter, r *http.Request) 
 	if routerIP == "" {
 		routerIP = "192.168.0.1"
 	}
+	if req.DeviceID == "" {
+		s.State.mu.Lock()
+		if s.State.initramfs != nil {
+			req.DeviceID = s.State.initramfs.DeviceID
+		}
+		s.State.mu.Unlock()
+	}
+	if req.DeviceID == "" {
+		req.DeviceID = device.MF289F
+	}
 
 	// Close any previous backup relay cleanly
 	s.State.mu.Lock()
@@ -822,14 +865,14 @@ func (s *Server) handleBackupRelayStart(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var sess *backup.RelayBackupSession
-	sess, err = backup.StartRelayBackupSession(strings.TrimSpace(req.LocalIP), routerIP, dir,
+	sess, err = backup.StartRelayBackupSessionForProfile(strings.TrimSpace(req.LocalIP), routerIP, dir, req.DeviceID,
 		func(p backup.Progress) {
 			s.State.mu.Lock()
 			s.State.backupProgress = &p
 			if sess != nil {
 				snap := sess.Snapshot()
 				if snap.Done && snap.Audit != nil {
-					if m, verr := backup.VerifyExistingBackupDir(dir); verr == nil {
+					if m, verr := backup.VerifyExistingBackupDirForProfile(dir, req.DeviceID); verr == nil {
 						s.State.backupManifest = m
 						s.State.savePersistedLocked()
 					}
@@ -1133,9 +1176,9 @@ func (s *Server) handleStage1AutoRun(w http.ResponseWriter, r *http.Request) {
 		s.recordStockRoot(rep)
 		if !rep.VerifiedFirmware {
 			s.State.Log("warn", "stockroot", fmt.Sprintf(tr(en,
-				"Ungetestete Firmware %q (live geprüft nur auf %s); MTD-, UBI- und Secure-Boot-Prüfungen bleiben aktiv.",
-				"Untested firmware %q (live-verified only on %s); MTD, UBI, and Secure Boot checks remain enforced.",
-			), rep.Firmware, stockroot.SupportedFirmware))
+				"Ungetestete Firmware %q; exakte MTD-, UBI- und Stock-FIT-Prüfungen bleiben aktiv.",
+				"Untested firmware %q; exact MTD, UBI, and stock FIT checks remain enforced.",
+			), rep.Firmware))
 		}
 		res, runErr := stage1.RunRelay(ctx, client, cfg.LocalIP, cfg.RouterIP, req.Mode, itbPath, itbMD5,
 			func(line string) {
@@ -1470,7 +1513,7 @@ func (s *Server) handleStage2Inspect(w http.ResponseWriter, r *http.Request) {
 			if len(rep.Warnings) > 0 {
 				lvl = "warn"
 			}
-			s.State.Log(lvl, "stage2", fmt.Sprintf("OpenWrt %s initramfs ready for Stage 2 (mtd9=ART, ubi0=mtd17, bad_pebs=%d, Radios=%v, X24=%v).", rep.OpenWrtRelease, rep.BadPEBs, rep.Radios, rep.HasModemWDM))
+			s.State.Log(lvl, "stage2", fmt.Sprintf("OpenWrt %s initramfs ready for Stage 2 (device=%s, ubi0=mtd%d, bad_pebs=%d, radios=%v, modem=%v).", rep.OpenWrtRelease, rep.DeviceID, rep.RootfsMTD, rep.BadPEBs, rep.Radios, rep.HasModemWDM))
 			s.State.finishTask(nil)
 		} else {
 			msg := strings.Join(rep.Errors, "; ")

@@ -38,6 +38,7 @@ const (
 
 // Result is the structured outcome of running router_stage1_initramfs.sh (via LAN Relay or SSH).
 type Result struct {
+	DeviceID       string   `json:"device_id"`
 	Mode           string   `json:"mode"`
 	ExitCode       int      `json:"exit_code"`
 	Status         string   `json:"status"` // preflight_ok | stage1_verified_ok | rollback_verified_ok | critical_rollback_failed | failed
@@ -46,13 +47,13 @@ type Result struct {
 	BadPEBs        int      `json:"bad_pebs"`
 	Warnings       []string `json:"warnings,omitempty"`
 	ImageMD5       string   `json:"image_md5"`
-	StockFITMagic  string `json:"stock_fit_magic,omitempty"`
-	StockBackupMD5 string `json:"stock_backup_md5,omitempty"`
-	VerifiedMD5    string `json:"verified_md5,omitempty"`
-	PreflightLine  string `json:"preflight_line,omitempty"`
-	VerifiedLine   string `json:"verified_line,omitempty"`
-	RawOutput      string `json:"raw_output"`
-	CompletedAt    string `json:"completed_at"`
+	StockFITMagic  string   `json:"stock_fit_magic,omitempty"`
+	StockBackupMD5 string   `json:"stock_backup_md5,omitempty"`
+	VerifiedMD5    string   `json:"verified_md5,omitempty"`
+	PreflightLine  string   `json:"preflight_line,omitempty"`
+	VerifiedLine   string   `json:"verified_line,omitempty"`
+	RawOutput      string   `json:"raw_output"`
+	CompletedAt    string   `json:"completed_at"`
 }
 
 // ScriptMD5 returns the lowercase hex MD5 of the embedded router_stage1_initramfs.sh.
@@ -71,11 +72,11 @@ func ExitCodeExplanation(rc int) string {
 	case 10:
 		return "Initramfs image not found under /tmp on the router"
 	case 11:
-		return "Aborted by MTD guard: mtd9 is not 0:ART (possibly wrong device such as ZTE MF286D)."
+		return "Aborted by the device profile or ART partition guard."
 	case 12:
-		return "Aborted by MTD guard: mtd10 is not mac."
+		return "Aborted by the MAC partition guard."
 	case 13:
-		return "Aborted by MTD guard: mtd17 is not 29 MiB rootfs."
+		return "Aborted by the exact static MTD layout guard."
 	case 14:
 		return "Required router tool is missing: ubinfo, ubirsvol, ubiupdatevol, or md5sum."
 	case 15:
@@ -101,9 +102,9 @@ func ExitCodeExplanation(rc int) string {
 	case 25:
 		return "Less than 20,000 KiB free RAM in /tmp."
 	case 26:
-		return "Aborted: ubi0 is not attached to mtd17."
+		return "Aborted: ubi0 is not attached to the profile's rootfs MTD."
 	case 27:
-		return "SECURE BOOT GUARD: running stock kernel in ubi0_0 does not start with raw FIT magic d00dfeed. Secure Boot may be enabled."
+		return "Stock kernel guard: running ubi0_0 does not start with raw FIT magic d00dfeed."
 	case 28:
 		return "RAM backup of stock kernel failed validation. Aborted before any flash write."
 	case 30:
@@ -174,7 +175,7 @@ func ParseResult(mode string, exitCode int, imageMD5, rawOutput string) *Result 
 			}
 		}
 		if !hasBadPEBWarn {
-			addWarning(fmt.Sprintf("ubi0 reports bad_peb_count=%d on mtd17 (factory or worn NAND blocks). UBI handles bad blocks automatically as long as free LEBs are sufficient; continuing with warning.", res.BadPEBs))
+			addWarning(fmt.Sprintf("ubi0 reports bad_peb_count=%d. UBI handles bad blocks automatically as long as free LEBs are sufficient; continuing with warning.", res.BadPEBs))
 		}
 	}
 	if m := reStockBakMD5.FindStringSubmatch(rawOutput); m != nil {
@@ -196,9 +197,9 @@ func ParseResult(mode string, exitCode int, imageMD5, rawOutput string) *Result 
 		if res.PreflightLine != "" {
 			res.Status = StatusPreflightOK
 			if len(res.Warnings) > 0 {
-				res.Summary = "Preflight passed with warning(s) (read-only; zero flash writes). Hardware, MTD, UBI, and Secure Boot OFF confirmed — review warnings before continuing."
+				res.Summary = "Preflight passed with warning(s) (read-only; zero flash writes). Device profile, MTD, UBI, and stock FIT format confirmed — review warnings before continuing."
 			} else {
-				res.Summary = "Preflight passed (read-only; zero flash writes). Hardware, MTD, UBI, and Secure Boot OFF confirmed."
+				res.Summary = "Preflight passed (read-only; zero flash writes). Device profile, MTD, UBI, and stock FIT format confirmed."
 			}
 		} else {
 			res.Status = StatusFailed
@@ -244,6 +245,7 @@ type RelaySession struct {
 	mu          sync.Mutex
 	Mode        string
 	ExpectedMD5 string
+	DeviceID    string
 	Relay       *transport.LANRelayServer
 	ScriptURL   string
 	ShellCmd    string
@@ -274,6 +276,7 @@ func StartRelaySession(
 	s := &RelaySession{
 		Mode:        mode,
 		ExpectedMD5: rep.MD5,
+		DeviceID:    rep.DeviceID,
 		Relay:       relay,
 		onLog:       onLog,
 		onComplete:  onComplete,
@@ -305,6 +308,7 @@ func StartRelaySession(
 		}
 		rawOut := string(body)
 		res := ParseResult(s.Mode, rc, s.ExpectedMD5, rawOut)
+		res.DeviceID = s.DeviceID
 
 		s.mu.Lock()
 		s.Started = true
@@ -327,7 +331,7 @@ func StartRelaySession(
 		_, _ = io.WriteString(w, "OK\n")
 	})
 
-	wrapper := buildRelayStage1Wrapper(mode, scriptURL, ScriptMD5(), imageURL, rep.MD5, reportURL, doneURL)
+	wrapper := buildRelayStage1Wrapper(rep.DeviceID, mode, scriptURL, ScriptMD5(), imageURL, rep.MD5, reportURL, doneURL)
 	s.ScriptURL = relay.RegisterBytes("run_stage1.sh", "text/plain; charset=utf-8", []byte(wrapper))
 	s.ShellCmd = fmt.Sprintf("curl -fsSL %s | sh", s.ScriptURL)
 	return s, nil
@@ -366,7 +370,9 @@ func RunRelay(
 	if strings.TrimSpace(runRes.Stderr) != "" {
 		combined += "\n" + runRes.Stderr
 	}
-	return ParseResult(mode, runRes.ExitCode, sess.ExpectedMD5, combined), nil
+	parsed := ParseResult(mode, runRes.ExitCode, sess.ExpectedMD5, combined)
+	parsed.DeviceID = sess.DeviceID
+	return parsed, nil
 }
 
 // RelaySnapshot is a race-free view of a RelaySession.
@@ -406,12 +412,13 @@ func (s *RelaySession) Close() error {
 	return nil
 }
 
-func buildRelayStage1Wrapper(mode, scriptURL, scriptMD5, imageURL, imageMD5, reportURL, doneURL string) string {
+func buildRelayStage1Wrapper(profileID, mode, scriptURL, scriptMD5, imageURL, imageMD5, reportURL, doneURL string) string {
 	var b strings.Builder
 	b.WriteString("#!/bin/sh\n")
 	b.WriteString("set -eu\n")
 	b.WriteString("PATH=/sbin:/usr/sbin:/bin:/usr/bin; export PATH\n")
 	b.WriteString("MODE=" + transport.ShellQuote(mode) + "\n")
+	b.WriteString("PROFILE=" + transport.ShellQuote(profileID) + "\n")
 	b.WriteString("SCRIPT_URL=" + transport.ShellQuote(scriptURL) + "\n")
 	b.WriteString("SCRIPT_MD5=" + transport.ShellQuote(scriptMD5) + "\n")
 	b.WriteString("IMAGE_URL=" + transport.ShellQuote(imageURL) + "\n")
@@ -459,7 +466,7 @@ LOG_FILE="/tmp/stage1_run_$$.log"
 rm -f "$LOG_FILE"
 report "Executing router_stage1_initramfs.sh --${MODE} (SIGPIPE-safe local log)..."
 set +e
-sh "$SCRIPT_DST" "--${MODE}" --md5 "$IMAGE_MD5" "$IMAGE_DST" > "$LOG_FILE" 2>&1
+sh "$SCRIPT_DST" --profile "$PROFILE" "--${MODE}" --md5 "$IMAGE_MD5" "$IMAGE_DST" > "$LOG_FILE" 2>&1
 RC=$?
 set -e
 cat "$LOG_FILE"
@@ -541,8 +548,9 @@ func RunSSH(
 	}
 
 	// 3. Execute router_stage1_initramfs.sh (--preflight or --execute)
-	cmd := fmt.Sprintf("sh %s --%s --md5 %s %s",
+	cmd := fmt.Sprintf("sh %s --profile %s --%s --md5 %s %s",
 		transport.ShellQuote(RemoteScriptPath),
+		transport.ShellQuote(rep.DeviceID),
 		mode,
 		transport.ShellQuote(rep.MD5),
 		transport.ShellQuote(RemoteImagePath),
@@ -566,6 +574,7 @@ func RunSSH(
 	}
 
 	parsed := ParseResult(mode, runRes.ExitCode, rep.MD5, combined)
+	parsed.DeviceID = rep.DeviceID
 	emit(fmt.Sprintf("Stage 1 %s finished: exit=%d status=%s: %s", mode, parsed.ExitCode, parsed.Status, parsed.Summary))
 	return parsed, nil
 }

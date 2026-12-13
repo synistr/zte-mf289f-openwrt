@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/device"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/transport"
 )
 
@@ -45,17 +46,47 @@ func ReleaseBaseURLFor(version string) string {
 
 // InitramfsFilenameFor returns the official unmodified initramfs .itb filename for version.
 func InitramfsFilenameFor(version string) string {
-	return fmt.Sprintf("openwrt-%s-ipq40xx-generic-%s-initramfs-zImage.itb", version, TargetProfile)
+	name, _ := InitramfsFilenameForDevice(version, device.MF289F)
+	return name
+}
+
+// InitramfsFilenameForDevice returns the official image name for one supported device.
+func InitramfsFilenameForDevice(version, deviceID string) (string, error) {
+	profile, ok := device.ByID(deviceID)
+	if !ok {
+		return "", fmt.Errorf("unsupported device profile %q", deviceID)
+	}
+	return fmt.Sprintf("openwrt-%s-ipq40xx-generic-%s-initramfs-zImage.itb", version, profile.OpenWrtProfile), nil
 }
 
 // SysupgradeFilenameFor returns the official standard squashfs-sysupgrade.bin filename for version.
 func SysupgradeFilenameFor(version string) string {
-	return fmt.Sprintf("openwrt-%s-ipq40xx-generic-%s-squashfs-sysupgrade.bin", version, TargetProfile)
+	name, _ := SysupgradeFilenameForDevice(version, device.MF289F)
+	return name
+}
+
+// SysupgradeFilenameForDevice returns the official image name for one supported device.
+func SysupgradeFilenameForDevice(version, deviceID string) (string, error) {
+	profile, ok := device.ByID(deviceID)
+	if !ok {
+		return "", fmt.Errorf("unsupported device profile %q", deviceID)
+	}
+	return fmt.Sprintf("openwrt-%s-ipq40xx-generic-%s-squashfs-sysupgrade.bin", version, profile.OpenWrtProfile), nil
 }
 
 // FirmwareSelectorURLFor returns the OpenWrt Firmware Selector URL for version.
 func FirmwareSelectorURLFor(version string) string {
-	return fmt.Sprintf("https://firmware-selector.openwrt.org/?version=%s&target=ipq40xx%%2Fgeneric&id=%s", version, TargetProfile)
+	url, _ := FirmwareSelectorURLForDevice(version, device.MF289F)
+	return url
+}
+
+// FirmwareSelectorURLForDevice returns the official selector URL for one device.
+func FirmwareSelectorURLForDevice(version, deviceID string) (string, error) {
+	profile, ok := device.ByID(deviceID)
+	if !ok {
+		return "", fmt.Errorf("unsupported device profile %q", deviceID)
+	}
+	return fmt.Sprintf("https://firmware-selector.openwrt.org/?version=%s&target=ipq40xx%%2Fgeneric&id=%s", version, profile.OpenWrtProfile), nil
 }
 
 // AddedPackages returns the curated MF289F add-on packages (LuCI SSL, LTE QMI/MBIM/NCM, Watchcat, utilities)
@@ -91,8 +122,13 @@ func AddedPackages() []string {
 // On 24.10.x it uses the exact verified 24.10.8 package profile; on 25.12+ it uses diff_packages=true
 // so release-native defaults (such as apk-mbedtls instead of opkg) are resolved automatically.
 func PackagesForVersion(version string) (pkgs []string, diffPackages bool) {
+	return PackagesForDeviceVersion(version, device.MF289F)
+}
+
+// PackagesForDeviceVersion selects release-native additions and exact 24.10 defaults.
+func PackagesForDeviceVersion(version, deviceID string) (pkgs []string, diffPackages bool) {
 	if strings.HasPrefix(version, "24.10.") {
-		return DefaultPackages(), false
+		return DefaultPackagesForDevice(deviceID), false
 	}
 	return AddedPackages(), true
 }
@@ -164,6 +200,41 @@ func DefaultPackages() []string {
 		"watchcat",
 		"luci-app-watchcat",
 	}
+}
+
+// DefaultPackagesForDevice returns the 24.10 default package set plus curated additions.
+func DefaultPackagesForDevice(deviceID string) []string {
+	packages := DefaultPackages()
+	if deviceID != device.MF286D {
+		return packages
+	}
+	out := packages[:0]
+	for _, pkg := range packages {
+		// MF286D has no QCA9984 PCI radio; profiles.json omits this firmware package.
+		if pkg != "ath10k-firmware-qca9984-ct" {
+			out = append(out, pkg)
+		}
+	}
+	return out
+}
+
+// DefaultsForDevice supplies model-specific names and disables MF289F-only tuning on MF286D.
+func DefaultsForDevice(cfg WifiDefaultsConfig, deviceID string) WifiDefaultsConfig {
+	if deviceID != device.MF286D {
+		return cfg
+	}
+	if strings.TrimSpace(cfg.Hostname) == "" {
+		cfg.Hostname = "MF286D-OpenWrt"
+	}
+	if strings.TrimSpace(cfg.SSID2G) == "" {
+		cfg.SSID2G = "MF286D-OpenWrt-2G"
+	}
+	if strings.TrimSpace(cfg.SSID5G) == "" {
+		cfg.SSID5G = "MF286D-OpenWrt-5G"
+	}
+	disabled := false
+	cfg.EnableMultiCoreTuning = &disabled
+	return cfg
 }
 
 // WifiDefaultsConfig customizes the race-free 99-asu-defaults.sh first-boot script.

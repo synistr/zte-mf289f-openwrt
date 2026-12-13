@@ -106,7 +106,7 @@ func TestCollectAndFormatMarkdown(t *testing.T) {
 	for _, want := range []string{
 		"### Device Support Report",
 		"CR_VDFITMF289F1V1.0.0B10 (untested)",
-		"d00dfeed (raw unsigned FIT, Secure Boot OFF)",
+		"d00dfeed (raw FIT header; Secure Boot state not inferred)",
 		"jenkins-Soft4_MF289F1_VDFIT_CPE-42",
 		"bootipq=yes",
 		`mtd9: 02000000 00020000 "rootfs"`,
