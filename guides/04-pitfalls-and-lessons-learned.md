@@ -6,7 +6,7 @@ This document summarizes the main traps encountered or prevented during live tes
 
 - Trap: many public ZTE IPQ4019 guides target the MF286D, where SPI-NAND is mtd0 to mtd11 with mtd9 as rootfs, and SPI-NOR is mtd12 to mtd19.
 - Reality on MF289F: SPI-NOR is mtd0 to mtd7 and SPI-NAND is mtd8 to mtd19. Here mtd9 holds 0:ART, the irreplaceable Wi-Fi calibration data, and mtd17 holds rootfs.
-- Naming detail: stock DE B08 /proc/mtd names mtd9 as "0:ART", whereas OpenWrt names it "ART".
+- Stock DE B08 reports `reserved1` on mtd7 and `0:ART` on mtd9. OpenWrt 24.10.8 and 25.12.6 report `0:reserved1` and `ART` respectively. Versions 1.0.0 through 1.0.2 of the flasher rejected the OpenWrt mtd7 label during Stage 2 inspection ([issue #2](https://github.com/synistr/zte-mf289f-openwrt/issues/2)). If the router is already running OpenWrt initramfs, repeat the Step 4 inspection with a corrected build. There is no need to repeat Stage 1.
 - Protection: enforce explicit checks that mtd9 is "0:ART" on stock or "ART" on OpenWrt, and that mtd17 is "rootfs" with size 0x01d00000, before any flash write.
 
 ## 2. OpenWrt 25.12.x vs. 24.10.8 differences

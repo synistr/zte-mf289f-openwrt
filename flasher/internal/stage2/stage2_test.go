@@ -14,31 +14,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/backup"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/fit"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/testdata"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/transport"
 )
-
-func buildOpenWrtProcMTD(mf286d bool) string {
-	var b strings.Builder
-	b.WriteString("dev:    size   erasesize  name\n")
-	for _, p := range backup.MF289FPartitions {
-		es := 0x00010000
-		if p.IsNAND {
-			es = 0x00020000
-		}
-		name := p.ExpectedName
-		if p.Index == 9 {
-			if mf286d {
-				name = "rootfs"
-			} else {
-				name = "ART"
-			}
-		}
-		b.WriteString(fmt.Sprintf("%s: %08x %08x %q\n", p.MTD, p.ExpectedSize, es, name))
-	}
-	return b.String()
-}
 
 func writeValidSysupgradeFixture(t *testing.T) string {
 	t.Helper()
@@ -164,7 +143,7 @@ DISTRIB_TARGET='ipq40xx/generic'
 DISTRIB_TAINTS=''
 `,
 		mounts:          "rootfs / rootfs rw 0 0\ntmpfs /tmp tmpfs rw 0 0\n",
-		procMTD:         buildOpenWrtProcMTD(false),
+		procMTD:         testdata.OpenWrtMTD,
 		badPEBs:         0,
 		hasStockRootfs:  true,
 		disconnectFlash: true,
@@ -302,7 +281,7 @@ func TestInspectInitramfsAndSafetyBlocks(t *testing.T) {
 
 	// 2. MF286D inverted MTD must block
 	r286 := newInitramfsRouter()
-	r286.procMTD = buildOpenWrtProcMTD(true)
+	r286.procMTD = strings.Replace(testdata.OpenWrtMTD, `"ART"`, `"rootfs"`, 1)
 	rep, err = InspectInitramfs(context.Background(), r286, nil)
 	if err != nil {
 		t.Fatal(err)

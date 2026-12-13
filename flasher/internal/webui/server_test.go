@@ -23,6 +23,7 @@ import (
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stage1"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stage2"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stockroot"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/testdata"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/transport"
 )
 
@@ -459,25 +460,16 @@ func (f *fakeStage2Exec) UploadBytes(ctx context.Context, data []byte, remotePat
 	return int64(len(data)), hex.EncodeToString(m[:]), "", nil
 }
 func (f *fakeStage2Exec) Run(ctx context.Context, cmd string) (*transport.ShellResult, error) {
-	var mtd strings.Builder
-	mtd.WriteString("dev: size erasesize name\n")
-	for _, p := range backup.MF289FPartitions {
-		name := p.ExpectedName
-		if p.Index == 9 {
-			name = "ART"
-		}
-		mtd.WriteString(fmt.Sprintf("%s: %08x 00020000 %q\n", p.MTD, p.ExpectedSize, name))
-	}
 	mounts := "rootfs / rootfs rw 0 0\n"
 	if f.permanent {
 		mounts = "/dev/ubi0_2 /overlay ubifs rw 0 0\n"
 	}
 	switch {
 	case strings.Contains(cmd, "===RADIOS==="):
-		out := fmt.Sprintf("===UNAME===\nLinux OpenWrt 6.6.144 armv7l\n===RELEASE===\nDISTRIB_RELEASE='24.10.8'\nDISTRIB_REVISION='r29233'\n===MOUNTS===\n%s===TMPFREE===\n100000\n===MTD===\n%s===RADIOS===\nphy0\nphy1\n===MODEM===\n/dev/cdc-wdm0\n===USBID===\n19d2:1432\n===DMESG===\n", mounts, mtd.String())
+		out := fmt.Sprintf("===UNAME===\nLinux OpenWrt 6.6.144 armv7l\n===RELEASE===\nDISTRIB_RELEASE='24.10.8'\nDISTRIB_REVISION='r29233'\n===MOUNTS===\n%s===TMPFREE===\n100000\n===MTD===\n%s===RADIOS===\nphy0\nphy1\n===MODEM===\n/dev/cdc-wdm0\n===USBID===\n19d2:1432\n===DMESG===\n", mounts, testdata.OpenWrtMTD)
 		return &transport.ShellResult{Stdout: out}, nil
 	case strings.Contains(cmd, "===OVERLAY==="):
-		out := fmt.Sprintf("===UNAME===\nLinux MF289F 6.6.144 armv7l\n===RELEASE===\nDISTRIB_RELEASE='24.10.8'\nDISTRIB_REVISION='r29233'\n===MOUNTS===\n%s===MTD===\n%s===OVERLAY===\n/dev/ubi0_2 13.3M 0.7M 12.6M 5%% /overlay\n===WIFI===\n{\"radio0\":{\"up\":true,\"config\":{\"band\":\"2g\",\"channel\":1}},\"radio1\":{\"up\":true,\"config\":{\"band\":\"5g\",\"channel\":36}}}\n===MODEM===\n/dev/cdc-wdm0\n===CRASHES===\n", mounts, mtd.String())
+		out := fmt.Sprintf("===UNAME===\nLinux MF289F 6.6.144 armv7l\n===RELEASE===\nDISTRIB_RELEASE='24.10.8'\nDISTRIB_REVISION='r29233'\n===MOUNTS===\n%s===MTD===\n%s===OVERLAY===\n/dev/ubi0_2 13.3M 0.7M 12.6M 5%% /overlay\n===WIFI===\n{\"radio0\":{\"up\":true,\"config\":{\"band\":\"2g\",\"channel\":1}},\"radio1\":{\"up\":true,\"config\":{\"band\":\"5g\",\"channel\":36}}}\n===MODEM===\n/dev/cdc-wdm0\n===CRASHES===\n", mounts, testdata.OpenWrtMTD)
 		return &transport.ShellResult{Stdout: out}, nil
 	case strings.Contains(cmd, "===UBINFO==="):
 		if f.permanent {

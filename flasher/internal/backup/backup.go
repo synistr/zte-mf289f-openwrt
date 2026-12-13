@@ -31,6 +31,7 @@ type PartitionSpec struct {
 	ExpectedSize int64  `json:"expected_size"`
 	IsNAND       bool   `json:"is_nand"`
 	Critical     bool   `json:"critical"`
+	openWrtName  string // Optional alternate label from the MF289F OpenWrt device tree.
 }
 
 // ExpectedTotalBytes is the exact sum across mtd0..mtd19 (130 MiB).
@@ -45,9 +46,9 @@ var MF289FPartitions = []PartitionSpec{
 	{Index: 4, MTD: "mtd4", File: "mtd04.bin", ExpectedName: "0:DDRPARAMS", ExpectedSize: 0x010000, IsNAND: false, Critical: true},
 	{Index: 5, MTD: "mtd5", File: "mtd05.bin", ExpectedName: "0:APPSBLENV", ExpectedSize: 0x010000, IsNAND: false, Critical: true},
 	{Index: 6, MTD: "mtd6", File: "mtd06.bin", ExpectedName: "0:APPSBL", ExpectedSize: 0x0c0000, IsNAND: false, Critical: true},
-	{Index: 7, MTD: "mtd7", File: "mtd07.bin", ExpectedName: "reserved1", ExpectedSize: 0x050000, IsNAND: false, Critical: false},
+	{Index: 7, MTD: "mtd7", File: "mtd07.bin", ExpectedName: "reserved1", openWrtName: "0:reserved1", ExpectedSize: 0x050000, IsNAND: false, Critical: false},
 	{Index: 8, MTD: "mtd8", File: "mtd08.bin", ExpectedName: "fota-flag", ExpectedSize: 0x0a0000, IsNAND: true, Critical: false},
-	{Index: 9, MTD: "mtd9", File: "mtd09.bin", ExpectedName: "0:ART", ExpectedSize: 0x080000, IsNAND: true, Critical: true},
+	{Index: 9, MTD: "mtd9", File: "mtd09.bin", ExpectedName: "0:ART", openWrtName: "ART", ExpectedSize: 0x080000, IsNAND: true, Critical: true},
 	{Index: 10, MTD: "mtd10", File: "mtd10.bin", ExpectedName: "mac", ExpectedSize: 0x080000, IsNAND: true, Critical: true},
 	{Index: 11, MTD: "mtd11", File: "mtd11.bin", ExpectedName: "reserved2", ExpectedSize: 0x0c0000, IsNAND: true, Critical: false},
 	{Index: 12, MTD: "mtd12", File: "mtd12.bin", ExpectedName: "cfg-param", ExpectedSize: 0x400000, IsNAND: true, Critical: true},
@@ -138,20 +139,25 @@ func ParseProcMTD(text string) (map[string]MTDEntry, error) {
 	return out, nil
 }
 
-// ValidateMF289FMTDTable enforces the exact MF289F partition map (preventing MF286D inverted-MTD accidents).
-// On OpenWrt, mtd9 is named "ART" instead of stock "0:ART"; allowOpenWrtART controls whether "ART" is accepted.
-func ValidateMF289FMTDTable(entries map[string]MTDEntry, allowOpenWrtART bool) error {
+// ValidateMF289FMTDTable checks all MF289F partition names and sizes. Stock
+// backups require the stock labels. OpenWrt may also use the per-partition aliases.
+func ValidateMF289FMTDTable(entries map[string]MTDEntry, allowOpenWrtNames bool) error {
 	for _, spec := range MF289FPartitions {
 		e, ok := entries[spec.MTD]
 		if !ok {
 			return fmt.Errorf("missing %s (%s) in /proc/mtd", spec.MTD, spec.ExpectedName)
 		}
-		nameOK := e.Name == spec.ExpectedName || (allowOpenWrtART && spec.Index == 9 && e.Name == "ART")
+		allowAlias := allowOpenWrtNames && spec.openWrtName != ""
+		nameOK := e.Name == spec.ExpectedName || (allowAlias && e.Name == spec.openWrtName)
 		if !nameOK {
 			if spec.Index == 9 && e.Name == "rootfs" {
 				return fmt.Errorf("ABORT: mtd9 is %q (looks like ZTE MF286D, NOT MF289F where mtd9 is 0:ART!)", e.Name)
 			}
-			return fmt.Errorf("partition %s name mismatch: got %q, expected %q", spec.MTD, e.Name, spec.ExpectedName)
+			expected := strconv.Quote(spec.ExpectedName)
+			if allowAlias {
+				expected += " or " + strconv.Quote(spec.openWrtName)
+			}
+			return fmt.Errorf("partition %s name mismatch: got %q, expected %s", spec.MTD, e.Name, expected)
 		}
 		if e.Size != spec.ExpectedSize {
 			return fmt.Errorf("partition %s (%s) size mismatch: got 0x%x, expected 0x%x", spec.MTD, e.Name, e.Size, spec.ExpectedSize)

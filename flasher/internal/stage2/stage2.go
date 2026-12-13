@@ -272,7 +272,7 @@ printf '===DMESG===\n'; dmesg 2>/dev/null | grep -E 'ath10k|qmi_wwan|19d2|ubi0' 
 
 	rep.TmpFreeKiB, _ = strconv.ParseInt(strings.TrimSpace(sections["TMPFREE"]), 10, 64)
 
-	// MTD validation (OpenWrt names mtd9 "ART", stock names it "0:ART")
+	// Check the full layout using the OpenWrt labels allowed for mtd7 and mtd9.
 	entries, mtdErr := backup.ParseProcMTD(sections["MTD"])
 	if mtdErr != nil {
 		rep.MTDError = mtdErr.Error()

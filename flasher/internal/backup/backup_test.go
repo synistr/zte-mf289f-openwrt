@@ -12,20 +12,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-)
 
-func buildStockProcMTD() string {
-	var b strings.Builder
-	b.WriteString("dev:    size   erasesize  name\n")
-	for _, p := range MF289FPartitions {
-		es := 0x00010000
-		if p.IsNAND {
-			es = 0x00020000
-		}
-		b.WriteString(fmt.Sprintf("%s: %08x %08x %q\n", p.MTD, p.ExpectedSize, es, p.ExpectedName))
-	}
-	return b.String()
-}
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/testdata"
+)
 
 func TestPartitionTableSumsTo130MiB(t *testing.T) {
 	if len(MF289FPartitions) != 20 {
@@ -44,39 +33,44 @@ func TestPartitionTableSumsTo130MiB(t *testing.T) {
 }
 
 func TestParseAndValidateProcMTD(t *testing.T) {
-	entries, err := ParseProcMTD(buildStockProcMTD())
-	if err != nil {
-		t.Fatalf("ParseProcMTD failed: %v", err)
-	}
-	if err := ValidateMF289FMTDTable(entries, false); err != nil {
-		t.Fatalf("ValidateMF289FMTDTable stock failed: %v", err)
-	}
+	const openWrt = testdata.OpenWrtMTD
+	withStockMTD7 := strings.Replace(openWrt, `"0:reserved1"`, `"reserved1"`, 1)
+	withStockMTD9 := strings.Replace(openWrt, `"ART"`, `"0:ART"`, 1)
+	stock := strings.Replace(withStockMTD7, `"ART"`, `"0:ART"`, 1)
 
-	// OpenWrt labels mtd9 as "ART" instead of stock "0:ART"
-	owrt := make(map[string]MTDEntry, len(entries))
-	for k, v := range entries {
-		owrt[k] = v
-	}
-	e9 := owrt["mtd9"]
-	e9.Name = "ART"
-	owrt["mtd9"] = e9
-	if err := ValidateMF289FMTDTable(owrt, false); err == nil {
-		t.Fatal("expected strict stock check to reject mtd9=ART")
-	}
-	if err := ValidateMF289FMTDTable(owrt, true); err != nil {
-		t.Fatalf("expected OpenWrt check to accept mtd9=ART, got: %v", err)
-	}
-
-	// MF286D inverted layout (mtd9 == rootfs) must always abort
-	mf286d := make(map[string]MTDEntry, len(entries))
-	for k, v := range entries {
-		mf286d[k] = v
-	}
-	bad9 := mf286d["mtd9"]
-	bad9.Name = "rootfs"
-	mf286d["mtd9"] = bad9
-	if err := ValidateMF289FMTDTable(mf286d, true); err == nil || !strings.Contains(err.Error(), "MF286D") {
-		t.Fatalf("expected MF286D abort error, got: %v", err)
+	for _, tc := range []struct {
+		name              string
+		table             string
+		allowOpenWrtNames bool
+		wantErr           string
+	}{
+		{"stock", stock, false, ""},
+		{"stock rejects OpenWrt mtd7", withStockMTD9, false, "mtd7 name mismatch"},
+		{"stock rejects OpenWrt mtd9", withStockMTD7, false, "mtd9 name mismatch"},
+		{"OpenWrt capture", openWrt, true, ""},
+		{"OpenWrt with unprefixed reserved1", withStockMTD7, true, ""},
+		{"OpenWrt with prefixed ART", withStockMTD9, true, ""},
+		{"wrong reserved name", strings.Replace(openWrt, "0:reserved1", "0:reserved2", 1), true, "mtd7 name mismatch"},
+		{"wrong reserved size", strings.Replace(openWrt, "00050000", "00040000", 1), true, "size mismatch"},
+		{"missing mtd7", strings.Replace(openWrt, "mtd7:", "mtd27:", 1), true, "missing mtd7"},
+		{"unexpected prefix", strings.Replace(openWrt, `"mac"`, `"0:mac"`, 1), true, "mtd10 name mismatch"},
+		{"missing prefix", strings.Replace(openWrt, `"0:APPSBL"`, `"APPSBL"`, 1), true, "mtd6 name mismatch"},
+		{"MF286D", strings.Replace(openWrt, `"ART"`, `"rootfs"`, 1), true, "MF286D"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entries, err := ParseProcMTD(tc.table)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = ValidateMF289FMTDTable(entries, tc.allowOpenWrtNames)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("expected error containing %q, got %v", tc.wantErr, err)
+			}
+		})
 	}
 }
 
