@@ -245,6 +245,13 @@ func (s *AppState) savePersistedLocked() {
 	}
 }
 
+func (s *AppState) stockModelErrorLocked() error {
+	if s.stockRoot == nil || s.initramfs == nil {
+		return nil
+	}
+	return device.CheckStockModel(s.initramfs.DeviceID, s.stockRoot.DeviceID, s.stockRoot.Firmware)
+}
+
 func (s *AppState) computeGatesLocked() Gates {
 	g := Gates{}
 	g.StockRootReady = s.stockRoot != nil && s.stockRoot.Root
@@ -267,12 +274,10 @@ func (s *AppState) computeGatesLocked() Gates {
 		s.backupManifest.Audit.ARTValid &&
 		rootfsAuditOK && backupDeviceMatches
 	g.CriticalRollbackHold = s.stage1Execute != nil && s.stage1Execute.DoNotReboot
-	g.Stage1PreflightReady = s.initramfs != nil && g.BackupReady && !g.CriticalRollbackHold
+	g.Stage1PreflightReady = g.BackupReady && !g.CriticalRollbackHold && s.stockModelErrorLocked() == nil
 	preflightDeviceMatches := s.stage1Preflight != nil && s.initramfs != nil &&
 		(s.stage1Preflight.DeviceID == s.initramfs.DeviceID || s.stage1Preflight.DeviceID == "" && s.initramfs.DeviceID == device.MF289F)
-	g.Stage1ExecuteReady = g.ImagesReady &&
-		g.BackupReady &&
-		!g.CriticalRollbackHold &&
+	g.Stage1ExecuteReady = g.ImagesReady && g.Stage1PreflightReady &&
 		s.stage1Preflight != nil &&
 		s.stage1Preflight.Status == stage1.StatusPreflightOK &&
 		s.stage1Preflight.ImageMD5 == s.initramfs.MD5 &&
@@ -281,7 +286,7 @@ func (s *AppState) computeGatesLocked() Gates {
 		(s.stage1Execute.DeviceID == s.initramfs.DeviceID || s.stage1Execute.DeviceID == "" && s.initramfs.DeviceID == device.MF289F)
 	g.Stage1Complete = s.stage1Execute != nil &&
 		s.stage1Execute.Status == stage1.StatusStage1VerifiedOK &&
-		executeDeviceMatches
+		executeDeviceMatches && s.stage1Execute.ImageMD5 == s.initramfs.MD5 && s.stockModelErrorLocked() == nil
 	g.Stage2FlashReady = s.sysupgrade != nil &&
 		!g.CriticalRollbackHold &&
 		s.stage2Inspect != nil &&

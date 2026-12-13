@@ -2,6 +2,7 @@ package backup
 
 import (
 	"bytes"
+	"context"
 	"crypto/md5"
 	"encoding/hex"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/device"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/testdata"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/transport"
 )
 
 func TestPartitionTableSumsTo130MiB(t *testing.T) {
@@ -191,5 +193,122 @@ func TestRelayBackupSessionUploadValidation(t *testing.T) {
 	resp2.Body.Close()
 	if !strings.Contains(string(script2), "SKIP mtd3 (mtd03.bin)") {
 		t.Fatalf("expected resumed script to skip verified mtd03.bin")
+	}
+}
+
+type backupDestinationRunner struct{ t *testing.T }
+
+func (r backupDestinationRunner) Mode() string { return "test" }
+func (r backupDestinationRunner) Run(_ context.Context, cmd string) (*transport.ShellResult, error) {
+	if cmd != "cat /proc/mtd" {
+		r.t.Fatalf("unexpected command during destination validation: %s", cmd)
+	}
+	stock := strings.NewReplacer(`"0:reserved1"`, `"reserved1"`, `"ART"`, `"0:ART"`).Replace(testdata.OpenWrtMTD)
+	return &transport.ShellResult{Stdout: stock}, nil
+}
+func (r backupDestinationRunner) Stream(context.Context, string, io.Writer) (*transport.ShellResult, error) {
+	r.t.Fatal("streaming began before checking every partition")
+	return nil, nil
+}
+
+func TestBackupWritersPreserveAmbiguousDestinations(t *testing.T) {
+	for name, raw := range map[string]string{
+		"missing": "", "invalid": "{", "no map": `{"device_id":"mf289f"}`,
+		"empty map":   `{"device_id":"mf289f","partitions":{}}`,
+		"other model": `{"device_id":"mf286d","partitions":{}}`,
+		"unreadable":  "directory",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			manifest := filepath.Join(dir, "manifest.json")
+			if raw == "directory" {
+				if err := os.Mkdir(manifest, 0700); err != nil {
+					t.Fatal(err)
+				}
+			} else if raw != "" {
+				if err := os.WriteFile(manifest, []byte(raw), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// A conflict in the last partition must stop the first write.
+			sentinel := filepath.Join(dir, "mtd19.bin")
+			if err := os.WriteFile(sentinel, []byte("original"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := RunAutomatedBackup(context.Background(), backupDestinationRunner{t}, dir, nil); err == nil || !strings.Contains(err.Error(), "fresh directory") {
+				t.Fatalf("automated writer: %v", err)
+			}
+			sess, err := StartRelayBackupSession("127.0.0.1", "127.0.0.1", dir, nil, nil)
+			if sess != nil {
+				sess.Close()
+			}
+			if err == nil || !strings.Contains(err.Error(), "fresh directory") {
+				t.Fatalf("relay writer: %v", err)
+			}
+			if b, err := os.ReadFile(sentinel); err != nil || string(b) != "original" {
+				t.Fatalf("sentinel changed: %q, %v", b, err)
+			}
+			if raw != "directory" {
+				b, err := os.ReadFile(manifest)
+				if raw == "" && !os.IsNotExist(err) || string(b) != raw {
+					t.Fatalf("manifest changed: %q, %v", b, err)
+				}
+			}
+		})
+	}
+}
+
+func TestBackupLegacyManifestResume(t *testing.T) {
+	dir := t.TempDir()
+	p := mustProfile(device.MF289F)
+	spec := p.Partitions[3]
+	path := filepath.Join(dir, spec.File)
+	data := make([]byte, spec.ExpectedSize)
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	size, mh, sh, err := hashLocalFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := &Manifest{Partitions: map[string]PartitionRecord{spec.MTD: {
+		File: spec.File, Size: size, MD5: mh, SHA256: sh, Verified: true,
+	}}}
+	if err := saveManifestAndChecksums(dir, legacy); err != nil {
+		t.Fatal(err)
+	}
+	m, err := prepareBackupDestination(dir, p)
+	if err != nil || m.DeviceID != device.MF289F || len(m.Partitions) != 1 {
+		t.Fatalf("resume: %+v %v", m, err)
+	}
+	if _, err := prepareBackupDestination(dir, mustProfile(device.MF286D)); err == nil {
+		t.Fatal("misidentified a legacy MF289F backup")
+	}
+	data[0]++
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepareBackupDestination(dir, p); err == nil {
+		t.Fatal("changed partition accepted")
+	}
+}
+
+func TestBackupVerificationPreservesConflictingChecksum(t *testing.T) {
+	dir := t.TempDir()
+	spec := MF289FPartitions[0]
+	if err := os.WriteFile(filepath.Join(dir, spec.File), make([]byte, spec.ExpectedSize), 0600); err != nil {
+		t.Fatal(err)
+	}
+	bad := strings.Repeat("a", 64)
+	m := &Manifest{Partitions: map[string]PartitionRecord{spec.MTD: {SHA256: bad}}}
+	if err := saveManifestAndChecksums(dir, m); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifyExistingBackupDir(dir); err == nil || !strings.Contains(err.Error(), "SHA256 mismatch") {
+		t.Fatalf("expected a checksum error, got %v", err)
+	}
+	after, err := loadManifestForProfile(dir, mustProfile(device.MF289F))
+	if err != nil || after.Partitions[spec.MTD].SHA256 != bad {
+		t.Fatal("offline verification replaced the recorded checksum")
 	}
 }

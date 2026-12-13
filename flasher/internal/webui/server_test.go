@@ -609,3 +609,70 @@ func TestSupportReportManualAndAutoOnMTDMismatch(t *testing.T) {
 		t.Fatalf("unexpected manual support report: %+v", snap.SupportReport)
 	}
 }
+
+func TestStockModelMismatchBlocksStage1(t *testing.T) {
+	st, err := NewAppState(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	srv, err := NewServer(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.initramfs = &fit.InitramfsReport{DeviceID: device.MF286D}
+	st.backupManifest = &backup.Manifest{Verified: true, DeviceID: device.MF286D, Audit: &fit.BackupAuditReport{ARTValid: true, RootfsHasUBI: true}}
+	st.stockRoot = &stockroot.ProbeReport{Firmware: "unrecognized carrier"}
+	if !st.Snapshot().Gates.Stage1PreflightReady {
+		t.Fatal("unknown firmware incorrectly treated as conflicting model")
+	}
+	fake := &fakeStockExec{firmware: stockroot.SupportedFirmware}
+	srv.StockFactory = func(stockroot.Config) stockroot.Executor { return fake }
+	rec := doAuthedJSON(t, srv, http.MethodPost, "/api/stage1/auto/run", map[string]any{
+		"mode": "preflight", "router_ip": "127.0.0.1", "local_ip": "127.0.0.1",
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("preflight request: %d %s", rec.Code, rec.Body.String())
+	}
+	snap := waitIdle(t, st)
+	if !strings.Contains(snap.LastError, "mf289f") || snap.Gates.Stage1PreflightReady || len(fake.runs) > 0 {
+		t.Fatalf("unexpected preflight after conflicting probe: %+v, %s", snap.Gates, snap.LastError)
+	}
+	if _, err := srv.checkStage1Gate(true, stage1.ModePreflight, device.MF286D, false); err == nil {
+		t.Fatal("cached conflicting identity ignored")
+	}
+}
+
+func TestWebImageSelectionRejectsMismatchedModel(t *testing.T) {
+	st, err := NewAppState(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	srv, err := NewServer(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const url = "/api/images/upload?kind=initramfs&device_id=mf286d"
+	data := buildMF286DFIT()
+	rec := uploadMultipart(t, srv, url, "model.itb", data)
+	if rec.Code != http.StatusOK {
+		t.Fatal(rec.Body.String())
+	}
+	saved := st.Snapshot().Initramfs.Path
+	rec = uploadMultipart(t, srv, url, "model.itb", buildTestFIT("ARM OpenWrt Linux-6.12.112", "sha1"))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "mf289f") {
+		t.Fatalf("wrong upload accepted: %s", rec.Body)
+	}
+	rec = doAuthedJSON(t, srv, http.MethodPost, "/api/images/select-path", map[string]string{"device_id": "mf289f", "kind": "initramfs", "path": saved})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("wrong local image accepted: %s", rec.Body)
+	}
+	b, err := os.ReadFile(saved)
+	if err != nil || !bytes.Equal(b, data) || st.Snapshot().Initramfs.Path != saved {
+		t.Fatal("previous verified upload was lost")
+	}
+	if _, err := srv.checkStage1Gate(true, stage1.ModePreflight, device.MF289F, false); err == nil || !strings.Contains(err.Error(), "mf286d") {
+		t.Fatalf("selected model ignored: %v", err)
+	}
+}

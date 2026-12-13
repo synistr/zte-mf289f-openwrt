@@ -98,7 +98,7 @@ jobs:
           {
             echo "## mf289f-flasher ${TAG}"
             echo ""
-            echo "Single static binaries for migrating the ZTE MF289F or MF286D to OpenWrt without UART. MF289F Vodafone DE B08 Ver.A(T2) is live-verified; MF286D Nordic B14 uses a dedicated strict profile and awaits its first end-to-end hardware report. No external runtime dependencies (no Python, no dumpimage, no external SSH client)."
+            echo "Single static binaries for migrating the ZTE MF289F or MF286D to OpenWrt without UART. MF289F Vodafone DE B08 Ver.A(T2) is live-verified. The experimental MF286D profile uses a Nordic B14 reference report. An end-to-end MF286D hardware test is still pending. No external runtime dependencies (no Python, no dumpimage, no external SSH client)."
             echo ""
             echo "### Downloads"
             echo ""

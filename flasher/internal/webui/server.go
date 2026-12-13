@@ -500,18 +500,26 @@ func (s *Server) handleUploadImage(w http.ResponseWriter, r *http.Request) {
 	}
 	defer file.Close()
 
-	imgDir := filepath.Join(s.State.workspaceDir, "images")
+	// Isolate each upload so rejecting a same-named image cannot delete the
+	// previous verified file from this workspace.
+	imgDir, err := os.MkdirTemp(filepath.Join(s.State.workspaceDir, "images"), "upload-")
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	defer os.Remove(imgDir) // only removes an empty directory after a failed upload
 	savedPath, err := images.SaveUploadedImage(imgDir, hdr.Filename, file, images.MaxImageBytes)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	s.verifyAndStoreImage(w, en, kind, savedPath, true)
+	s.verifyAndStoreImage(w, en, kind, savedPath, r.URL.Query().Get("device_id"), true)
 }
 
 type selectPathReq struct {
-	Kind string `json:"kind"`
-	Path string `json:"path"`
+	DeviceID string `json:"device_id"`
+	Kind     string `json:"kind"`
+	Path     string `json:"path"`
 }
 
 func (s *Server) handleSelectImagePath(w http.ResponseWriter, r *http.Request) {
@@ -535,13 +543,16 @@ func (s *Server) handleSelectImagePath(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	s.verifyAndStoreImage(w, en, req.Kind, abs, false)
+	s.verifyAndStoreImage(w, en, req.Kind, abs, req.DeviceID, false)
 }
 
-func (s *Server) verifyAndStoreImage(w http.ResponseWriter, en bool, kind, path string, deleteOnFail bool) {
+func (s *Server) verifyAndStoreImage(w http.ResponseWriter, en bool, kind, path, deviceID string, deleteOnFail bool) {
 	switch kind {
 	case "initramfs":
 		rep, err := fit.VerifyInitramfs(path, false)
+		if err == nil && deviceID != "" && rep.DeviceID != deviceID {
+			err = fmt.Errorf("%s is for %s, selected device is %s", kind, rep.DeviceID, deviceID)
+		}
 		if err != nil {
 			if deleteOnFail {
 				_ = os.Remove(path)
@@ -566,6 +577,9 @@ func (s *Server) verifyAndStoreImage(w http.ResponseWriter, en bool, kind, path 
 
 	case "sysupgrade":
 		rep, err := fit.VerifySysupgrade(path)
+		if err == nil && deviceID != "" && rep.DeviceID != deviceID {
+			err = fmt.Errorf("%s is for %s, selected device is %s", kind, rep.DeviceID, deviceID)
+		}
 		if err != nil {
 			if deleteOnFail {
 				_ = os.Remove(path)
@@ -735,6 +749,7 @@ func (s *Server) handleStockSupportReport(w http.ResponseWriter, r *http.Request
 // --- Step 2: Backup Handlers ---
 
 type backupAutoReq struct {
+	DeviceID string `json:"device_id"`
 	stockConnReq
 	Dir string `json:"dir"`
 }
@@ -767,6 +782,12 @@ func (s *Server) handleBackupAutoStart(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.recordStockRoot(rep)
+		if req.DeviceID != "" {
+			if err := device.CheckStockModel(req.DeviceID, rep.DeviceID, rep.Firmware); err != nil {
+				s.State.finishTask(err)
+				return
+			}
+		}
 		if !rep.VerifiedFirmware {
 			s.State.Log("warn", "stockroot", fmt.Sprintf(tr(en,
 				"Ungetestete Firmware %q; fahre mit Backup und exakter Profilprüfung fort.",
@@ -1018,7 +1039,8 @@ func (s *Server) handleBackupSSHStart(w http.ResponseWriter, r *http.Request) {
 }
 
 type verifyBackupReq struct {
-	Dir string `json:"dir"`
+	DeviceID string `json:"device_id"`
+	Dir      string `json:"dir"`
 }
 
 func (s *Server) handleBackupVerifyExisting(w http.ResponseWriter, r *http.Request) {
@@ -1044,7 +1066,13 @@ func (s *Server) handleBackupVerifyExisting(w http.ResponseWriter, r *http.Reque
 		s.State.Log("info", "backup", tr(en,
 			"Verifiziere alle 20 Dateien (mtd00.bin..mtd19.bin) + U-Boot/ART/UBI-Audit in: ",
 			"Verifying all 20 files (mtd00.bin..mtd19.bin) and U-Boot/ART/UBI audit in: ")+dir)
-		manifest, vErr := backup.VerifyExistingBackupDir(dir)
+		var manifest *backup.Manifest
+		var vErr error
+		if req.DeviceID != "" {
+			manifest, vErr = backup.VerifyExistingBackupDirForProfile(dir, req.DeviceID)
+		} else {
+			manifest, vErr = backup.VerifyExistingBackupDir(dir)
+		}
 		if vErr != nil {
 			s.State.Log("error", "backup", tr(en, "Backup-Prüfung fehlgeschlagen: ", "Backup verification failed: ")+vErr.Error())
 			s.State.finishTask(vErr)
@@ -1066,6 +1094,7 @@ func (s *Server) handleBackupVerifyExisting(w http.ResponseWriter, r *http.Reque
 // --- Step 3: Stage-1 Handlers ---
 
 type stage1StartReq struct {
+	DeviceID      string `json:"device_id"`
 	Mode          string `json:"mode"` // preflight | execute
 	LocalIP       string `json:"local_ip"`
 	RouterIP      string `json:"router_ip"`
@@ -1073,54 +1102,60 @@ type stage1StartReq struct {
 	ConfirmNoUART bool   `json:"confirm_no_uart"`
 }
 
-func (s *Server) checkStage1Gate(en bool, mode string, confirmed bool) (initramfsPath, initramfsMD5 string, err error) {
+func (s *Server) checkStage1Gate(en bool, mode, selected string, confirmed bool) (*fit.InitramfsReport, error) {
 	s.State.mu.Lock()
 	defer s.State.mu.Unlock()
 
 	gates := s.State.computeGatesLocked()
 	if gates.CriticalRollbackHold {
-		return "", "", errors.New(tr(en,
+		return nil, errors.New(tr(en,
 			"Kritische Sperre aktiv: Der letzte Stage-1-Rollback ist mit Exit 32 fehlgeschlagen. Router nicht neu starten und zuerst manuell /tmp/stock_kernel_backup.bin in /dev/ubi0_0 wiederherstellen.",
 			"Critical hold active: the last Stage 1 rollback failed with exit 32. Do not reboot and manually restore /tmp/stock_kernel_backup.bin to /dev/ubi0_0 first.",
 		))
 	}
 	if s.State.initramfs == nil {
-		return "", "", errors.New(tr(en,
+		return nil, errors.New(tr(en,
 			"Kein verifiziertes OpenWrt-initramfs in Schritt 1 vorhanden.",
 			"No verified OpenWrt initramfs image from Step 1.",
 		))
 	}
+	if selected != "" && selected != s.State.initramfs.DeviceID {
+		return nil, fmt.Errorf("initramfs is for %s, selected device is %s", s.State.initramfs.DeviceID, selected)
+	}
+	if err := s.State.stockModelErrorLocked(); err != nil {
+		return nil, err
+	}
 	if !gates.BackupReady {
-		return "", "", errors.New(tr(en,
+		return nil, errors.New(tr(en,
 			"Verifiziertes 20-Partitionen-Vollbackup samt Offline-Audit aus Schritt 2 erforderlich.",
 			"Verified 20-partition full backup with offline audit from Step 2 required.",
 		))
 	}
 	if mode == stage1.ModePreflight {
-		return s.State.initramfs.Path, s.State.initramfs.MD5, nil
+		return s.State.initramfs, nil
 	}
 	if mode != stage1.ModeExecute {
-		return "", "", fmt.Errorf("%s %q", tr(en, "ungültiger Stage-1-Modus", "invalid Stage 1 mode"), mode)
+		return nil, fmt.Errorf("%s %q", tr(en, "ungültiger Stage-1-Modus", "invalid Stage 1 mode"), mode)
 	}
 	if !gates.ImagesReady {
-		return "", "", errors.New(tr(en,
+		return nil, errors.New(tr(en,
 			"Beide OpenWrt-Images müssen vor Stage 1 bereit und geprüft sein.",
 			"Both OpenWrt images must be verified before Stage 1.",
 		))
 	}
 	if !gates.Stage1ExecuteReady {
-		return "", "", errors.New(tr(en,
+		return nil, errors.New(tr(en,
 			"Der Lese-Preflight muss für genau dieses initramfs-Image zuerst bestehen.",
 			"The read-only safety check must pass for this exact initramfs image first.",
 		))
 	}
 	if !confirmed {
-		return "", "", errors.New(tr(en,
+		return nil, errors.New(tr(en,
 			"Bitte kurz bestätigen, um Stage 1 auszuführen.",
 			"Please check the confirmation box before running Stage 1.",
 		))
 	}
-	return s.State.initramfs.Path, s.State.initramfs.MD5, nil
+	return s.State.initramfs, nil
 }
 
 func (s *Server) recordStage1Result(res *stage1.Result) {
@@ -1136,6 +1171,7 @@ func (s *Server) recordStage1Result(res *stage1.Result) {
 }
 
 type stage1AutoReq struct {
+	DeviceID string `json:"device_id"`
 	stockConnReq
 	Mode          string `json:"mode"`
 	Confirm       bool   `json:"confirm"`
@@ -1152,7 +1188,7 @@ func (s *Server) handleStage1AutoRun(w http.ResponseWriter, r *http.Request) {
 	if req.Mode == "" {
 		req.Mode = stage1.ModePreflight
 	}
-	itbPath, itbMD5, err := s.checkStage1Gate(en, req.Mode, req.Confirm || req.ConfirmNoUART)
+	image, err := s.checkStage1Gate(en, req.Mode, req.DeviceID, req.Confirm || req.ConfirmNoUART)
 	if err != nil {
 		writeJSONError(w, http.StatusPreconditionFailed, err.Error())
 		return
@@ -1174,13 +1210,17 @@ func (s *Server) handleStage1AutoRun(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.recordStockRoot(rep)
+		if err := device.CheckStockModel(image.DeviceID, rep.DeviceID, rep.Firmware); err != nil {
+			s.State.finishTask(err)
+			return
+		}
 		if !rep.VerifiedFirmware {
 			s.State.Log("warn", "stockroot", fmt.Sprintf(tr(en,
 				"Ungetestete Firmware %q; exakte MTD-, UBI- und Stock-FIT-Prüfungen bleiben aktiv.",
 				"Untested firmware %q; exact MTD, UBI, and stock FIT checks remain enforced.",
 			), rep.Firmware))
 		}
-		res, runErr := stage1.RunRelay(ctx, client, cfg.LocalIP, cfg.RouterIP, req.Mode, itbPath, itbMD5,
+		res, runErr := stage1.RunRelay(ctx, client, cfg.LocalIP, cfg.RouterIP, req.Mode, image.Path, image.MD5,
 			func(line string) {
 				lvl := "info"
 				switch {
@@ -1251,6 +1291,10 @@ func (s *Server) handleStage1AutoReboot(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	s.recordStockRoot(rep)
+	if err := device.CheckStockModel(snap.Initramfs.DeviceID, rep.DeviceID, rep.Firmware); err != nil {
+		writeJSONError(w, http.StatusPreconditionFailed, err.Error())
+		return
+	}
 	if err := stage1.TriggerReboot(ctx, client); err != nil {
 		writeJSONError(w, http.StatusBadGateway, err.Error())
 		return
@@ -1272,7 +1316,7 @@ func (s *Server) handleStage1RelayStart(w http.ResponseWriter, r *http.Request) 
 	if req.Mode == "" {
 		req.Mode = stage1.ModePreflight
 	}
-	itbPath, itbMD5, err := s.checkStage1Gate(en, req.Mode, req.Confirm || req.ConfirmNoUART)
+	image, err := s.checkStage1Gate(en, req.Mode, req.DeviceID, req.Confirm || req.ConfirmNoUART)
 	if err != nil {
 		writeJSONError(w, http.StatusPreconditionFailed, err.Error())
 		return
@@ -1290,7 +1334,7 @@ func (s *Server) handleStage1RelayStart(w http.ResponseWriter, r *http.Request) 
 		_ = old.Close()
 	}
 
-	sess, err := stage1.StartRelaySession(strings.TrimSpace(req.LocalIP), routerIP, req.Mode, itbPath, itbMD5,
+	sess, err := stage1.StartRelaySession(strings.TrimSpace(req.LocalIP), routerIP, req.Mode, image.Path, image.MD5,
 		func(line string) {
 			lvl := "info"
 			switch {
@@ -1339,6 +1383,7 @@ func (s *Server) handleStage1RelayStop(w http.ResponseWriter, r *http.Request) {
 }
 
 type stage1SSHReq struct {
+	DeviceID string `json:"device_id"`
 	sshConnReq
 	Mode          string `json:"mode"`
 	Confirm       bool   `json:"confirm"`
@@ -1355,7 +1400,7 @@ func (s *Server) handleStage1SSHRun(w http.ResponseWriter, r *http.Request) {
 	if req.Mode == "" {
 		req.Mode = stage1.ModePreflight
 	}
-	itbPath, itbMD5, err := s.checkStage1Gate(en, req.Mode, req.Confirm || req.ConfirmNoUART)
+	image, err := s.checkStage1Gate(en, req.Mode, req.DeviceID, req.Confirm || req.ConfirmNoUART)
 	if err != nil {
 		writeJSONError(w, http.StatusPreconditionFailed, err.Error())
 		return
@@ -1371,7 +1416,7 @@ func (s *Server) handleStage1SSHRun(w http.ResponseWriter, r *http.Request) {
 
 	exec := s.SSHFactory(req.toConfig("192.168.0.1"))
 	go func() {
-		res, runErr := stage1.RunSSH(ctx, exec, req.Mode, itbPath, itbMD5,
+		res, runErr := stage1.RunSSH(ctx, exec, req.Mode, image.Path, image.MD5,
 			func(sent, total int64) {
 				s.State.updateProgress(sent, total, tr(en, "Übertrage initramfs.itb nach /tmp/...", "Uploading initramfs.itb to /tmp/..."))
 			},
@@ -1528,6 +1573,7 @@ func (s *Server) handleStage2Inspect(w http.ResponseWriter, r *http.Request) {
 }
 
 type stage2FlashReq struct {
+	DeviceID string `json:"device_id"`
 	sshConnReq
 	Confirm            bool `json:"confirm"`
 	ConfirmNoPowerLoss bool `json:"confirm_no_power_loss"`
@@ -1543,9 +1589,10 @@ func (s *Server) handleStage2Flash(w http.ResponseWriter, r *http.Request) {
 
 	s.State.mu.Lock()
 	gates := s.State.computeGatesLocked()
-	var sysPath string
+	var sysPath, sysDevice string
 	if s.State.sysupgrade != nil {
 		sysPath = s.State.sysupgrade.Path
+		sysDevice = s.State.sysupgrade.DeviceID
 	}
 	s.State.mu.Unlock()
 
@@ -1555,6 +1602,10 @@ func (s *Server) handleStage2Flash(w http.ResponseWriter, r *http.Request) {
 	}
 	if sysPath == "" {
 		writeJSONError(w, http.StatusPreconditionFailed, tr(en, "Kein verifiziertes squashfs-sysupgrade.bin aus Schritt 1 vorhanden.", "No verified squashfs-sysupgrade.bin from Step 1."))
+		return
+	}
+	if req.DeviceID != "" && req.DeviceID != sysDevice {
+		writeJSONError(w, http.StatusPreconditionFailed, fmt.Sprintf("sysupgrade is for %s, selected device is %s", sysDevice, req.DeviceID))
 		return
 	}
 	if !gates.Stage2FlashReady {

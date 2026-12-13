@@ -165,33 +165,80 @@ type Progress struct {
 	Message   string `json:"message"`
 }
 
-func loadManifestForProfile(dir string, profile device.Profile) *Manifest {
-	raw, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
-	if err != nil {
+// A missing manifest is allowed for explicit offline verification of raw dumps.
+// A present but unreadable manifest must never silently discard the saved hashes.
+func loadManifestForProfile(dir string, profile device.Profile) (*Manifest, error) {
+	path := filepath.Join(dir, "manifest.json")
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
 		return &Manifest{
 			CreatedAt:  time.Now().UTC().Format(time.RFC3339),
 			DeviceID:   profile.ID,
 			Device:     profile.Model,
 			Partitions: make(map[string]PartitionRecord),
-		}
+		}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("manifest.json is not a regular file")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
 	}
 	var m Manifest
-	if err := json.Unmarshal(raw, &m); err != nil || m.Partitions == nil {
-		return &Manifest{
-			CreatedAt:  time.Now().UTC().Format(time.RFC3339),
-			DeviceID:   profile.ID,
-			Device:     profile.Model,
-			Partitions: make(map[string]PartitionRecord),
-		}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, fmt.Errorf("invalid manifest.json: %w", err)
+	}
+	if m.Partitions == nil {
+		return nil, errors.New("manifest.json has no partition records")
 	}
 	if m.DeviceID == "" {
-		m.DeviceID = device.MF289F
+		m.DeviceID = device.MF289F // legacy, single-model manifests
 	}
-	return &m
+	return &m, nil
 }
 
-func loadManifest(dir string) *Manifest {
-	return loadManifestForProfile(dir, mustProfile(device.MF289F))
+// Validate every existing dump before either writer creates the first file.
+// Only verified files still on disk count towards a resumed capture.
+func prepareBackupDestination(dir string, profile device.Profile) (*Manifest, error) {
+	m, err := loadManifestForProfile(dir, profile)
+	if err != nil {
+		return nil, fmt.Errorf("cannot resume backup, use a fresh directory: %w", err)
+	}
+	if m.DeviceID != profile.ID {
+		return nil, fmt.Errorf("backup directory belongs to %s, selected profile is %s, use a fresh directory", m.DeviceID, profile.ID)
+	}
+	for _, spec := range profile.Partitions {
+		path := filepath.Join(dir, spec.File)
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			delete(m.Partitions, spec.MTD)
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		rec := m.Partitions[spec.MTD]
+		if !info.Mode().IsRegular() || !rec.Verified || rec.File != spec.File || rec.Size != spec.ExpectedSize || info.Size() != spec.ExpectedSize {
+			return nil, fmt.Errorf("cannot verify existing %s against manifest.json, use a fresh directory", path)
+		}
+		size, md5sum, sha, err := hashLocalFile(path)
+		if err != nil {
+			return nil, err
+		}
+		if size != spec.ExpectedSize || md5sum != rec.MD5 || sha != rec.SHA256 {
+			return nil, fmt.Errorf("existing %s differs from manifest.json, use a fresh directory", path)
+		}
+	}
+	m.Device = profile.Model
+	if len(m.Partitions) != len(profile.Partitions) {
+		m.Verified = false
+		m.Audit = nil
+	}
+	return m, nil
 }
 
 func profileForManifest(m *Manifest) (device.Profile, error) {
@@ -283,13 +330,10 @@ func RunAutomatedBackup(ctx context.Context, runner transport.Runner, dir string
 		return nil, err
 	}
 
-	m := loadManifestForProfile(dir, profile)
-	if m.DeviceID != profile.ID {
-		return nil, fmt.Errorf("backup directory belongs to %s, live router is %s", m.DeviceID, profile.ID)
+	m, err := prepareBackupDestination(dir, profile)
+	if err != nil {
+		return nil, err
 	}
-	m.DeviceID = profile.ID
-	m.Device = profile.Model
-	m.CreatedAt = time.Now().UTC().Format(time.RFC3339)
 
 	for i, spec := range profile.Partitions {
 		select {
@@ -299,18 +343,15 @@ func RunAutomatedBackup(ctx context.Context, runner transport.Runner, dir string
 		}
 
 		dstPath := filepath.Join(dir, spec.File)
-		// Resume support: skip already-verified partitions on disk
-		if existing, ok := m.Partitions[spec.MTD]; ok && existing.Verified && existing.Size == spec.ExpectedSize {
-			if sz, fMD5, fSHA, err := hashLocalFile(dstPath); err == nil && sz == spec.ExpectedSize && fMD5 == existing.MD5 && fSHA == existing.SHA256 {
-				if onProgress != nil {
-					onProgress(Progress{
-						Index: i + 1, Total: len(profile.Partitions), Partition: spec.MTD, Name: spec.ExpectedName,
-						Phase: "skipped", Bytes: sz, MD5: fMD5,
-						Message: fmt.Sprintf("%s (%s) already verified on disk (%d bytes)", spec.MTD, spec.ExpectedName, sz),
-					})
-				}
-				continue
+		if rec, ok := m.Partitions[spec.MTD]; ok {
+			if onProgress != nil {
+				onProgress(Progress{
+					Index: i + 1, Total: len(profile.Partitions), Partition: spec.MTD, Name: spec.ExpectedName,
+					Phase: "skipped", Bytes: rec.Size, MD5: rec.MD5,
+					Message: fmt.Sprintf("%s (%s) already verified on disk (%d bytes)", spec.MTD, spec.ExpectedName, rec.Size),
+				})
 			}
+			continue
 		}
 
 		if onProgress != nil {
@@ -445,7 +486,10 @@ func RunAutomatedBackup(ctx context.Context, runner transport.Runner, dir string
 // VerifyExistingBackupDir validates an already-saved mtd00.bin..mtd19.bin folder offline
 // (exact sizes totaling 130 MiB, manifest checksums if present, plus U-Boot/ART/UBI audit).
 func VerifyExistingBackupDir(dir string) (*Manifest, error) {
-	m := loadManifest(dir)
+	m, err := loadManifestForProfile(dir, mustProfile(device.MF289F))
+	if err != nil {
+		return nil, err
+	}
 	profile, err := profileForManifest(m)
 	if err != nil {
 		return nil, err
@@ -459,7 +503,10 @@ func VerifyExistingBackupDirForProfile(dir, profileID string) (*Manifest, error)
 	if !ok {
 		return nil, fmt.Errorf("unsupported device profile %q", profileID)
 	}
-	m := loadManifestForProfile(dir, profile)
+	m, err := loadManifestForProfile(dir, profile)
+	if err != nil {
+		return nil, err
+	}
 	if m.DeviceID != profile.ID {
 		return nil, fmt.Errorf("backup manifest device_id=%q, expected %q", m.DeviceID, profile.ID)
 	}
@@ -477,11 +524,15 @@ func verifyExistingBackupDirForProfile(dir string, m *Manifest, profile device.P
 		if sz != spec.ExpectedSize {
 			return nil, fmt.Errorf("%s size mismatch: got %d bytes, expected %d", spec.File, sz, spec.ExpectedSize)
 		}
-		if prev, ok := m.Partitions[spec.MTD]; ok && prev.MD5 != "" && prev.MD5 != fMD5 {
+		prev := m.Partitions[spec.MTD]
+		if prev.MD5 != "" && prev.MD5 != fMD5 {
 			return nil, fmt.Errorf("%s MD5 mismatch vs manifest.json: disk=%s manifest=%s", spec.File, fMD5, prev.MD5)
 		}
+		if prev.SHA256 != "" && prev.SHA256 != fSHA {
+			return nil, fmt.Errorf("%s SHA256 mismatch vs manifest.json", spec.File)
+		}
 		onDev := fMD5
-		if prev, ok := m.Partitions[spec.MTD]; ok && prev.OnDeviceMD5 != "" {
+		if prev.OnDeviceMD5 != "" {
 			onDev = prev.OnDeviceMD5
 		}
 		m.Partitions[spec.MTD] = PartitionRecord{
@@ -549,6 +600,10 @@ func StartRelayBackupSessionForProfile(localIP, routerIP, dir, profileID string,
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, fmt.Errorf("create backup dir: %w", err)
 	}
+	m, err := prepareBackupDestination(dir, profile)
+	if err != nil {
+		return nil, err
+	}
 	relay, err := transport.NewLANRelayServer(localIP, routerIP)
 	if err != nil {
 		return nil, err
@@ -558,30 +613,18 @@ func StartRelayBackupSessionForProfile(localIP, routerIP, dir, profileID string,
 		Dir:        dir,
 		Profile:    profile,
 		Relay:      relay,
-		Manifest:   loadManifestForProfile(dir, profile),
+		Manifest:   m,
 		onProgress: onProgress,
 		onLog:      onLog,
 	}
-	if s.Manifest.DeviceID != profile.ID {
-		_ = relay.Close()
-		return nil, fmt.Errorf("backup directory belongs to %s, selected profile is %s", s.Manifest.DeviceID, profile.ID)
-	}
-	s.Manifest.DeviceID = profile.ID
-	s.Manifest.Device = profile.Model
 
-	// Detect already-verified partitions on disk so resumed relay runs skip them safely.
 	skipFiles := make(map[string]bool)
-	for _, spec := range profile.Partitions {
-		if existing, ok := s.Manifest.Partitions[spec.MTD]; ok && existing.Verified && existing.Size == spec.ExpectedSize {
-			dstPath := filepath.Join(dir, spec.File)
-			if sz, fMD5, fSHA, err := hashLocalFile(dstPath); err == nil && sz == spec.ExpectedSize && fMD5 == existing.MD5 && fSHA == existing.SHA256 {
-				skipFiles[spec.File] = true
-			}
-		}
-	}
-
 	byFile := make(map[string]PartitionSpec, len(profile.Partitions))
 	for _, spec := range profile.Partitions {
+		if _, ok := m.Partitions[spec.MTD]; ok {
+			skipFiles[spec.File] = true
+			continue
+		}
 		byFile[spec.File] = spec
 	}
 

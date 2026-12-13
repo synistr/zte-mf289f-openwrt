@@ -13,7 +13,7 @@
     <div class="brand">
       <div>
         <h1 data-i18n="app.title">ZTE MF289F / MF286D zu OpenWrt</h1>
-        <p class="subtitle" data-i18n="app.subtitle">Schritt-für-Schritt-Assistent für Vodafone DE B08 und Nordic B14</p>
+        <p class="subtitle" data-i18n="app.subtitle">Wähle das Router-Modell unabhängig vom Mobilfunkanbieter.</p>
       </div>
     </div>
     <div class="topbar-meta">
@@ -115,9 +115,9 @@
       <div class="card version-bar">
         <div class="inline-form">
           <label for="deviceProfileSelect" class="version-label" data-i18n="s1.device.label">Router-Modell:</label>
-          <select id="deviceProfileSelect" style="max-width:260px;">
-            <option value="mf289f">ZTE MF289F Ver.A(T2) — Vodafone DE B08</option>
-            <option value="mf286d">ZTE MF286D — Nordic B14</option>
+          <select id="deviceProfileSelect" disabled style="max-width:260px;">
+            <option value="mf289f">ZTE MF289F</option>
+            <option value="mf286d">ZTE MF286D</option>
           </select>
           <label for="openwrtVersionInput" class="version-label" data-i18n="s1.version.label">OpenWrt-Version:</label>
           <input id="openwrtVersionInput" type="text" list="openwrtVersionList" value="25.12.6" style="max-width:170px;" />

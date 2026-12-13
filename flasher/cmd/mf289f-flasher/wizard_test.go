@@ -6,7 +6,9 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -158,7 +160,7 @@ func newWizardTestRunWithOpts(t *testing.T, opts wizardOptions, input string) *w
 	}
 	tr.app.hooks.inspectStage2 = func(ctx context.Context, runner transport.Runner) (*stage2.InitramfsInspectReport, error) {
 		tr.inspect++
-		return &stage2.InitramfsInspectReport{ReadyForStage2: true}, nil
+		return &stage2.InitramfsInspectReport{DeviceID: "mf289f", ReadyForStage2: true}, nil
 	}
 	tr.app.hooks.executeStage2 = func(ctx context.Context, exec stage2.SSHExecutor, path string) (*stage2.SysupgradeRunResult, error) {
 		tr.flash++
@@ -219,7 +221,7 @@ func TestWizardFullAutomaticRunWithBuildrootWiFiOption(t *testing.T) {
 		t.Fatalf("unexpected wizard sequence: stage1=%v inspect=%d flash=%d post=%d", tr.stage1Mode, tr.inspect, tr.flash, tr.post)
 	}
 	if !strings.Contains(tr.stdout.String(), "temporären Setup-WLAN") ||
-		!strings.Contains(tr.stdout.String(), "--from stage2 --sysupgrade sysupgrade.bin") ||
+		!strings.Contains(tr.stdout.String(), "--device mf289f --from stage2 --sysupgrade 'sysupgrade.bin'") ||
 		!strings.Contains(tr.stdout.String(), "Fertig. Öffne https://192.168.1.1") {
 		t.Fatalf("missing expected handoff or final instructions:\n%s", tr.stdout.String())
 	}
@@ -271,7 +273,7 @@ func TestWizardStage1ToStage2RetryAndPostInstallSettle(t *testing.T) {
 		if tr.inspect == 1 {
 			return nil, errors.New("connection refused")
 		}
-		return &stage2.InitramfsInspectReport{ReadyForStage2: true}, nil
+		return &stage2.InitramfsInspectReport{DeviceID: "mf289f", ReadyForStage2: true}, nil
 	}
 	tr.app.hooks.waitReboot = func(ctx context.Context, host string, port int) error {
 		tr.waitReboots++
@@ -510,8 +512,8 @@ func TestWizardAllowsNonzeroBadPEBsAfterWarning(t *testing.T) {
 			MTDValid:       true,
 			UBI0OnMTD17:    true,
 			BadPEBs:        2,
-			ReadyForStage2: true,
-			Warnings:       []string{"ubi0 reports bad_peb_count=2 on mtd17"},
+			DeviceID:       "mf289f", ReadyForStage2: true,
+			Warnings: []string{"ubi0 reports bad_peb_count=2 on mtd17"},
 		}, nil
 	}
 	if err := tr.app.execute(context.Background()); err != nil {
@@ -656,5 +658,58 @@ func TestWizardEmitsSupportReportOnBackupPartitionMismatch(t *testing.T) {
 	savedPath := filepath.Join(tr.app.opts.workDir, "device-support-report.md")
 	if _, statErr := os.Stat(savedPath); statErr != nil {
 		t.Fatalf("expected saved support report at %s: %v", savedPath, statErr)
+	}
+}
+
+func TestWizardResumeCommands(t *testing.T) {
+	for _, lang := range []string{"en", "de"} {
+		for _, model := range []string{"mf286d", "mf289f"} {
+			t.Run(lang+"/"+model, func(t *testing.T) {
+				const path = "Sam's router/$image file.bin"
+				tr := newWizardTestRunWithOpts(t, wizardOptions{
+					deviceID: model, lang: lang, sshPassword: "secret",
+				}, "yes\nno\n\nno\n")
+				tr.stock.firmware = stockroot.SupportedFirmware
+				if model == "mf286d" {
+					tr.stock.firmware = stockroot.SupportedMF286DFirmware
+				}
+				sys := &fit.SysupgradeReport{Path: path, DeviceID: model}
+				cmd := tr.app.stage2ResumeCommand(path)
+				if strings.Contains(cmd, "secret") {
+					t.Fatal("resume text included password")
+				}
+				if runtime.GOOS == "windows" {
+					if !strings.HasSuffix(cmd, "--device "+model+" --from stage2 --sysupgrade 'Sam''s router/$image file.bin'") {
+						t.Fatalf("incorrect PowerShell command %q", cmd)
+					}
+				} else {
+					// Let the shell parse only the generated words, without running the installer.
+					out, err := exec.Command("sh", "-c", "printf '%s\\n' "+cmd).Output()
+					want := []string{"mf289f-flasher", "wizard", "--device", model, "--from", "stage2", "--sysupgrade", path}
+					if err != nil || string(out) != strings.Join(want, "\n")+"\n" {
+						t.Fatalf("resume arguments %q, err=%v", out, err)
+					}
+				}
+				tr.app.stockClient = tr.stock
+				if err := tr.app.runStage1(context.Background(), &fit.InitramfsReport{DeviceID: model}, sys); err != nil {
+					t.Fatal(err)
+				}
+				tr.app.hooks.waitInitramfs = func(context.Context, string, int) error { return errors.New("offline") }
+				if err := tr.app.runStage2(context.Background(), sys, true); err == nil {
+					t.Fatal("expected wait failure")
+				}
+				if strings.Count(tr.stdout.String(), cmd) != 2 {
+					t.Fatalf("handoff and retry must agree: %s", tr.stdout)
+				}
+			})
+		}
+	}
+}
+
+func TestWizardStage2RejectsMismatchedBoardBeforeConfirmation(t *testing.T) {
+	tr := newWizardTestRun(t, "yes\n", true)
+	err := tr.app.runStage2(context.Background(), &fit.SysupgradeReport{DeviceID: "mf286d"}, false)
+	if err == nil || !strings.Contains(err.Error(), "mf289f") || tr.flash != 0 {
+		t.Fatalf("err=%v flashes=%d", err, tr.flash)
 	}
 }

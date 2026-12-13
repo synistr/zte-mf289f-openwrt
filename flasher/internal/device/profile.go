@@ -105,7 +105,7 @@ var mf289f = Profile{
 }
 
 var mf286d = Profile{
-	ID: MF286D, Model: "ZTE MF286D Nordic B14", StockFirmware: "Nordic_MF286D_B14",
+	ID: MF286D, Model: "ZTE MF286D", StockFirmware: "Nordic_MF286D_B14",
 	OpenWrtBoard: "zte,mf286d", OpenWrtProfile: "zte_mf286d", FITCompatible: "zte,mf286d",
 	RootfsMTD: 9, ARTMTD: 1, MacMTD: 2, ConfigMTD: 4, WebMTD: 8, UBootMTD: 18,
 	ExpectedModemUSB: "19d2:1485",
@@ -173,4 +173,16 @@ func ByStockFirmware(firmware string) (Profile, bool) {
 		}
 	}
 	return Profile{}, false
+}
+
+// CheckStockModel rejects positive evidence of a different model. Unrecognized
+// firmware still needs the independent hardware and image checks.
+func CheckStockModel(want, reported, firmware string) error {
+	if reported != "" && reported != want {
+		return fmt.Errorf("detected device is %s, selected device is %s", reported, want)
+	}
+	if p, ok := ByStockFirmware(firmware); ok && p.ID != want {
+		return fmt.Errorf("stock firmware is for %s, selected device is %s", p.ID, want)
+	}
+	return nil
 }

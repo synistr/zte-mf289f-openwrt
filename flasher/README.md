@@ -1,6 +1,6 @@
 # mf289f-flasher
 
-Cross-platform Go application for migrating the ZTE MF289F and MF286D to OpenWrt. The MF289F Vodafone DE B08 Ver.A(T2) path is live-verified end to end. The MF286D Nordic B14 profile is based on a real device report plus official OpenWrt images and strict offline tests; its first complete hardware installation report is still wanted. It compiles to a single static binary for Linux, macOS, and Windows with zero external runtime dependencies.
+Cross-platform Go application for migrating the ZTE MF289F and MF286D to OpenWrt. The MF289F Vodafone DE B08 Ver.A(T2) path is live-verified end to end. The experimental MF286D profile uses a Nordic B14 reference report and official OpenWrt images checked offline. A complete MF286D installation still needs hardware confirmation. It compiles to a single static binary for Linux, macOS, and Windows with zero external runtime dependencies.
 
 The embedded local Web UI automatically switches between German and English based on the browser language, with a manual "DE / EN" toggle in the header. For terminal-only use, `./mf289f-flasher wizard` provides the same guided 5-step workflow and strict gates directly in the CLI. It auto-detects German or English from your locale, and you can override that with `--lang en` or `--lang de`.
 
@@ -32,11 +32,17 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o mf289f-flasher ./cmd/mf289f
 # Guided terminal workflow with the same steps and safety gates
 ./mf289f-flasher wizard
 
-# MF286D Nordic B14 profile
+# MF286D profile
 ./mf289f-flasher wizard --device mf286d
 ```
 
 The `wizard` subcommand runs the same guided steps and strict gates as the Web UI directly in the terminal, covering image selection, automatic stock root access, the 20-partition backup, Stage 1, reboot handoff with SSH wait and retry, Stage 2, and post-install checks. Individual subcommands such as `root`, `backup`, `stage1`, `stage2`, and the offline verifiers are also available for scripting.
+
+Choose the model independently of the carrier. Unknown stock firmware triggers a warning. If the reported model conflicts with the selected model, installation stops. A matching partition layout alone cannot prove that a regional bootloader will accept the image.
+
+Use a separate backup folder for each physical router. Both backup writers check existing files against the manifest before resuming. If that check fails, keep the old folder and choose a fresh destination. The wizard uses the backup folder inside its workspace, so choose a new `--workdir` for a fresh capture. For an existing set of raw dumps without a manifest, use explicit offline verification before attempting a new capture.
+
+For Stage 2, copy the resume command printed by the wizard. It includes the selected model and quotes the image path for a POSIX shell or Windows PowerShell. A standalone inspection with an image checks that the two models agree. Without an image it checks only the router.
 
 Useful wizard options:
 
@@ -51,7 +57,7 @@ Useful wizard options:
 ./mf289f-flasher wizard --initramfs ./openwrt-25.12.6-ipq40xx-generic-zte_mf289f-initramfs-wifi-setup.itb
 
 # Resume directly at Stage 2 (already booted in initramfs) or Step 5 (permanent OpenWrt)
-./mf289f-flasher wizard --from stage2 --sysupgrade ./openwrt-25.12.6-custom-squashfs-sysupgrade.bin
+./mf289f-flasher wizard --device mf289f --from stage2 --sysupgrade ./openwrt-25.12.6-custom-squashfs-sysupgrade.bin
 ./mf289f-flasher wizard --from postinstall
 
 # Override stock callback and OpenWrt SSH settings when needed

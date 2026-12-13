@@ -1,0 +1,82 @@
+// Run the embedded application with an in-memory DOM, SSE stream and HTTP API.
+const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const { join } = require("node:path");
+const { test } = require("node:test");
+const vm = require("node:vm");
+
+const app = readFileSync(join(__dirname, "static/app.js"), "utf8");
+
+async function start(state) {
+  const elements = new Map();
+  function element(id) {
+    if (!elements.has(id)) {
+      const classes = new Set();
+      elements.set(id, Object.assign(new EventTarget(), {
+        value: "", style: {}, classList: {
+          add: (name) => classes.add(name),
+          remove: (name) => classes.delete(name),
+          contains: (name) => classes.has(name),
+          toggle: (name, on) => on ? classes.add(name) : classes.delete(name),
+        },
+      }));
+    }
+    return elements.get(id);
+  }
+  const profiles = ["mf289f", "mf286d"].map((id) => ({ id, partitions: [] }));
+  const requests = [];
+  const events = new EventTarget();
+  vm.runInNewContext(app, {
+    document: { documentElement: {}, getElementById: element, querySelector: () => null, querySelectorAll: () => [] },
+    URLSearchParams, window: { location: { search: "?lang=en" } },
+    EventSource: class { constructor() { return events; } },
+    fetch: async (url, opts) => {
+      if (opts) requests.push([url, JSON.parse(opts.body)]);
+      return { ok: true, json: async () => ({ device_profiles: profiles, state }) };
+    },
+  });
+  await new Promise(setImmediate);
+  const push = (value) => events.dispatchEvent(Object.assign(new Event("state"), { data: JSON.stringify(value) }));
+  return { element, requests, push };
+}
+
+for (const [old, model] of [["mf289f", "mf286d"], ["mf286d", "mf289f"]]) {
+  test("explicit " + model + " selection survives " + old + " workspace updates", async () => {
+    const saved = {
+      backup: { device_id: old, audit: { device_id: old } },
+      post_install: { device_id: old, all_healthy: true },
+      stage2_inspect: { device_id: old, ready_for_stage2: true },
+      initramfs: { device_id: old, fit: {} },
+      sysupgrade: { device_id: old, fit: {} },
+      gates: { images_ready: true, backup_ready: true, stage1_preflight_ready: true,
+        stage1_execute_ready: true, stage2_flash_ready: true },
+    };
+    const { element, requests, push } = await start(saved);
+    const select = element("deviceProfileSelect");
+    assert.equal(select.value, old);
+    assert.equal(element("wifiHostname").value, old.toUpperCase() + "-OpenWrt");
+    element("s2ConfirmChk").checked = true;
+    select.value = model;
+    select.dispatchEvent(new Event("change"));
+    assert.equal(element("s2ConfirmChk").checked, false);
+    assert.equal(element("btnS2Flash").disabled, true);
+    assert.equal(element("wifiSSID2G").value, model.toUpperCase() + "-OpenWrt-2G");
+    element("wifiHostname").value = "custom-name";
+    push(saved);
+    push({ ...saved, initramfs: { device_id: model, fit: {} } });
+    assert.equal(element("btnS1AutoExecute").disabled, true);
+    assert.equal(element("btnS2Flash").disabled, true);
+    assert.equal(element("wifiMultiCoreChk").disabled, model === "mf286d");
+    assert.equal(element("wifiHostname").value, "custom-name");
+    assert.equal(select.value, model);
+    element("btnDownloadSysupgrade").dispatchEvent(new Event("click"));
+    assert.equal(requests[0][1].device_id, model);
+    push({ ...saved, gates: { critical_rollback_hold: true } });
+    assert.equal(element("criticalBanner").classList.contains("hidden"), false);
+  });
+}
+
+test("initial selection favors a verified image over an old backup", async () => {
+  const { element } = await start({ backup: { device_id: "mf289f" }, sysupgrade: { device_id: "mf286d", fit: {} } });
+  assert.equal(element("deviceProfileSelect").value, "mf286d");
+});

@@ -46,3 +46,26 @@ func TestProfileLookup(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckStockModel(t *testing.T) {
+	for _, p := range Profiles() {
+		other := MF289F
+		if p.ID == MF289F {
+			other = MF286D
+		}
+		for _, tc := range []struct {
+			id, firmware string
+			mismatch     bool
+		}{
+			{"", "", false}, {"", "unknown carrier", false}, {p.ID, p.StockFirmware, false},
+			{other, "unrecognized", true}, {other, p.StockFirmware, true},
+		} {
+			if err := CheckStockModel(p.ID, tc.id, tc.firmware); (err != nil) != tc.mismatch {
+				t.Errorf("selected %s, %+v: %v", p.ID, tc, err)
+			}
+		}
+		if err := CheckStockModel(other, "", p.StockFirmware); err == nil {
+			t.Error("accepted a different known firmware model")
+		}
+	}
+}

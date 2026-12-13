@@ -2,8 +2,14 @@ package main
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/fit"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stage2"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/testdata"
 )
 
 func TestValidateLoopbackAddr(t *testing.T) {
@@ -81,5 +87,43 @@ func TestLiveCLIArgumentSafetyGates(t *testing.T) {
 	var out, errBuf bytes.Buffer
 	if rc := run([]string{"stage1", "--image", "missing.itb", "--mode", "execute"}, &out, &errBuf); rc != 2 || !strings.Contains(errBuf.String(), "FEHLER:") {
 		t.Fatalf("expected German error in DE CLI mode, got rc=%d err=%q", rc, errBuf.String())
+	}
+}
+
+func TestStage1RequiresMatchingBackupProfile(t *testing.T) {
+	for _, pair := range [][2]string{{"mf286d", "mf289f"}, {"mf289f", "mf286d"}} {
+		model, other := pair[0], pair[1]
+		dir := t.TempDir()
+		path := filepath.Join(dir, "initramfs.itb")
+		image := testdata.BuildFIT("zte_"+model, "zte,"+model, "ZTE "+strings.ToUpper(model), "ARM OpenWrt Linux-6.12.112", "sha1", false)
+		if err := os.WriteFile(path, image, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(`{"device_id":"`+other+`","partitions":{}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		var out, diag bytes.Buffer
+		code := cmdStage1([]string{"--image", path, "--backup-dir", dir}, &out, &diag)
+		if code != 1 || !strings.Contains(diag.String(), "backup manifest device_id") || !strings.Contains(diag.String(), model) || !strings.Contains(diag.String(), other) {
+			t.Fatalf("model %s, code %d, diagnostic %q", model, code, diag.String())
+		}
+	}
+}
+
+func TestStage2InspectionWithOptionalImage(t *testing.T) {
+	for _, board := range []string{"mf286d", "mf289f"} {
+		for _, id := range []string{"", "mf289f", "mf286d"} {
+			var image *fit.SysupgradeReport
+			if id != "" {
+				image = &fit.SysupgradeReport{DeviceID: id}
+			}
+			var out, diag bytes.Buffer
+			inspect := &stage2.InitramfsInspectReport{DeviceID: board, ReadyForStage2: true}
+			ok := reportStage2Inspection("en", inspect, image, true, &out, &diag)
+			want := id == "" || board == id
+			if ok != want || strings.Contains(out.String(), "STAGE2_INSPECT_OK") != want || (!want && !strings.Contains(diag.String(), board)) {
+				t.Fatalf("board=%s image=%s, out=%s err=%s", board, id, &out, &diag)
+			}
+		}
 	}
 }

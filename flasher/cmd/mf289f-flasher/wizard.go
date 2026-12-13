@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -125,7 +126,9 @@ func newWizardApp(opts wizardOptions, stdin io.Reader, stdout, stderr io.Writer)
 			return fit.VerifyInitramfs(path, false)
 		},
 		verifySysupgrade: fit.VerifySysupgrade,
-		verifyBackup:     backup.VerifyExistingBackupDir,
+		verifyBackup: func(dir string) (*backup.Manifest, error) {
+			return backup.VerifyExistingBackupDirForProfile(dir, w.opts.deviceID)
+		},
 		runBackup: func(ctx context.Context, runner transport.Runner, localIP, routerIP, dir string) (*backup.Manifest, error) {
 			return backup.RunRelayBackup(ctx, runner, localIP, routerIP, dir,
 				func(p backup.Progress) { w.log("backup", p.Message) },
@@ -325,11 +328,8 @@ func (w *wizardApp) probeStock(ctx context.Context) error {
 		return err
 	}
 	w.lastProbe = rep
-	if rep.DeviceID != "" && rep.DeviceID != w.opts.deviceID {
-		return fmt.Errorf("%s", w.tr(
-			fmt.Sprintf("Erkannte Firmware ist %s, ausgewähltes Geräteprofil ist %s", rep.DeviceID, w.opts.deviceID),
-			fmt.Sprintf("detected firmware is %s, selected device profile is %s", rep.DeviceID, w.opts.deviceID),
-		))
+	if err := device.CheckStockModel(w.opts.deviceID, rep.DeviceID, rep.Firmware); err != nil {
+		return fmt.Errorf("%s: %w", w.tr("Falsches Geräteprofil", "Device profile mismatch"), err)
 	}
 	if rep.VerifiedFirmware {
 		w.log("stockroot", fmt.Sprintf(w.tr("%s bestätigt: %s", "%s confirmed: %s"), rep.Firmware, rep.Identity))
@@ -731,9 +731,9 @@ func (w *wizardApp) runStage1(ctx context.Context, initRep *fit.InitramfsReport,
 	}
 	if sysRep != nil && sysRep.Path != "" {
 		fmt.Fprintf(w.stdout, w.tr(
-			"  - Falls du später weitermachen willst: mf289f-flasher wizard --from stage2 --sysupgrade %s\n",
-			"  - To resume later: mf289f-flasher wizard --from stage2 --sysupgrade %s\n",
-		), sysRep.Path)
+			"  - Falls du später weitermachen willst: %s\n",
+			"  - To resume later: %s\n",
+		), w.stage2ResumeCommand(sysRep.Path))
 	}
 	_, err = w.line(w.tr(
 		"Drücke Enter, sobald der Neustart läuft und dein PC verbunden ist",
@@ -742,10 +742,20 @@ func (w *wizardApp) runStage1(ctx context.Context, initRep *fit.InitramfsReport,
 	return err
 }
 
+// Quote a literal path for the native shell. Never include connection secrets.
+func (w *wizardApp) stage2ResumeCommand(path string) string {
+	arg := transport.ShellQuote(path)
+	if runtime.GOOS == "windows" {
+		// PowerShell uses two apostrophes inside a single-quoted literal.
+		arg = "'" + strings.ReplaceAll(path, "'", "''") + "'"
+	}
+	return fmt.Sprintf("mf289f-flasher wizard --device %s --from stage2 --sysupgrade %s", w.opts.deviceID, arg)
+}
+
 func (w *wizardApp) runStage2(ctx context.Context, sysRep *fit.SysupgradeReport, waitForInitramfs bool) error {
 	w.heading(w.tr("4) OpenWrt dauerhaft installieren", "4) Stage 2: install permanent OpenWrt"))
 
-	resumeCmd := fmt.Sprintf("mf289f-flasher wizard --from stage2 --sysupgrade %s", sysRep.Path)
+	resumeCmd := w.stage2ResumeCommand(sysRep.Path)
 	needWait := waitForInitramfs
 	var stage2Warnings []string
 	for {
@@ -811,6 +821,9 @@ func (w *wizardApp) runStage2(ctx context.Context, sysRep *fit.SysupgradeReport,
 				continue
 			}
 			return fmt.Errorf("%s: %s", w.tr("Router ist nicht bereit für Stage 2", "router is not ready for Stage 2"), msg)
+		}
+		if err := inspect.CheckImage(sysRep); err != nil {
+			return err
 		}
 		stage2Warnings = inspect.Warnings
 		break

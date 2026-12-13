@@ -61,7 +61,7 @@ func runWithInput(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 		case "stage2":
 			return cmdStage2(args[1:], stdout, stderr)
 		case "version":
-			fmt.Fprintf(stdout, "mf289f-flasher v%s (targets: ZTE MF289F DE B08 + MF286D Nordic B14 -> OpenWrt, default %s, %s/%s)\n",
+			fmt.Fprintf(stdout, "mf289f-flasher v%s (targets: ZTE MF289F + MF286D -> OpenWrt, default %s, %s/%s)\n",
 				webui.AppVersion, images.DefaultOpenWrtVersion, runtime.GOOS, runtime.GOARCH)
 			return 0
 		case "help":
@@ -78,7 +78,7 @@ func runWithInput(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 
 func printUsage(w io.Writer) {
 	if detectSystemLang() == "de" {
-		fmt.Fprintf(w, `mf289f-flasher v%s - ZTE MF289F DE B08 / MF286D Nordic B14 -> OpenWrt %s
+		fmt.Fprintf(w, `mf289f-flasher v%s - ZTE MF289F / MF286D -> OpenWrt %s
 
 Verwendung:
   mf289f-flasher [Optionen]                  Startet die localhost-Web-UI und öffnet den Browser
@@ -112,7 +112,7 @@ Gemeinsame SSH-Optionen für wizard und stage2:
 `, webui.AppVersion, images.TargetOpenWrtVersion, defaultAddr)
 		return
 	}
-	fmt.Fprintf(w, `mf289f-flasher v%s - ZTE MF289F DE B08 / MF286D Nordic B14 -> OpenWrt %s
+	fmt.Fprintf(w, `mf289f-flasher v%s - ZTE MF289F / MF286D -> OpenWrt %s
 
 Usage:
   mf289f-flasher [options]                   Start the localhost Web UI and open the browser
@@ -610,8 +610,8 @@ func printStage1RollbackGuidance(w io.Writer, lang string, res *stage1.Result) {
 	}
 }
 
-func runCLIStage1(ctx context.Context, client *stockroot.Client, o *stockCLIFlags, mode, imagePath string, stdout, stderr io.Writer) (*stage1.Result, error) {
-	res, err := stage1.RunRelay(ctx, client, o.localIP, o.routerIP, mode, imagePath, "", func(line string) {
+func runCLIStage1(ctx context.Context, client *stockroot.Client, o *stockCLIFlags, mode string, image *fit.InitramfsReport, stdout, stderr io.Writer) (*stage1.Result, error) {
+	res, err := stage1.RunRelay(ctx, client, o.localIP, o.routerIP, mode, image.Path, image.MD5, func(line string) {
 		fmt.Fprintln(stderr, line)
 	})
 	if res != nil {
@@ -653,7 +653,12 @@ func cmdStage1(args []string, stdout, stderr io.Writer) int {
 			"ERROR: --mode=execute also requires --confirm. The router will not reboot automatically."))
 		return 2
 	}
-	if _, err := backup.VerifyExistingBackupDir(*backupDir); err != nil {
+	image, err := fit.VerifyInitramfs(*imagePath, false)
+	if err != nil {
+		fmt.Fprintf(stderr, "%s: initramfs: %v\n", trLang(lang, "FEHLER", "ERROR"), err)
+		return 1
+	}
+	if _, err := backup.VerifyExistingBackupDirForProfile(*backupDir, image.DeviceID); err != nil {
 		fmt.Fprintf(stderr, trLang(lang,
 			"FEHLER: Verifiziertes Vollbackup erforderlich: %v\n",
 			"ERROR: verified full backup required: %v\n"), err)
@@ -670,7 +675,11 @@ func cmdStage1(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	preflight, err := runCLIStage1(ctx, client, o, stage1.ModePreflight, *imagePath, stdout, stderr)
+	if err := device.CheckStockModel(image.DeviceID, probeRep.DeviceID, probeRep.Firmware); err != nil {
+		fmt.Fprintf(stderr, "%s: %v\n", trLang(lang, "FEHLER", "ERROR"), err)
+		return 1
+	}
+	preflight, err := runCLIStage1(ctx, client, o, stage1.ModePreflight, image, stdout, stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, trLang(lang,
 			"FEHLER: Stage-1-Preflight: %v\n",
@@ -685,7 +694,7 @@ func cmdStage1(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	result, err := runCLIStage1(ctx, client, o, stage1.ModeExecute, *imagePath, stdout, stderr)
+	result, err := runCLIStage1(ctx, client, o, stage1.ModeExecute, image, stdout, stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: Stage 1: %v\n", trLang(lang, "FEHLER", "ERROR"), err)
 		return 1
@@ -698,6 +707,36 @@ func cmdStage1(args []string, stdout, stderr io.Writer) int {
 		"STAGE1_VERIFIED_OK. Jetzt manuell auf dem Router ausführen: sync && reboot",
 		"STAGE1_VERIFIED_OK. Now run manually on the router: sync && reboot"))
 	return 0
+}
+
+func reportStage2Inspection(lang string, inspect *stage2.InitramfsInspectReport, image *fit.SysupgradeReport, inspectOnly bool, stdout, stderr io.Writer) bool {
+	fmt.Fprintf(stdout, "OpenWrt    : %s (%s)\n", inspect.OpenWrtRelease, inspect.OpenWrtTarget)
+	fmt.Fprintf(stdout, "Initramfs  : %v (overlay=%v)\n", inspect.IsInitramfs, inspect.HasOverlay)
+	fmt.Fprintf(stdout, "Device     : %s (%s)\n", inspect.DeviceID, inspect.Board)
+	fmt.Fprintf(stdout, "MTD/UBI    : mtd_valid=%v ubi0=mtd%d expected=mtd%d match=%v bad_pebs=%d avail_lebs=%d\n",
+		inspect.MTDValid, inspect.UBI0MTDNum, inspect.RootfsMTD, inspect.UBI0OnRootfs, inspect.BadPEBs, inspect.AvailLEBs)
+	fmt.Fprintf(stdout, "Hardware   : radios=%d modem_wdm=%v modem_usb_match=%v\n",
+		len(inspect.Radios), inspect.HasModemWDM, inspect.ModemUSBMatch)
+	for _, w := range inspect.Warnings {
+		fmt.Fprintf(stderr, "%s: %s\n", trLang(lang, "WARNUNG", "WARNING"), w)
+	}
+	if !inspect.ReadyForStage2 {
+		fmt.Fprintf(stderr, trLang(lang,
+			"FEHLER: Router nicht bereit für Stage 2: %s\n",
+			"ERROR: router not ready for Stage 2: %s\n"),
+			strings.Join(inspect.Errors, "; "))
+		return false
+	}
+	if image != nil {
+		if err := inspect.CheckImage(image); err != nil {
+			fmt.Fprintf(stderr, "%s: %v\n", trLang(lang, "FEHLER", "ERROR"), err)
+			return false
+		}
+	}
+	if inspectOnly {
+		fmt.Fprintln(stdout, "STAGE2_INSPECT_OK")
+	}
+	return true
 }
 
 func cmdStage2(args []string, stdout, stderr io.Writer) int {
@@ -735,8 +774,10 @@ func cmdStage2(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 	}
+	var image *fit.SysupgradeReport
 	if *imagePath != "" {
-		rep, err := fit.VerifySysupgrade(*imagePath)
+		var err error
+		image, err = fit.VerifySysupgrade(*imagePath)
 		if err != nil {
 			fmt.Fprintf(stderr, trLang(lang,
 				"FEHLER: Offline-Prüfung sysupgrade: %v\n",
@@ -746,7 +787,7 @@ func cmdStage2(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, trLang(lang,
 			"[stage2] sysupgrade offline geprüft: %s (board=%s, headroom=%.2f MiB, md5=%s)\n",
 			"[stage2] sysupgrade verified offline: %s (board=%s, headroom=%.2f MiB, md5=%s)\n"),
-			rep.Path, rep.Board, float64(rep.HeadroomBytes)/1048576.0, rep.MD5)
+			image.Path, image.Board, float64(image.HeadroomBytes)/1048576.0, image.MD5)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -769,25 +810,10 @@ func cmdStage2(args []string, stdout, stderr io.Writer) int {
 			"ERROR: initramfs SSH inspection: %v\n"), err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "OpenWrt    : %s (%s)\n", inspect.OpenWrtRelease, inspect.OpenWrtTarget)
-	fmt.Fprintf(stdout, "Initramfs  : %v (overlay=%v)\n", inspect.IsInitramfs, inspect.HasOverlay)
-	fmt.Fprintf(stdout, "Device     : %s (%s)\n", inspect.DeviceID, inspect.Board)
-	fmt.Fprintf(stdout, "MTD/UBI    : mtd_valid=%v ubi0=mtd%d expected=mtd%d match=%v bad_pebs=%d avail_lebs=%d\n",
-		inspect.MTDValid, inspect.UBI0MTDNum, inspect.RootfsMTD, inspect.UBI0OnRootfs, inspect.BadPEBs, inspect.AvailLEBs)
-	fmt.Fprintf(stdout, "Hardware   : radios=%d modem_wdm=%v modem_usb_match=%v\n",
-		len(inspect.Radios), inspect.HasModemWDM, inspect.ModemUSBMatch)
-	for _, w := range inspect.Warnings {
-		fmt.Fprintf(stderr, "%s: %s\n", trLang(lang, "WARNUNG", "WARNING"), w)
-	}
-	if !inspect.ReadyForStage2 {
-		fmt.Fprintf(stderr, trLang(lang,
-			"FEHLER: Router nicht bereit für Stage 2: %s\n",
-			"ERROR: router not ready for Stage 2: %s\n"),
-			strings.Join(inspect.Errors, "; "))
+	if !reportStage2Inspection(lang, inspect, image, *mode == "inspect", stdout, stderr) {
 		return 1
 	}
 	if *mode == "inspect" {
-		fmt.Fprintln(stdout, "STAGE2_INSPECT_OK")
 		return 0
 	}
 

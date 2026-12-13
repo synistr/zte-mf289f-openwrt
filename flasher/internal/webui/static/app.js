@@ -16,7 +16,7 @@
   const I18N = {
     de: {
       "app.title": "ZTE MF289F / MF286D zu OpenWrt",
-      "app.subtitle": "Schritt-für-Schritt-Assistent für Vodafone DE B08 und Nordic B14",
+      "app.subtitle": "Wähle das Router-Modell unabhängig vom Mobilfunkanbieter.",
       "conn.connecting": "Starte…",
       "conn.connected": "App bereit",
       "conn.disconnected": "App getrennt…",
@@ -58,6 +58,7 @@
       "status.preflightOK": "Prüfung OK",
       "status.preflightBadgeOK": "Sicherheitsprüfung OK",
       "status.readyToCheck": "Bereit zum Prüfen",
+      "status.modelMismatch": "Erkanntes Modell {model} stimmt nicht mit der Auswahl überein.",
       "status.needImagesAndBackup": "Erst Images & Backup",
       "status.needBackup": "Erst Vollbackup",
       "status.needImages": "Erst Images prüfen",
@@ -367,7 +368,7 @@
 
     en: {
       "app.title": "ZTE MF289F / MF286D to OpenWrt",
-      "app.subtitle": "Step-by-step wizard for Vodafone DE B08 and Nordic B14",
+      "app.subtitle": "Choose the router model regardless of carrier.",
       "conn.connecting": "Starting…",
       "conn.connected": "App ready",
       "conn.disconnected": "App disconnected…",
@@ -409,6 +410,7 @@
       "status.preflightOK": "Preflight OK",
       "status.preflightBadgeOK": "Safety check OK",
       "status.readyToCheck": "Ready to check",
+      "status.modelMismatch": "Detected model {model} differs from your selection.",
       "status.needImagesAndBackup": "Images & backup first",
       "status.needBackup": "Full backup first",
       "status.needImages": "Check images first",
@@ -768,19 +770,61 @@
       .replace(/'/g, "&#39;");
   }
 
-  function useDeviceProfile(deviceId) {
-    const profile = deviceProfiles.find((p) => p.ID === deviceId || p.id === deviceId);
-    if (profile?.Partitions || profile?.partitions) partitionSpecs = profile.Partitions || profile.partitions;
-    const selector = $("deviceProfileSelect");
-    if (profile && selector) selector.value = profile.ID || profile.id;
-    const isMF286D = (profile?.ID || profile?.id) === "mf286d";
-    if ($("wifiMultiCoreChk")) {
-      $("wifiMultiCoreChk").disabled = isMF286D;
-      if (isMF286D) $("wifiMultiCoreChk").checked = false;
+  const selectedDevice = () => $("deviceProfileSelect").value;
+  const deviceProfile = (id) => deviceProfiles.find((p) => (p.id || p.ID) === id);
+
+  // Only initialization and a user change may set the model or its defaults.
+  function selectDevice(id) {
+    const profile = deviceProfile(id);
+    if (!profile) return;
+    $("deviceProfileSelect").value = id;
+    partitionSpecs = profile.partitions || profile.Partitions;
+    const mf286d = id === "mf286d";
+    const hostname = mf286d ? "MF286D-OpenWrt" : "MF289F-OpenWrt";
+    $("wifiHostname").value = hostname;
+    $("wifiSSID2G").value = hostname + "-2G";
+    $("wifiSSID5G").value = hostname + "-5G";
+    $("wifiMultiCoreChk").checked = !mf286d;
+    $("wifiMultiCoreChk").disabled = mf286d;
+    $("irqTuningCard").classList.toggle("hidden", mf286d);
+    renderedDefaultsData = null;
+    $("renderedDefaultsBox").classList.add("hidden");
+    for (const checkbox of ["s1AutoConfirmChk", "s1RelayConfirmChk", "s1SSHConfirmChk", "s2ConfirmChk"]) {
+      $(checkbox).checked = false;
     }
-    if ($("irqTuningCard")) $("irqTuningCard").classList.toggle("hidden", isMF286D);
-    if ($("btnInstallIRQ")) $("btnInstallIRQ").disabled = isMF286D;
-    return profile;
+  }
+
+  // Filter a copy so switching back can still show the original verified results.
+  // A rollback hold always applies, including while another model is selected.
+  function stateForDevice(state, id) {
+    const gates = { ...state.gates };
+    const st = { ...state, gates };
+    for (const key of ["initramfs", "sysupgrade", "backup", "stage1_preflight", "stage1_execute", "post_install"]) {
+      if (st[key] && (st[key].device_id || "mf289f") !== id) {
+        if (key === "stage1_execute" && gates.critical_rollback_hold) continue;
+        st[key] = null;
+      }
+    }
+    if (st.stock_root?.device_id && st.stock_root.device_id !== id) {
+      gates.stage1_preflight_ready = false;
+      gates.stage1_complete = false;
+    }
+    if (!st.initramfs || !st.sysupgrade) gates.images_ready = false;
+    if (!st.initramfs || !st.backup) gates.backup_ready = false;
+    if (!gates.backup_ready) gates.stage1_preflight_ready = false;
+    if (!gates.stage1_preflight_ready || !gates.images_ready) gates.stage1_execute_ready = false;
+    if (!st.initramfs || !st.stage1_execute) gates.stage1_complete = false;
+    if (st.stage2_inspect?.device_id && st.stage2_inspect.device_id !== id) {
+      const i = st.stage2_inspect;
+      st.stage2_inspect = {
+        ...i,
+        ready_for_stage2: false,
+        errors: [...(i.errors || []), t("status.modelMismatch", { model: i.device_id })],
+      };
+    }
+    if (!st.sysupgrade || !st.stage2_inspect?.ready_for_stage2) gates.stage2_flash_ready = false;
+    if (!st.sysupgrade || st.stage2_result?.image_md5 !== st.sysupgrade.md5) st.stage2_result = null;
+    return st;
   }
 
   function fmtBytes(n) {
@@ -992,17 +1036,11 @@
     return val ? t("common.yes") : t("common.no");
   }
 
-  function renderState(st) {
-    currentState = st;
-    const g = st.gates || {};
-    const activeDeviceID =
-      st.post_install?.device_id ||
-      st.stage2_inspect?.device_id ||
-      st.backup?.device_id ||
-      st.initramfs?.device_id ||
-      st.stock_root?.device_id ||
-      "";
-    const activeProfile = activeDeviceID ? useDeviceProfile(activeDeviceID) : null;
+  function renderState(state) {
+    currentState = state;
+    const activeDeviceID = selectedDevice();
+    const st = stateForDevice(state, activeDeviceID);
+    const g = st.gates;
 
     $("workspacePath").textContent = st.workspace_dir || "";
     if (!$("backupDirInput").value && st.backup_dir) {
@@ -1139,15 +1177,16 @@
 
     if (st.stock_root) {
       const r = st.stock_root;
+      const conflict = r.device_id && r.device_id !== activeDeviceID;
       const untested = r.verified_firmware === false;
       setStatus(
         $("stockRootBadge"),
-        untested ? t("status.connectedUntested") : t("status.connected"),
-        untested ? "text-warn" : "text-ok",
-        !untested
+        conflict ? t("status.modelMismatch", { model: r.device_id }) : untested ? t("status.connectedUntested") : t("status.connected"),
+        conflict || untested ? "text-warn" : "text-ok",
+        !conflict && !untested
       );
       const box = $("stockRootReport");
-      box.className = untested ? "report-box warn" : "report-box ok";
+      box.className = conflict || untested ? "report-box warn" : "report-box ok";
       box.innerHTML = renderKV([
         [t("rep.firmware"), esc(r.firmware || t("common.unknown"))],
         [t("rep.rootAccess"), esc(r.root ? `${t("rep.rootConfirmed")}: ${r.identity}` : t("common.no"))],
@@ -1189,7 +1228,7 @@
 
     const audit = st.backup?.audit || st.backup_relay?.audit;
     if (audit) {
-      const profile = useDeviceProfile(audit.device_id || st.backup?.device_id || st.initramfs?.device_id);
+      const profile = deviceProfile(audit.device_id || st.backup?.device_id || activeDeviceID);
       const artMTD = profile?.ARTMTD ?? profile?.art_mtd ?? "?";
       const rootfsMTD = audit.rootfs_mtd ?? profile?.RootfsMTD ?? profile?.rootfs_mtd ?? "?";
       const rootfsHasUBI = audit.rootfs_has_ubi ?? audit.mtd17_has_ubi;
@@ -1307,7 +1346,7 @@
           "Snapdragon X24",
           esc(
             `cdc-wdm0: ${yn(i.has_modem_wdm)}, USB ${
-              activeProfile?.expected_modem_usb || "19d2:1432"
+              deviceProfile(i.device_id)?.expected_modem_usb || "?"
             }: ${yn(i.modem_usb_match)}`
           ),
         ],
@@ -1393,6 +1432,7 @@
     }
 
     const busyDis = [
+      "deviceProfileSelect",
       "btnDownloadInitramfs",
       "btnDownloadSysupgrade",
       "btnBuildASU",
@@ -1570,15 +1610,9 @@
     });
 
     const selectedVersion = () => ($("openwrtVersionInput")?.value || "").trim() || "25.12.6";
-    const selectedDevice = () => $("deviceProfileSelect")?.value || "mf289f";
-
     $("deviceProfileSelect").addEventListener("change", () => {
-      const mf286d = selectedDevice() === "mf286d";
-      useDeviceProfile(selectedDevice());
-      $("wifiHostname").value = mf286d ? "MF286D-OpenWrt" : "MF289F-OpenWrt";
-      $("wifiSSID2G").value = mf286d ? "MF286D-OpenWrt-2G" : "MF289F-OpenWrt-2G";
-      $("wifiSSID5G").value = mf286d ? "MF286D-OpenWrt-5G" : "MF289F-OpenWrt-5G";
-      $("wifiMultiCoreChk").checked = !mf286d;
+      selectDevice(selectedDevice());
+      if (currentState) renderState(currentState);
     });
 
     // Step 1
@@ -1594,10 +1628,11 @@
     $("btnUploadInitramfs").addEventListener("click", async () => {
       const f = $("uploadInitramfsInput").files?.[0];
       if (!f) return showToast(t("toast.pickItb"), "error");
-      await apiUpload("/api/images/upload?kind=initramfs", f).catch(() => {});
+      await apiUpload("/api/images/upload?kind=initramfs&device_id=" + selectedDevice(), f).catch(() => {});
     });
     $("btnPathInitramfs").addEventListener("click", () =>
       apiPost("/api/images/select-path", {
+        device_id: selectedDevice(),
         kind: "initramfs",
         path: $("pathInitramfsInput").value,
       }).catch(() => {})
@@ -1608,10 +1643,11 @@
     $("btnUploadSysupgrade").addEventListener("click", async () => {
       const f = $("uploadSysupgradeInput").files?.[0];
       if (!f) return showToast(t("toast.pickSysupgrade"), "error");
-      await apiUpload("/api/images/upload?kind=sysupgrade", f).catch(() => {});
+      await apiUpload("/api/images/upload?kind=sysupgrade&device_id=" + selectedDevice(), f).catch(() => {});
     });
     $("btnPathSysupgrade").addEventListener("click", () =>
       apiPost("/api/images/select-path", {
+        device_id: selectedDevice(),
         kind: "sysupgrade",
         path: $("pathSysupgradeInput").value,
       }).catch(() => {})
@@ -1630,11 +1666,14 @@
     );
     $("btnRenderDefaults").addEventListener("click", async () => {
       try {
-        renderedDefaultsData = await apiPost("/api/images/render-defaults", {
+        const id = selectedDevice();
+        const defaults = await apiPost("/api/images/render-defaults", {
           ...readWifiCfg(),
           version: selectedVersion(),
-          device_id: selectedDevice(),
+          device_id: id,
         });
+        if (id !== selectedDevice()) return;
+        renderedDefaultsData = defaults;
         renderDefaultsBox();
       } catch {}
     });
@@ -1687,19 +1726,21 @@
       }).catch(() => {})
     );
     $("btnBackupVerifyExisting").addEventListener("click", () =>
-      apiPost("/api/backup/verify-existing", { dir: $("backupDirInput").value.trim() }).catch(() => {})
+      apiPost("/api/backup/verify-existing", { device_id: selectedDevice(), dir: $("backupDirInput").value.trim() }).catch(() => {})
     );
 
     // Step 3
     $("btnDetectS1IP").addEventListener("click", () => detectIP("s1RouterIP", "s1LocalIP"));
     $("btnS1AutoPreflight").addEventListener("click", () =>
       apiPost("/api/stage1/auto/run", {
+        device_id: selectedDevice(),
         ...getStockConn("s1RouterIP", "s1LocalIP"),
         mode: "preflight",
       }).catch(() => {})
     );
     $("btnS1AutoExecute").addEventListener("click", () =>
       apiPost("/api/stage1/auto/run", {
+        device_id: selectedDevice(),
         ...getStockConn("s1RouterIP", "s1LocalIP"),
         mode: "execute",
         confirm: $("s1AutoConfirmChk").checked,
@@ -1707,6 +1748,7 @@
     );
     $("btnS1RelayPreflight").addEventListener("click", () =>
       apiPost("/api/stage1/relay/start", {
+        device_id: selectedDevice(),
         mode: "preflight",
         local_ip: $("s1LocalIP").value.trim(),
         router_ip: $("s1RouterIP").value.trim() || "192.168.0.1",
@@ -1714,6 +1756,7 @@
     );
     $("btnS1RelayExecute").addEventListener("click", () =>
       apiPost("/api/stage1/relay/start", {
+        device_id: selectedDevice(),
         mode: "execute",
         local_ip: $("s1LocalIP").value.trim(),
         router_ip: $("s1RouterIP").value.trim() || "192.168.0.1",
@@ -1729,10 +1772,11 @@
       password: $("s1SSHPass").value,
     });
     $("btnS1SSHPreflight").addEventListener("click", () =>
-      apiPost("/api/stage1/ssh/run", { ...getS1SSH(), mode: "preflight" }).catch(() => {})
+      apiPost("/api/stage1/ssh/run", { ...getS1SSH(), device_id: selectedDevice(), mode: "preflight" }).catch(() => {})
     );
     $("btnS1SSHExecute").addEventListener("click", () =>
       apiPost("/api/stage1/ssh/run", {
+        device_id: selectedDevice(),
         ...getS1SSH(),
         mode: "execute",
         confirm: $("s1SSHConfirmChk").checked,
@@ -1756,6 +1800,7 @@
     );
     $("btnS2Flash").addEventListener("click", () =>
       apiPost("/api/stage2/flash", {
+        device_id: selectedDevice(),
         ...getS2SSH(),
         confirm: $("s2ConfirmChk").checked,
       }).catch(() => {})
@@ -1803,7 +1848,16 @@
       const data = await r.json();
       deviceProfiles = data.device_profiles || [];
       partitionSpecs = data.partitions || [];
-      useDeviceProfile(data.state?.backup?.device_id || data.state?.initramfs?.device_id || "mf289f");
+      const st = data.state;
+      selectDevice(
+        st.initramfs?.device_id ||
+        st.sysupgrade?.device_id ||
+        st.backup?.device_id ||
+        st.stage2_inspect?.device_id ||
+        st.post_install?.device_id ||
+        st.stock_root?.device_id ||
+        "mf289f"
+      );
       logEntries = data.logs || [];
       renderLogs();
       renderState(data.state);

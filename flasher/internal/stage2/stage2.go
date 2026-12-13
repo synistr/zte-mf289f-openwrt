@@ -101,6 +101,14 @@ type SysupgradeRunResult struct {
 	Message          string `json:"message"`
 }
 
+// CheckImage binds a verified sysupgrade to the inspected OpenWrt board.
+func (rep *InitramfsInspectReport) CheckImage(image *fit.SysupgradeReport) error {
+	if rep.DeviceID == "" || rep.DeviceID != image.DeviceID {
+		return fmt.Errorf("sysupgrade is for %s but running initramfs is %s", image.DeviceID, rep.DeviceID)
+	}
+	return nil
+}
+
 // RadioStatus summarizes one wireless radio from `wifi status`.
 type RadioStatus struct {
 	Name    string   `json:"name"`
@@ -364,8 +372,8 @@ func ExecuteSysupgrade(
 		}
 		return nil, fmt.Errorf("router not ready for Stage 2 sysupgrade: %s", reason)
 	}
-	if inspect.DeviceID != sysRep.DeviceID {
-		return nil, fmt.Errorf("sysupgrade is for %s but running initramfs is %s", sysRep.DeviceID, inspect.DeviceID)
+	if err := inspect.CheckImage(sysRep); err != nil {
+		return nil, err
 	}
 	profile, ok := device.ByID(inspect.DeviceID)
 	if !ok {

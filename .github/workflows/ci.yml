@@ -41,6 +41,7 @@ jobs:
           sh -n scripts/router_stage1_initramfs.sh templates/99-asu-defaults.sh templates/lte-reconnect.sh templates/mf289f-tune-irq.sh
           python3 -B -c "import ast; [ast.parse(open(p).read(), p) for p in ['scripts/verify_sysupgrade.py', 'scripts/mf289f_root.py']]"
           node --check flasher/internal/webui/static/app.js
+          node --test flasher/internal/webui/app.test.cjs
 
       - name: Cross-compile static binaries (Linux, macOS, Windows)
         working-directory: flasher
