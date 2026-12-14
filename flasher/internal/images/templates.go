@@ -435,10 +435,12 @@ if [ ! -f /etc/rc.local ] || ! grep -q 'mf289f-apply-wifi-defaults' /etc/rc.loca
 # Put your custom commands here that should be executed once
 # the system init finished. By default this file does nothing.
 
-/usr/sbin/mf289f-apply-wifi-defaults --detect
-if [ "$(uci -q show wireless 2>/dev/null | grep -c '=wifi-iface$')" -lt 2 ]; then
-	sleep 5
+if [ -x /usr/sbin/mf289f-apply-wifi-defaults ]; then
 	/usr/sbin/mf289f-apply-wifi-defaults --detect
+	if [ "$(uci -q show wireless 2>/dev/null | grep -c '=wifi-iface$')" -lt 2 ]; then
+		sleep 5
+		/usr/sbin/mf289f-apply-wifi-defaults --detect
+	fi
 fi
 
 exit 0
@@ -458,6 +460,7 @@ uci -q set firewall.@defaults[0].flow_offloading_hw='0'
 uci -q commit firewall
 uci -q set network.globals.packet_steering='2'
 uci -q commit network
+[ -x /etc/init.d/packet_steering ] && /etc/init.d/packet_steering reload >/dev/null 2>&1 || true
 
 cat <<'IRQ_EOF' > /usr/sbin/mf289f-tune-irq.sh
 #!/bin/sh
@@ -498,12 +501,19 @@ chmod 755 /usr/sbin/mf289f-tune-irq.sh
 mkdir -p /etc/hotplug.d/net
 cat <<'NETHP_EOF' > /etc/hotplug.d/net/30-mf289f-tune-irq
 #!/bin/sh
-[ "$ACTION" = "add" ] && case "$INTERFACE" in wwan0|phy1-ap*) /usr/sbin/mf289f-tune-irq.sh ;; esac
+[ "$ACTION" = "add" ] && [ -x /usr/sbin/mf289f-tune-irq.sh ] && case "$INTERFACE" in wwan0|phy1-ap*) /usr/sbin/mf289f-tune-irq.sh ;; esac
 NETHP_EOF
 chmod 755 /etc/hotplug.d/net/30-mf289f-tune-irq
 
-if [ -f /etc/rc.local ] && ! grep -q 'mf289f-tune-irq.sh' /etc/rc.local; then
-	sed -i '/^exit 0/i /usr/sbin/mf289f-tune-irq.sh' /etc/rc.local
+if [ ! -f /etc/rc.local ]; then
+	printf '#!/bin/sh\n[ -x /usr/sbin/mf289f-tune-irq.sh ] && /usr/sbin/mf289f-tune-irq.sh\nexit 0\n' > /etc/rc.local
+	chmod 755 /etc/rc.local
+elif ! grep -q 'mf289f-tune-irq.sh' /etc/rc.local; then
+	if grep -q '^exit 0' /etc/rc.local; then
+		sed -i '/^exit 0/i [ -x /usr/sbin/mf289f-tune-irq.sh ] && /usr/sbin/mf289f-tune-irq.sh' /etc/rc.local
+	else
+		printf '\n[ -x /usr/sbin/mf289f-tune-irq.sh ] && /usr/sbin/mf289f-tune-irq.sh\n' >> /etc/rc.local
+	fi
 fi
 grep -qxF '/usr/sbin/mf289f-tune-irq.sh' /etc/sysupgrade.conf 2>/dev/null || echo '/usr/sbin/mf289f-tune-irq.sh' >> /etc/sysupgrade.conf
 grep -qxF '/etc/hotplug.d/net/30-mf289f-tune-irq' /etc/sysupgrade.conf 2>/dev/null || echo '/etc/hotplug.d/net/30-mf289f-tune-irq' >> /etc/sysupgrade.conf

@@ -569,13 +569,17 @@ func RunSSH(
 		emit("Remote initramfs MD5 verified: " + rep.MD5)
 	}
 
-	// 3. Execute router_stage1_initramfs.sh (--preflight or --execute)
-	cmd := fmt.Sprintf("sh %s --profile %s --%s --md5 %s %s",
+	// 3. Execute router_stage1_initramfs.sh (--preflight or --execute) to a local RAM log
+	// so a transient SSH disconnect cannot deliver SIGPIPE to ubirsvol/ubiupdatevol or rollback.
+	const remoteLogPath = "/tmp/stage1.log"
+	cmd := fmt.Sprintf("sh %s --profile %s --%s --md5 %s %s > %s 2>&1; rc=$?; cat %s; exit $rc",
 		transport.ShellQuote(RemoteScriptPath),
 		transport.ShellQuote(rep.DeviceID),
 		mode,
 		transport.ShellQuote(rep.MD5),
 		transport.ShellQuote(RemoteImagePath),
+		transport.ShellQuote(remoteLogPath),
+		transport.ShellQuote(remoteLogPath),
 	)
 	emit("Running on router: " + cmd)
 	runRes, err := exec.Run(ctx, cmd)
@@ -601,15 +605,19 @@ func RunSSH(
 	return parsed, nil
 }
 
-// TriggerReboot explicitly runs `sync && reboot` ONLY when invoked manually by the user
-// after Stage 1 returned STAGE1_VERIFIED_OK.
+// TriggerReboot explicitly runs synchronous `sync` before scheduling a background
+// reboot, ONLY when invoked manually by the user after Stage 1 returned STAGE1_VERIFIED_OK.
 func TriggerReboot(ctx context.Context, runner transport.Runner) error {
 	if runner == nil {
 		return errors.New("runner is nil")
 	}
 	rebootCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	res, err := runner.Run(rebootCtx, "sync && (sleep 1; reboot) </dev/null >/dev/null 2>&1 &")
+	// Group the background subshell inside `{ ... & }` so POSIX shell executes
+	// `sync` synchronously before detaching the delayed reboot; without braces,
+	// trailing `&` backgrounds the entire `sync && (...)` list and hides sync errors.
+	const rebootCmd = "sync && { (sleep 1; reboot) </dev/null >/dev/null 2>&1 & } && echo REBOOT_SCHEDULED"
+	res, err := runner.Run(rebootCtx, rebootCmd)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -618,7 +626,11 @@ func TriggerReboot(ctx context.Context, runner transport.Runner) error {
 		return nil
 	}
 	if res.ExitCode != 0 {
-		return fmt.Errorf("reboot command exited with %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
+		detail := strings.TrimSpace(res.Stderr)
+		if detail == "" {
+			detail = strings.TrimSpace(res.Stdout)
+		}
+		return fmt.Errorf("reboot command exited with %d: %s", res.ExitCode, detail)
 	}
 	return nil
 }

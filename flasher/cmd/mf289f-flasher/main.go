@@ -451,9 +451,12 @@ func cmdRoot(args []string, stdout, stderr io.Writer) int {
 			firmware)
 	}
 
-	dst := stdout
-	var outFile *os.File
+	var (
+		res    *transport.ShellResult
+		runErr error
+	)
 	if outputPath != "" {
+		var outFile *os.File
 		outFile, err = os.OpenFile(outputPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
 		if err != nil {
 			fmt.Fprintf(stderr, trLang(lang,
@@ -461,13 +464,12 @@ func cmdRoot(args []string, stdout, stderr io.Writer) int {
 				"ERROR: output file: %v\n"), err)
 			return 1
 		}
-		dst = outFile
-	}
-	res, runErr := client.Stream(ctx, command, dst)
-	if outFile != nil {
+		res, runErr = client.Stream(ctx, command, outFile)
 		if closeErr := outFile.Close(); runErr == nil {
 			runErr = closeErr
 		}
+	} else {
+		res, runErr = client.StreamCombined(ctx, command, stdout)
 	}
 	if runErr != nil {
 		fmt.Fprintf(stderr, trLang(lang,

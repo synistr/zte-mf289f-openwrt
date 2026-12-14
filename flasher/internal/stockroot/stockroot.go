@@ -346,18 +346,26 @@ func (c *Client) Run(ctx context.Context, command string) (*transport.ShellResul
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	var out bytes.Buffer
-	res, err := c.runCommand(ctx, command, &out)
+	res, err := c.runCommand(ctx, command, &out, true)
 	if res != nil {
 		res.Stdout = out.String()
 	}
 	return res, err
 }
 
-// Stream executes one command as root and streams binary-safe combined output to dst.
+// Stream executes one command as root and streams binary-safe stdout to dst
+// (suppressing stderr so diagnostics cannot corrupt binary payloads).
 func (c *Client) Stream(ctx context.Context, command string, dst io.Writer) (*transport.ShellResult, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.runCommand(ctx, command, dst)
+	return c.runCommand(ctx, command, dst, false)
+}
+
+// StreamCombined executes one command as root and streams combined stdout/stderr to dst.
+func (c *Client) StreamCombined(ctx context.Context, command string, dst io.Writer) (*transport.ShellResult, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.runCommand(ctx, command, dst, true)
 }
 
 type commandResult struct {
@@ -383,7 +391,7 @@ type callbackServer struct {
 	marker     *regexp.Regexp
 }
 
-func newCallbackServer(cfg Config, command, token string, dst io.Writer) (*callbackServer, string, error) {
+func newCallbackServer(cfg Config, command, token string, dst io.Writer, combineStderr bool) (*callbackServer, string, error) {
 	localIP := cfg.LocalIP
 	if localIP == "" {
 		var err error
@@ -404,12 +412,18 @@ func newCallbackServer(cfg Config, command, token string, dst io.Writer) (*callb
 		return nil, "", fmt.Errorf("listen for router callback on %s:0: %w", localIP, err)
 	}
 	baseURL := "http://" + ln.Addr().String()
+	cmdLine := "sh -c " + transport.ShellQuote(command) + " 2>/dev/null\n"
+	groupEnd := "} | "
+	if combineStderr {
+		cmdLine = "sh -c " + transport.ShellQuote(command) + "\n"
+		groupEnd = "} 2>&1 | "
+	}
 	script := "PATH=/sbin:/usr/sbin:/bin:/usr/bin; export PATH\n" +
 		"{\n" +
-		"sh -c " + transport.ShellQuote(command) + "\n" +
+		cmdLine +
 		"rc=$?\n" +
 		"printf '\\n" + token + "%d\\n' \"$rc\"\n" +
-		"} 2>&1 | curl -fsSL -H " + transport.ShellQuote("X-MF289F-Token: "+token) +
+		groupEnd + "curl -fsSL -H " + transport.ShellQuote("X-MF289F-Token: "+token) +
 		" -T- " + transport.ShellQuote(baseURL+"/result") + "\n"
 
 	c := &callbackServer{
@@ -552,7 +566,7 @@ func (c *callbackServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (c *Client) runCommand(ctx context.Context, command string, dst io.Writer) (*transport.ShellResult, error) {
+func (c *Client) runCommand(ctx context.Context, command string, dst io.Writer, combineStderr bool) (*transport.ShellResult, error) {
 	if strings.ContainsRune(command, 0) {
 		return nil, errors.New("router command contains NUL byte")
 	}
@@ -569,7 +583,7 @@ func (c *Client) runCommand(ctx context.Context, command string, dst io.Writer) 
 	if err != nil {
 		return nil, err
 	}
-	callback, callbackAddr, err := newCallbackServer(c.cfg, command, token, dst)
+	callback, callbackAddr, err := newCallbackServer(c.cfg, command, token, dst, combineStderr)
 	if err != nil {
 		return nil, err
 	}
@@ -658,7 +672,7 @@ func (c *Client) upload(ctx context.Context, remotePath string, register func(*t
 	tmpPath := remotePath + ".mf289f-upload"
 	cmd := "curl -fsSL -o " + transport.ShellQuote(tmpPath) + " " + transport.ShellQuote(url) +
 		" && mv " + transport.ShellQuote(tmpPath) + " " + transport.ShellQuote(remotePath)
-	res, err := c.runCommand(ctx, cmd, io.Discard)
+	res, err := c.runCommand(ctx, cmd, io.Discard, true)
 	if err != nil {
 		return err
 	}

@@ -1689,7 +1689,7 @@ func (s *Server) handleStage2WaitReboot(w http.ResponseWriter, r *http.Request) 
 	}
 	initDelay := req.InitialDelayS
 	if initDelay < 0 || initDelay > 90 {
-		initDelay = 20
+		initDelay = 30
 	}
 
 	ctx, err := s.State.startTask(fmt.Sprintf(tr(en, "Warte auf Router-Neustart unter %s:%d", "Waiting for router reboot at %s:%d"), host, port), true)

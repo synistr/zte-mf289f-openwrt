@@ -141,6 +141,7 @@ type PostInstallReport struct {
 	HasModemWDM           bool            `json:"has_modem_wdm"`
 	ModemNodes            []string        `json:"modem_nodes"`
 	MultiCoreTuningActive bool            `json:"multicore_tuning_active"`
+	FirstBootPending      bool            `json:"first_boot_pending,omitempty"`
 	DmesgCrashes          []string        `json:"dmesg_crashes,omitempty"`
 	AllHealthy            bool            `json:"all_healthy"`
 	Errors                []string        `json:"errors,omitempty"`
@@ -256,10 +257,20 @@ printf '===DMESG===\n'; dmesg 2>/dev/null | grep -E 'ath10k|qmi_wwan|19d2|ubi0' 
 	rep.ModemUSBMatch = profileOK && strings.Contains(sections["USBID"], profile.ExpectedModemUSB)
 	rep.DmesgExcerpt = strings.TrimSpace(sections["DMESG"])
 
-	// 2. UBI state
+	// 2. UBI state (read-only first; if ubi0 is not yet attached in verified initramfs,
+	// mirror OpenWrt's platform.sh fallback with ubiattach -m <rootfsMTD>).
 	ubi, ubiErr := readUBIState(ctx, runner)
 	if ubiErr != nil {
 		return nil, fmt.Errorf("SSH UBI probe failed: %w", ubiErr)
+	}
+	if ubi.mtdNum < 0 && rep.IsInitramfs && rep.MTDValid && profileOK {
+		emit(fmt.Sprintf("ubi0 is not attached yet in initramfs; attempting ubiattach -m %d ...", profile.RootfsMTD))
+		attachCmd := fmt.Sprintf("command -v ubiattach >/dev/null 2>&1 && ubiattach -m %d", profile.RootfsMTD)
+		if aRes, aErr := runner.Run(ctx, attachCmd); aErr == nil && aRes.ExitCode == 0 {
+			if ubi2, err2 := readUBIState(ctx, runner); err2 == nil {
+				ubi = ubi2
+			}
+		}
 	}
 	rep.UBI0MTDNum = ubi.mtdNum
 	rep.UBI0OnMTD17 = ubi.mtdNum == 17
@@ -591,6 +602,7 @@ printf '===OVERLAY===\n'; df -h /overlay 2>/dev/null | tail -n 1 || true
 printf '===WIFI===\n'; wifi status 2>/dev/null || true
 printf '===MODEM===\n'; ls -1 /dev/cdc-wdm0 /dev/ttyUSB* 2>/dev/null || true
 printf '===TUNING===\n'; printf 'flow=%s\nirq=%s\n' "$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null || echo 0)" "$([ -x /usr/sbin/mf289f-tune-irq.sh ] && echo 1 || echo 0)"
+printf '===DEFAULTS===\n'; ls -1 /etc/uci-defaults 2>/dev/null || true
 printf '===CRASHES===\n'; dmesg 2>/dev/null | grep -Ei 'ath10k.*(crash|panic|firmware crashed)|kernel panic|Call Trace' || true
 `)
 	if err != nil {
@@ -654,6 +666,7 @@ printf '===CRASHES===\n'; dmesg 2>/dev/null | grep -Ei 'ath10k.*(crash|panic|fir
 	}
 	tuningSec := sec["TUNING"]
 	rep.MultiCoreTuningActive = strings.Contains(tuningSec, "flow=1") && strings.Contains(tuningSec, "irq=1")
+	rep.FirstBootPending = strings.TrimSpace(sec["DEFAULTS"]) != ""
 
 	for _, line := range strings.Split(sec["CRASHES"], "\n") {
 		if s := strings.TrimSpace(line); s != "" {
@@ -670,6 +683,9 @@ printf '===CRASHES===\n'; dmesg 2>/dev/null | grep -Ei 'ath10k.*(crash|panic|fir
 	}
 	if rep.BadPEBs > 0 {
 		rep.Warnings = append(rep.Warnings, fmt.Sprintf("ubi0 reports bad_peb_count=%d on mtd%d (factory or worn NAND blocks; UBI handles them automatically while all volumes stay healthy).", rep.BadPEBs, ubi.mtdNum))
+	}
+	if rep.FirstBootPending {
+		rep.Warnings = append(rep.Warnings, "first-boot configuration (/etc/uci-defaults) is still running; re-run verification in a few seconds if Wi-Fi or tuning is not active yet.")
 	}
 	if len(rep.DmesgCrashes) > 0 {
 		rep.Warnings = append(rep.Warnings, fmt.Sprintf("dmesg contains %d crash/kernel warning(s)", len(rep.DmesgCrashes)))
@@ -720,14 +736,22 @@ uci commit firewall
 /etc/init.d/firewall reload >/dev/null 2>&1 || true
 uci set network.globals.packet_steering='2'
 uci commit network
+[ -x /etc/init.d/packet_steering ] && /etc/init.d/packet_steering reload >/dev/null 2>&1 || true
 mkdir -p /etc/hotplug.d/net
 cat > /etc/hotplug.d/net/30-mf289f-tune-irq <<'EOF'
 #!/bin/sh
-[ "$ACTION" = "add" ] && case "$INTERFACE" in wwan0|phy1-ap*) /usr/sbin/mf289f-tune-irq.sh ;; esac
+[ "$ACTION" = "add" ] && [ -x /usr/sbin/mf289f-tune-irq.sh ] && case "$INTERFACE" in wwan0|phy1-ap*) /usr/sbin/mf289f-tune-irq.sh ;; esac
 EOF
 chmod 755 /etc/hotplug.d/net/30-mf289f-tune-irq
-if [ -f /etc/rc.local ] && ! grep -q 'mf289f-tune-irq.sh' /etc/rc.local; then
-  sed -i '/^exit 0/i /usr/sbin/mf289f-tune-irq.sh' /etc/rc.local
+if [ ! -f /etc/rc.local ]; then
+  printf '#!/bin/sh\n[ -x /usr/sbin/mf289f-tune-irq.sh ] && /usr/sbin/mf289f-tune-irq.sh\nexit 0\n' > /etc/rc.local
+  chmod 755 /etc/rc.local
+elif ! grep -q 'mf289f-tune-irq.sh' /etc/rc.local; then
+  if grep -q '^exit 0' /etc/rc.local; then
+    sed -i '/^exit 0/i [ -x /usr/sbin/mf289f-tune-irq.sh ] && /usr/sbin/mf289f-tune-irq.sh' /etc/rc.local
+  else
+    printf '\n[ -x /usr/sbin/mf289f-tune-irq.sh ] && /usr/sbin/mf289f-tune-irq.sh\n' >> /etc/rc.local
+  fi
 fi
 grep -qxF '/usr/sbin/mf289f-tune-irq.sh' /etc/sysupgrade.conf 2>/dev/null || echo '/usr/sbin/mf289f-tune-irq.sh' >> /etc/sysupgrade.conf
 grep -qxF '/etc/hotplug.d/net/30-mf289f-tune-irq' /etc/sysupgrade.conf 2>/dev/null || echo '/etc/hotplug.d/net/30-mf289f-tune-irq' >> /etc/sysupgrade.conf

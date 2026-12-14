@@ -33,7 +33,7 @@ type PartitionSpec struct {
 // DumpCmd returns the read-only backup command for this flash type.
 func (p PartitionSpec) DumpCmd() string {
 	if p.IsNAND {
-		return fmt.Sprintf("nanddump --bb=padbad /dev/%s", p.MTD)
+		return fmt.Sprintf("nanddump -q --bb=padbad /dev/%s", p.MTD)
 	}
 	return fmt.Sprintf("cat /dev/mtdblock%d", p.Index)
 }

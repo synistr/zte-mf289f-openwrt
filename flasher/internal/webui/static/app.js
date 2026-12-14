@@ -187,7 +187,7 @@
         "Du hast bereits alle 20 Sicherungsdateien von mtd00.bin bis mtd19.bin auf diesem PC? Gib oben den Ordner an und lass sie hier komplett prüfen.",
       "s2.existingBtn": "Vorhandenes Backup prüfen",
       "s2.details":
-        "SPI-NOR <code>mtd00</code> bis <code>mtd07</code> werden per <code>cat /dev/mtdblockN</code> gelesen, SPI-NAND <code>mtd08</code> bis <code>mtd19</code> per <code>nanddump --bb=padbad /dev/mtdN</code> und binärsicher via <code>curl -T-</code> gestreamt. Jede Datei wird gegen eine unabhängige On-Device-MD5 verifiziert, in <code>manifest.json</code> und <code>SHA256SUMS</code> protokolliert und offline auf U-Boot 2012.07, <code>0:ART</code> und UBI/FIT geprüft.",
+        "SPI-NOR <code>mtd00</code> bis <code>mtd07</code> werden per <code>cat /dev/mtdblockN</code> gelesen, SPI-NAND <code>mtd08</code> bis <code>mtd19</code> per <code>nanddump -q --bb=padbad /dev/mtdN</code> und binärsicher via <code>curl -T-</code> gestreamt. Jede Datei wird gegen eine unabhängige On-Device-MD5 verifiziert, in <code>manifest.json</code> und <code>SHA256SUMS</code> protokolliert und offline auf U-Boot 2012.07, <code>0:ART</code> und UBI/FIT geprüft.",
       "s2.gridTitle": "Fortschritt der 20 Dateien: mtd00 bis mtd19",
 
       "s3.title": "3) Zwischensystem auf den Router laden",
@@ -553,7 +553,7 @@
         "Already have all 20 backup files from mtd00.bin to mtd19.bin on this PC? Enter the folder above and verify them completely here.",
       "s2.existingBtn": "Verify existing backup",
       "s2.details":
-        "SPI-NOR <code>mtd00</code> to <code>mtd07</code> are read with <code>cat /dev/mtdblockN</code>, SPI-NAND <code>mtd08</code> to <code>mtd19</code> with <code>nanddump --bb=padbad /dev/mtdN</code>, and streamed binary-safe via <code>curl -T-</code>. Every file is checked against an independent on-device MD5, recorded in <code>manifest.json</code> and <code>SHA256SUMS</code>, and audited offline for U-Boot 2012.07, <code>0:ART</code>, and UBI/FIT.",
+        "SPI-NOR <code>mtd00</code> to <code>mtd07</code> are read with <code>cat /dev/mtdblockN</code>, SPI-NAND <code>mtd08</code> to <code>mtd19</code> with <code>nanddump -q --bb=padbad /dev/mtdN</code>, and streamed binary-safe via <code>curl -T-</code>. Every file is checked against an independent on-device MD5, recorded in <code>manifest.json</code> and <code>SHA256SUMS</code>, and audited offline for U-Boot 2012.07, <code>0:ART</code>, and UBI/FIT.",
       "s2.gridTitle": "Progress of all 20 files: mtd00 to mtd19",
 
       "s3.title": "3) Load temporary system onto the router",
@@ -1856,7 +1856,7 @@
       apiPost("/api/stage2/wait-reboot", {
         host: $("s2Host").value.trim() || "192.168.1.1",
         port: Number($("s2Port").value) || 22,
-        initial_delay_s: 20,
+        initial_delay_s: 30,
         timeout_s: 180,
       }).catch(() => {})
     );

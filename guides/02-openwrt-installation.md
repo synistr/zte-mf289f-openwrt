@@ -130,7 +130,7 @@ For Stage 1, the same root transport invokes the normal relay wrapper. It downlo
 5. Only after seeing "STAGE1_VERIFIED_OK", reboot manually:
    ```bash
    # Via mf289f_root.py (or run `sync && reboot` directly in an open root shell):
-   ./scripts/mf289f_root.py 'sync && (sleep 1; reboot) </dev/null >/dev/null 2>&1 &'
+   ./scripts/mf289f_root.py 'sync && { (sleep 1; reboot) </dev/null >/dev/null 2>&1 & } && echo REBOOT_SCHEDULED'
    ```
 
 Wait 60 to 90 seconds after reboot. Power and Network LEDs will stay solid while the Wi-Fi LED stays off. That is normal for official initramfs.

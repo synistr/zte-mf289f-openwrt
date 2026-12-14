@@ -714,3 +714,33 @@ func TestWizardStage2RejectsMismatchedBoardBeforeConfirmation(t *testing.T) {
 		t.Fatalf("err=%v flashes=%d", err, tr.flash)
 	}
 }
+
+func TestWizardFinishWaitsForFirstBootDefaultsToSettle(t *testing.T) {
+	tr := newWizardTestRun(t, "no\n", false)
+	tr.app.hooks.verifyPost = func(ctx context.Context, runner transport.Runner) (*stage2.PostInstallReport, error) {
+		tr.post++
+		if tr.post < 3 {
+			return &stage2.PostInstallReport{
+				AllHealthy:            true,
+				FirstBootPending:      true,
+				OpenWrtRelease:        "25.12.6",
+				MultiCoreTuningActive: false,
+			}, nil
+		}
+		return &stage2.PostInstallReport{
+			AllHealthy:            true,
+			FirstBootPending:      false,
+			OpenWrtRelease:        "25.12.6",
+			MultiCoreTuningActive: true,
+		}, nil
+	}
+	if err := tr.app.finish(context.Background(), true); err != nil {
+		t.Fatalf("finish failed while waiting for uci-defaults: %v", err)
+	}
+	if tr.post != 3 {
+		t.Fatalf("expected finish to poll 3 times until FirstBootPending cleared, got %d", tr.post)
+	}
+	if tr.installIRQ != 0 {
+		t.Fatalf("should not prompt to install IRQ tuning once settled report shows MultiCoreTuningActive=true")
+	}
+}

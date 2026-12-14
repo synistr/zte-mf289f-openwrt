@@ -207,6 +207,44 @@ func TestRunWithRealShellAndChunkedCurl(t *testing.T) {
 	}
 }
 
+func TestStreamExcludesStderrWhileRunAndStreamCombinedIncludeIt(t *testing.T) {
+	if _, err := exec.LookPath("curl"); err != nil {
+		t.Skip("curl is not installed")
+	}
+	if _, err := os.Stat("/bin/sh"); err != nil {
+		t.Skip("POSIX shell is not installed")
+	}
+	fake := startFakeChkSvr(t, SupportedFirmware, nil, true)
+	client := testClient(fake.port)
+	cmd := "printf 'BIN_PAYLOAD'; printf 'ECC failed: 0\\n' >&2"
+
+	var streamOut bytes.Buffer
+	res, err := client.Stream(context.Background(), cmd, &streamOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ExitCode != 0 || streamOut.String() != "BIN_PAYLOAD" {
+		t.Fatalf("Stream mixed stderr into binary output: got=%q res=%+v", streamOut.String(), res)
+	}
+
+	runRes, err := client.Run(context.Background(), cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(runRes.Stdout, "BIN_PAYLOAD") || !strings.Contains(runRes.Stdout, "ECC failed: 0") {
+		t.Fatalf("Run should retain combined stdout+stderr, got %q", runRes.Stdout)
+	}
+
+	var combinedOut bytes.Buffer
+	combRes, err := client.StreamCombined(context.Background(), cmd, &combinedOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if combRes.ExitCode != 0 || !strings.Contains(combinedOut.String(), "BIN_PAYLOAD") || !strings.Contains(combinedOut.String(), "ECC failed: 0") {
+		t.Fatalf("StreamCombined should retain combined stdout+stderr, got %q", combinedOut.String())
+	}
+}
+
 func TestStreamPreservesLargeBinaryOutput(t *testing.T) {
 	wantOutput := make([]byte, 512*1024+37)
 	for i := range wantOutput {

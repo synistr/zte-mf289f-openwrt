@@ -66,6 +66,10 @@ type fakeRouter struct {
 	unmarkedDisconnect bool
 	flashSyncFailRC    int
 	flashHandoffRC     int
+	ubiDetached        bool
+	attachCmds         []string
+	defaultsPending    string
+	irqSetupCmd        string
 	uploaded        map[string][]byte
 }
 
@@ -136,13 +140,24 @@ func (f *fakeRouter) Run(ctx context.Context, cmd string) (*transport.ShellResul
 	case strings.Contains(cmd, "===UNAME===") && strings.Contains(cmd, "===OVERLAY==="):
 		wifiJSON := `{"radio0":{"up":true,"config":{"band":"2g","channel":"1","country":"DE"},"interfaces":[{"config":{"ssid":"MF289F-OpenWrt-2G"}}]},"radio1":{"up":true,"config":{"band":"5g","channel":"36","country":"DE"},"interfaces":[{"config":{"ssid":"MF289F-OpenWrt-5G"}}]}}`
 		out := fmt.Sprintf(
-			"===UNAME===\n%s\n===BOARD===\n%s\n===RELEASE===\n%s\n===MOUNTS===\n%s\n===MTD===\n%s\n===OVERLAY===\n/dev/ubi0_2 13.3M 0.7M 12.6M 5%% /overlay\n===WIFI===\n%s\n===MODEM===\n/dev/cdc-wdm0\n/dev/ttyUSB0\n===TUNING===\nflow=1\nirq=1\n===CRASHES===\n",
-			f.uname, f.boardName, f.release, f.mounts, f.procMTD, wifiJSON,
+			"===UNAME===\n%s\n===BOARD===\n%s\n===RELEASE===\n%s\n===MOUNTS===\n%s\n===MTD===\n%s\n===OVERLAY===\n/dev/ubi0_2 13.3M 0.7M 12.6M 5%% /overlay\n===WIFI===\n%s\n===MODEM===\n/dev/cdc-wdm0\n/dev/ttyUSB0\n===TUNING===\nflow=1\nirq=1\n===DEFAULTS===\n%s\n===CRASHES===\n",
+			f.uname, f.boardName, f.release, f.mounts, f.procMTD, wifiJSON, f.defaultsPending,
 		)
 		return &transport.ShellResult{ExitCode: 0, Stdout: out}, nil
 
+	case strings.Contains(cmd, "ubiattach -m "):
+		f.attachCmds = append(f.attachCmds, cmd)
+		f.ubiDetached = false
+		return &transport.ShellResult{ExitCode: 0}, nil
+
 	case strings.Contains(cmd, "===UBINFO==="):
 		f.steps = append(f.steps, "ubi")
+		if f.ubiDetached {
+			return &transport.ShellResult{
+				ExitCode: 0,
+				Stdout:   "MTD_NUM=-1\nBAD_PEBS=-1\nAVAIL_LEBS=-1\nEB_SIZE=0\nVOL_COUNT=-1\n===UBINFO===\nubinfo: error!: no UBI devices\n",
+			}, nil
+		}
 		avail := int64(24)
 		var vols strings.Builder
 		if f.permanentUBI {
@@ -222,6 +237,10 @@ func (f *fakeRouter) Run(ctx context.Context, cmd string) (*transport.ShellResul
 			return &transport.ShellResult{ExitCode: -1, Stdout: "Commencing upgrade. Closing all shell sessions.\n"}, io.EOF
 		}
 		return &transport.ShellResult{ExitCode: 0, Stdout: sysupgradeHandoffLog + "\n"}, nil
+
+	case strings.Contains(cmd, "packet_steering"):
+		f.irqSetupCmd = cmd
+		return &transport.ShellResult{ExitCode: 0}, nil
 
 	default:
 		return &transport.ShellResult{ExitCode: 0}, nil
@@ -587,5 +606,77 @@ func TestVerifyPostInstall(t *testing.T) {
 	}
 	if !repWarn.AllHealthy || !repWarn.UBILayoutOK || repWarn.BadPEBs != 2 || len(repWarn.Warnings) == 0 || !strings.Contains(repWarn.Warnings[0], "bad_peb_count=2") {
 		t.Fatalf("expected healthy post-install with bad_peb warning, got: %+v", repWarn)
+	}
+
+	// Pending /etc/uci-defaults must set FirstBootPending + warning
+	r.badPEBs = 0
+	r.defaultsPending = "99-asu-defaults\n"
+	repPending, err := VerifyPostInstall(context.Background(), r, nil)
+	if err != nil {
+		t.Fatalf("VerifyPostInstall with pending defaults failed: %v", err)
+	}
+	if !repPending.AllHealthy || !repPending.FirstBootPending {
+		t.Fatalf("expected FirstBootPending=true, got: %+v", repPending)
+	}
+}
+
+func TestInspectInitramfsAttachesUBIWhenDetached(t *testing.T) {
+	// MF289F detached -> ubiattach -m 17
+	r := newInitramfsRouter()
+	r.ubiDetached = true
+	rep, err := InspectInitramfs(context.Background(), r, nil)
+	if err != nil {
+		t.Fatalf("InspectInitramfs (MF289F detached) failed: %v", err)
+	}
+	if !rep.ReadyForStage2 || !rep.UBI0OnRootfs || len(r.attachCmds) != 1 || !strings.Contains(r.attachCmds[0], "ubiattach -m 17") {
+		t.Fatalf("expected ubiattach -m 17 recovery, got cmds=%v rep=%+v", r.attachCmds, rep)
+	}
+
+	// MF286D detached -> ubiattach -m 9
+	r2 := newMF286DInitramfsRouter()
+	r2.ubiDetached = true
+	rep2, err := InspectInitramfs(context.Background(), r2, nil)
+	if err != nil {
+		t.Fatalf("InspectInitramfs (MF286D detached) failed: %v", err)
+	}
+	if !rep2.ReadyForStage2 || !rep2.UBI0OnRootfs || len(r2.attachCmds) != 1 || !strings.Contains(r2.attachCmds[0], "ubiattach -m 9") {
+		t.Fatalf("expected ubiattach -m 9 recovery, got cmds=%v rep=%+v", r2.attachCmds, rep2)
+	}
+
+	// Invalid MTD layout must NEVER run ubiattach
+	r3 := newInitramfsRouter()
+	r3.ubiDetached = true
+	r3.procMTD = strings.Replace(testdata.OpenWrtMTD, `"rootfs"`, `"wrong"`, 1)
+	rep3, err := InspectInitramfs(context.Background(), r3, nil)
+	if err != nil {
+		t.Fatalf("InspectInitramfs (invalid MTD) unexpected error: %v", err)
+	}
+	if rep3.ReadyForStage2 || len(r3.attachCmds) != 0 {
+		t.Fatalf("invalid MTD must never invoke ubiattach: cmds=%v rep=%+v", r3.attachCmds, rep3)
+	}
+}
+
+func TestInstallIRQTuningReloadsPacketSteeringAndGuardsRcLocal(t *testing.T) {
+	r := newInitramfsRouter()
+	r.mounts = "/dev/ubi0_2 /overlay ubifs rw 0 0\n"
+	r.permanentUBI = true
+	if err := InstallIRQTuning(context.Background(), r, nil); err != nil {
+		t.Fatalf("InstallIRQTuning failed: %v", err)
+	}
+	if !strings.Contains(r.irqSetupCmd, "/etc/init.d/packet_steering reload") {
+		t.Fatalf("InstallIRQTuning missing packet_steering reload: %s", r.irqSetupCmd)
+	}
+	if !strings.Contains(r.irqSetupCmd, "[ -x /usr/sbin/mf289f-tune-irq.sh ] && /usr/sbin/mf289f-tune-irq.sh") {
+		t.Fatalf("InstallIRQTuning missing guarded rc.local entry: %s", r.irqSetupCmd)
+	}
+	if strings.Index(r.irqSetupCmd, "packet_steering reload") > strings.LastIndex(r.irqSetupCmd, "/usr/sbin/mf289f-tune-irq.sh") {
+		t.Fatalf("packet_steering reload must run before final mf289f-tune-irq.sh invocation")
+	}
+	if shPath, err := exec.LookPath("sh"); err == nil {
+		check := exec.Command(shPath, "-n")
+		check.Stdin = strings.NewReader(r.irqSetupCmd)
+		if out, err := check.CombinedOutput(); err != nil {
+			t.Fatalf("InstallIRQTuning setupCmd failed sh -n: %v\n%s", err, out)
+		}
 	}
 }

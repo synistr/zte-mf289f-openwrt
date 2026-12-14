@@ -578,6 +578,7 @@ type RelayBackupSession struct {
 	Relay      *transport.LANRelayServer
 	ScriptURL  string
 	ShellCmd   string
+	uploadBase string
 	Manifest   *Manifest
 	Done       bool
 	LastError  string
@@ -687,6 +688,7 @@ func StartRelayBackupSessionForProfile(localIP, routerIP, dir, profileID string,
 		}
 
 		s.mu.Lock()
+		s.LastError = ""
 		s.Manifest.Partitions[spec.MTD] = PartitionRecord{
 			File:        spec.File,
 			Partition:   spec.MTD,
@@ -742,15 +744,17 @@ func StartRelayBackupSessionForProfile(localIP, routerIP, dir, profileID string,
 		w.WriteHeader(http.StatusOK)
 	})
 
+	s.uploadBase = strings.TrimRight(uploadBase, "/")
 	script := buildRelayBackupScript(profile, uploadBase, reportURL, skipFiles)
 	s.ScriptURL = relay.RegisterBytes("backup.sh", "text/plain; charset=utf-8", []byte(script))
 	s.ShellCmd = fmt.Sprintf("curl -fsSL %s | sh", s.ScriptURL)
 	return s, nil
 }
 
-// RunRelayBackup starts the proven relay backup and invokes it through any root Runner.
-// The chkSvr stock root client uses this path, while an existing shell can still run
-// sess.ShellCmd manually. Completion is verified again from the files on disk.
+// RunRelayBackup runs the proven relay backup partition-by-partition through any root
+// Runner (used by the chkSvr stock root transport), keeping each router command short,
+// cancellable, and independently retryable. Manual shells can still run sess.ShellCmd.
+// Completion is verified again from the files on disk.
 func RunRelayBackup(
 	ctx context.Context,
 	runner transport.Runner,
@@ -782,22 +786,95 @@ func RunRelayBackup(
 	}
 	defer sess.Close()
 
-	res, runErr := runner.Run(ctx, sess.ShellCmd)
-	snap := sess.Snapshot()
-	if runErr != nil {
-		if snap.Done && snap.LastError == "" {
-			if onLog != nil {
-				onLog("Backup completed on the router; the outer chkSvr response was lost, verifying local files.")
-			}
-		} else {
-			return nil, fmt.Errorf("execute relay backup: %w", runErr)
+	// 1. Short read-only preflight on the router (tools, all 20 MTD entries, ubi0/mtd_num, bad_pebs, FIT magic).
+	preRes, preErr := runner.Run(ctx, buildRelayPreflightCmd(profile))
+	if preErr != nil {
+		return nil, fmt.Errorf("backup preflight failed: %w", preErr)
+	}
+	for _, line := range strings.Split(strings.ReplaceAll(preRes.Stdout, "\r\n", "\n"), "\n") {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			sess.emitLog("[router-backup] " + trimmed)
 		}
-	} else if res.ExitCode != 0 {
-		return nil, fmt.Errorf("relay backup exited with status %d: %s", res.ExitCode, strings.TrimSpace(res.Stdout))
 	}
-	if snap.LastError != "" {
-		return nil, errors.New(snap.LastError)
+	if preRes.ExitCode != 0 {
+		detail := strings.TrimSpace(preRes.Stderr)
+		if detail == "" {
+			detail = strings.TrimSpace(preRes.Stdout)
+		}
+		return nil, fmt.Errorf("backup preflight exited with status %d: %s", preRes.ExitCode, detail)
 	}
+
+	// 2. Stream and dual-read verify one partition per router command (matches the live DE B08 procedure).
+	total := len(profile.Partitions)
+	for _, spec := range profile.Partitions {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if rec, ok := sess.verifiedRecord(spec.MTD); ok {
+			sess.emitProgress(Progress{
+				Index: spec.Index + 1, Total: total, Partition: spec.MTD, Name: spec.ExpectedName,
+				Phase: "skipped", Bytes: rec.Size, MD5: rec.MD5,
+				Message: fmt.Sprintf("%s (%s) already verified on disk — skipped", spec.MTD, spec.ExpectedName),
+			})
+			continue
+		}
+
+		partCmd := buildRelayPartitionCmd(spec, sess.uploadBase)
+		var lastReason string
+		verified := false
+		for attempt := 1; attempt <= 3; attempt++ {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			sess.clearError()
+			res, runErr := runner.Run(ctx, partCmd)
+			if rec, ok := sess.verifiedRecord(spec.MTD); ok {
+				if runErr != nil || (res != nil && res.ExitCode != 0) {
+					sess.emitLog(fmt.Sprintf("%s (%s) verified on disk (%s); outer router response ended early.", spec.MTD, spec.ExpectedName, rec.MD5))
+				}
+				verified = true
+				break
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			lastReason = sess.lastError()
+			if lastReason == "" {
+				if runErr != nil {
+					lastReason = runErr.Error()
+				} else if res != nil {
+					detail := strings.TrimSpace(res.Stderr)
+					if detail == "" {
+						detail = strings.TrimSpace(res.Stdout)
+					}
+					if detail != "" {
+						lastReason = fmt.Sprintf("exit %d: %s", res.ExitCode, detail)
+					} else {
+						lastReason = fmt.Sprintf("router upload exited with status %d without completing verification", res.ExitCode)
+					}
+				} else {
+					lastReason = "partition upload did not complete"
+				}
+			}
+			if attempt < 3 {
+				sess.emitLog(fmt.Sprintf("WARN: retry %d/3 for %s (%s) — %s", attempt, spec.MTD, spec.ExpectedName, lastReason))
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-time.After(time.Second):
+				}
+			}
+		}
+		if !verified {
+			sess.emitProgress(Progress{
+				Index: spec.Index + 1, Total: total, Partition: spec.MTD, Name: spec.ExpectedName,
+				Phase:   "failed",
+				Message: fmt.Sprintf("%s (%s) failed after 3 attempts: %s", spec.MTD, spec.ExpectedName, lastReason),
+			})
+			return nil, fmt.Errorf("backup %s (%s) failed after 3 attempts: %s", spec.MTD, spec.ExpectedName, lastReason)
+		}
+	}
+
 	manifest, err := VerifyExistingBackupDirForProfile(dir, profile.ID)
 	if err != nil {
 		return nil, fmt.Errorf("verify completed relay backup: %w", err)
@@ -870,12 +947,68 @@ func (s *RelayBackupSession) recordError(msg string) {
 	s.emitLog("ERROR: " + msg)
 }
 
+func (s *RelayBackupSession) clearError() {
+	s.mu.Lock()
+	s.LastError = ""
+	s.mu.Unlock()
+}
+
+func (s *RelayBackupSession) lastError() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.LastError
+}
+
+func (s *RelayBackupSession) verifiedRecord(mtd string) (PartitionRecord, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.Manifest.Partitions[mtd]
+	return rec, ok && rec.Verified
+}
+
 // Close shuts down the relay HTTP server cleanly.
 func (s *RelayBackupSession) Close() error {
 	if s.Relay != nil {
 		return s.Relay.Close()
 	}
 	return nil
+}
+
+func buildRelayPreflightCmd(profile device.Profile) string {
+	var b strings.Builder
+	b.WriteString("set -eu\n")
+	b.WriteString("PATH=/sbin:/usr/sbin:/bin:/usr/bin; export PATH\n")
+	b.WriteString("for tool in curl nanddump md5sum awk head hexdump; do\n")
+	b.WriteString("  which \"$tool\" >/dev/null 2>&1 || { printf 'FAIL: missing required tool: %s\\n' \"$tool\"; exit 14; }\n")
+	b.WriteString("done\n")
+	for _, spec := range profile.Partitions {
+		b.WriteString(fmt.Sprintf("grep -q '^mtd%d: %08x %08x \"%s\"$' /proc/mtd || { printf 'FAIL: %s layout mismatch\\n'; exit 13; }\n",
+			spec.Index, spec.ExpectedSize, spec.EraseSize, spec.ExpectedName, spec.MTD))
+	}
+	b.WriteString("UBI0_MTD=$(cat /sys/class/ubi/ubi0/mtd_num 2>/dev/null || echo unknown)\n")
+	b.WriteString(fmt.Sprintf("[ \"$UBI0_MTD\" = %s ] || { printf 'FAIL: ubi0 is attached to mtd%%s, expected mtd%s\\n' \"$UBI0_MTD\"; exit 26; }\n",
+		transport.ShellQuote(strconv.Itoa(profile.RootfsMTD)), strconv.Itoa(profile.RootfsMTD)))
+	b.WriteString("BAD_PEBS=$(cat /sys/class/ubi/ubi0/bad_peb_count 2>/dev/null || echo unknown)\n")
+	b.WriteString("FIT_HEX=$(head -c 4 /dev/ubi0_0 2>/dev/null | hexdump -v -e '1/1 \"%02x\"' || echo unreadable)\n")
+	b.WriteString(fmt.Sprintf("printf 'MTD_OK device=%s art=mtd%d mac=mtd%d rootfs=mtd%d ubi0_mtd=%%s bad_pebs=%%s stock_ubi0_0_magic=%%s\\n' \"$UBI0_MTD\" \"$BAD_PEBS\" \"$FIT_HEX\"\n",
+		profile.ID, profile.ARTMTD, profile.MacMTD, profile.RootfsMTD))
+	return b.String()
+}
+
+func buildRelayPartitionCmd(spec PartitionSpec, uploadBase string) string {
+	var dumpCmd string
+	if spec.IsNAND {
+		dumpCmd = fmt.Sprintf("nanddump -q --bb=padbad %s", transport.ShellQuote("/dev/"+spec.MTD))
+	} else {
+		dumpCmd = fmt.Sprintf("cat %s", transport.ShellQuote(fmt.Sprintf("/dev/mtdblock%d", spec.Index)))
+	}
+	targetPrefix := strings.TrimRight(uploadBase, "/") + "/" + spec.File + "?md5="
+	return fmt.Sprintf(
+		"set -eu\nPATH=/sbin:/usr/sbin:/bin:/usr/bin; export PATH\ndev_md5=$(%s | md5sum | awk '{print $1}')\n[ -n \"$dev_md5\" ]\n%s | curl -fsSL --connect-timeout 15 -T- %s\"$dev_md5\" >/dev/null\n",
+		dumpCmd,
+		dumpCmd,
+		transport.ShellQuote(targetPrefix),
+	)
 }
 
 func buildRelayBackupScript(profile device.Profile, uploadBase, reportURL string, skipFiles map[string]bool) string {
@@ -890,7 +1023,7 @@ func buildRelayBackupScript(profile device.Profile, uploadBase, reportURL string
 	b.WriteString("  which \"$tool\" >/dev/null 2>&1 || { report \"FAIL: missing required tool: ${tool}\"; exit 14; }\n")
 	b.WriteString("done\n")
 	for _, spec := range profile.Partitions {
-		b.WriteString(fmt.Sprintf("grep -q '^mtd%d: %08x %08x \\\"%s\\\"$' /proc/mtd || { report 'FAIL: %s layout mismatch'; exit 13; }\n",
+		b.WriteString(fmt.Sprintf("grep -q '^mtd%d: %08x %08x \"%s\"$' /proc/mtd || { report 'FAIL: %s layout mismatch'; exit 13; }\n",
 			spec.Index, spec.ExpectedSize, spec.EraseSize, spec.ExpectedName, spec.MTD))
 	}
 	b.WriteString("UBI0_MTD=$(cat /sys/class/ubi/ubi0/mtd_num 2>/dev/null || echo unknown)\n")
@@ -903,14 +1036,14 @@ func buildRelayBackupScript(profile device.Profile, uploadBase, reportURL string
 	b.WriteString("  attempt=1\n")
 	b.WriteString("  while [ \"$attempt\" -le 3 ]; do\n")
 	b.WriteString("    if [ \"$is_nand\" = \"1\" ]; then\n")
-	b.WriteString("      dev_md5=$(nanddump --bb=padbad \"/dev/mtd${idx}\" | md5sum | awk '{print $1}')\n")
-	b.WriteString("      if nanddump --bb=padbad \"/dev/mtd${idx}\" | curl -fsSL -T- \"${UPLOAD_BASE}/${fname}?md5=${dev_md5}\" >/dev/null; then\n")
+	b.WriteString("      dev_md5=$(nanddump -q --bb=padbad \"/dev/mtd${idx}\" | md5sum | awk '{print $1}')\n")
+	b.WriteString("      if nanddump -q --bb=padbad \"/dev/mtd${idx}\" | curl -fsSL --connect-timeout 15 -T- \"${UPLOAD_BASE}/${fname}?md5=${dev_md5}\" >/dev/null; then\n")
 	b.WriteString("        report \"VERIFIED mtd${idx} -> ${fname} md5=${dev_md5}\"\n")
 	b.WriteString("        return 0\n")
 	b.WriteString("      fi\n")
 	b.WriteString("    else\n")
 	b.WriteString("      dev_md5=$(cat \"/dev/mtdblock${idx}\" | md5sum | awk '{print $1}')\n")
-	b.WriteString("      if cat \"/dev/mtdblock${idx}\" | curl -fsSL -T- \"${UPLOAD_BASE}/${fname}?md5=${dev_md5}\" >/dev/null; then\n")
+	b.WriteString("      if cat \"/dev/mtdblock${idx}\" | curl -fsSL --connect-timeout 15 -T- \"${UPLOAD_BASE}/${fname}?md5=${dev_md5}\" >/dev/null; then\n")
 	b.WriteString("        report \"VERIFIED mtd${idx} -> ${fname} md5=${dev_md5}\"\n")
 	b.WriteString("        return 0\n")
 	b.WriteString("      fi\n")

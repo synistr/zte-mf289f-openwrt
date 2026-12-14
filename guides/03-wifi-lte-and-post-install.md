@@ -77,6 +77,7 @@ Three clean, upgrade-safe changes fix this without modifying the modem or patchi
 
    uci set network.globals.packet_steering='2'
    uci commit network
+   /etc/init.d/packet_steering reload
    ```
 2. Spread IRQs and RPS across all 4 IPQ4019 cores:
    Copy [templates/mf289f-tune-irq.sh](../templates/mf289f-tune-irq.sh) to `/usr/sbin/mf289f-tune-irq.sh` with `chmod 755`, invoke it from `/etc/rc.local` before `exit 0` and from a net hotplug hook `/etc/hotplug.d/net/30-mf289f-tune-irq`, and list both paths in `/etc/sysupgrade.conf`:

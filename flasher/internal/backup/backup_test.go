@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/md5"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -168,8 +169,11 @@ func TestRelayBackupSessionUploadValidation(t *testing.T) {
 	}
 	scriptBody, _ := io.ReadAll(scriptResp.Body)
 	scriptResp.Body.Close()
-	if !strings.Contains(string(scriptBody), `mtd0: 00040000 00010000 \"0:SBL1\"`) {
+	if !strings.Contains(string(scriptBody), `mtd0: 00040000 00010000 "0:SBL1"`) {
 		t.Fatalf("relay script does not enforce the exact erase size: %s", scriptBody)
+	}
+	if !strings.Contains(string(scriptBody), `nanddump -q --bb=padbad`) {
+		t.Fatalf("relay script missing quiet nanddump flag: %s", scriptBody)
 	}
 	if shPath, err := exec.LookPath("sh"); err == nil {
 		cmd := exec.Command(shPath, "-n")
@@ -310,5 +314,167 @@ func TestBackupVerificationPreservesConflictingChecksum(t *testing.T) {
 	after, err := loadManifestForProfile(dir, mustProfile(device.MF289F))
 	if err != nil || after.Partitions[spec.MTD].SHA256 != bad {
 		t.Fatal("offline verification replaced the recorded checksum")
+	}
+}
+
+type fakePerPartitionRelayRunner struct {
+	t           *testing.T
+	cancelAfter string
+	cancel      context.CancelFunc
+	failOnce    map[string]bool
+	commands    []string
+	dumped      []string
+}
+
+func (r *fakePerPartitionRelayRunner) Mode() string { return "mock-chksvr" }
+func (r *fakePerPartitionRelayRunner) Stream(context.Context, string, io.Writer) (*transport.ShellResult, error) {
+	r.t.Fatal("RunRelayBackup should upload via relay HTTP, not Stream")
+	return nil, nil
+}
+func (r *fakePerPartitionRelayRunner) Run(ctx context.Context, cmd string) (*transport.ShellResult, error) {
+	r.commands = append(r.commands, cmd)
+	if cmd == "cat /proc/mtd" {
+		stock := strings.NewReplacer(`"0:reserved1"`, `"reserved1"`, `"ART"`, `"0:ART"`).Replace(testdata.OpenWrtMTD)
+		return &transport.ShellResult{Stdout: stock}, nil
+	}
+	if strings.Contains(cmd, "MTD_OK device=mf289f") {
+		if shPath, err := exec.LookPath("sh"); err == nil {
+			check := exec.Command(shPath, "-n")
+			check.Stdin = strings.NewReader(cmd)
+			if out, err := check.CombinedOutput(); err != nil {
+				r.t.Fatalf("preflight cmd failed sh -n: %v\n%s", err, out)
+			}
+		}
+		return &transport.ShellResult{
+			Stdout: "MTD_OK device=mf289f art=mtd9 mac=mtd10 rootfs=mtd17 ubi0_mtd=17 bad_pebs=0 stock_ubi0_0_magic=d00dfeed\n",
+		}, nil
+	}
+	// Each partition transfer must be a standalone valid sh command, never monolithic backup.sh.
+	if strings.Contains(cmd, "backup.sh") {
+		r.t.Fatalf("RunRelayBackup invoked monolithic backup.sh instead of per-partition commands: %s", cmd)
+	}
+	if shPath, err := exec.LookPath("sh"); err == nil {
+		check := exec.Command(shPath, "-n")
+		check.Stdin = strings.NewReader(cmd)
+		if out, err := check.CombinedOutput(); err != nil {
+			r.t.Fatalf("partition cmd failed sh -n: %v\n%s", err, out)
+		}
+	}
+	// Parse target URL prefix 'http://.../upload/mtdNN.bin?md5='
+	start := strings.Index(cmd, "'http://")
+	if start < 0 {
+		r.t.Fatalf("missing upload URL in partition cmd: %s", cmd)
+	}
+	end := strings.Index(cmd[start+1:], "'")
+	if end < 0 {
+		r.t.Fatalf("unterminated upload URL in partition cmd: %s", cmd)
+	}
+	urlPrefix := cmd[start+1 : start+1+end]
+	fileName := filepath.Base(strings.Split(urlPrefix, "?")[0])
+	var matched PartitionSpec
+	found := false
+	for _, spec := range MF289FPartitions {
+		if spec.File == fileName {
+			matched = spec
+			found = true
+			break
+		}
+	}
+	if !found {
+		r.t.Fatalf("unknown partition file %q in cmd: %s", fileName, cmd)
+	}
+	if matched.IsNAND && !strings.Contains(cmd, "nanddump -q --bb=padbad") {
+		r.t.Fatalf("NAND partition %s missing quiet nanddump: %s", matched.MTD, cmd)
+	}
+	r.dumped = append(r.dumped, matched.MTD)
+
+	payload := bytes.Repeat([]byte{byte(matched.Index + 1)}, int(matched.ExpectedSize))
+	sum := md5.Sum(payload)
+	md5Hex := hex.EncodeToString(sum[:])
+	if r.failOnce[matched.MTD] {
+		delete(r.failOnce, matched.MTD)
+		// Simulate transient YAFFS2 MD5 mismatch -> HTTP 409 Conflict -> curl exit 22
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPut, urlPrefix+strings.Repeat("0", 32), bytes.NewReader(payload))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		resp.Body.Close()
+		return &transport.ShellResult{ExitCode: 22, Stdout: "curl: (22) The requested URL returned error: 409"}, nil
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPut, urlPrefix+md5Hex, bytes.NewReader(payload))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return &transport.ShellResult{ExitCode: 22}, nil
+	}
+	if matched.MTD == r.cancelAfter && r.cancel != nil {
+		r.cancel()
+	}
+	return &transport.ShellResult{ExitCode: 0}, nil
+}
+
+func TestRunRelayBackupPerPartitionRetryCancelAndResume(t *testing.T) {
+	dir := t.TempDir()
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	defer cancel1()
+
+	runner1 := &fakePerPartitionRelayRunner{
+		t:           t,
+		cancelAfter: "mtd1",
+		cancel:      cancel1,
+		failOnce:    map[string]bool{"mtd1": true},
+	}
+	_, err := RunRelayBackup(ctx1, runner1, "127.0.0.1", "127.0.0.1", dir, nil, nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled after mtd1, got: %v", err)
+	}
+	// Expect mtd0 (once) + mtd1 (failed once + retried once), never mtd2.
+	wantRun1 := []string{"mtd0", "mtd1", "mtd1"}
+	if strings.Join(runner1.dumped, ",") != strings.Join(wantRun1, ",") {
+		t.Fatalf("unexpected run1 partition sequence: got=%v want=%v", runner1.dumped, wantRun1)
+	}
+
+	// Resume in the same directory: mtd0 and mtd1 must be skipped, and mtd2 dumped immediately.
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	var skipped []string
+	runner2 := &fakePerPartitionRelayRunner{
+		t:           t,
+		cancelAfter: "mtd2",
+		cancel:      cancel2,
+		failOnce:    map[string]bool{},
+	}
+	_, err = RunRelayBackup(ctx2, runner2, "127.0.0.1", "127.0.0.1", dir, func(p Progress) {
+		if p.Phase == "skipped" {
+			skipped = append(skipped, p.Partition)
+		}
+	}, nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled after mtd2 on resume, got: %v", err)
+	}
+	if strings.Join(skipped, ",") != "mtd0,mtd1" {
+		t.Fatalf("expected mtd0,mtd1 skipped on resume, got %v", skipped)
+	}
+	if strings.Join(runner2.dumped, ",") != "mtd2" {
+		t.Fatalf("expected only mtd2 dumped on resume before cancel, got %v", runner2.dumped)
+	}
+
+	// Also verify every NAND partition command syntax and -q flag.
+	for _, spec := range MF289FPartitions {
+		cmd := buildRelayPartitionCmd(spec, "http://127.0.0.1:12345/tok/upload")
+		if spec.IsNAND && !strings.Contains(cmd, "nanddump -q --bb=padbad") {
+			t.Fatalf("missing nanddump -q on %s: %s", spec.MTD, cmd)
+		}
+		if shPath, err := exec.LookPath("sh"); err == nil {
+			check := exec.Command(shPath, "-n")
+			check.Stdin = strings.NewReader(cmd)
+			if out, err := check.CombinedOutput(); err != nil {
+				t.Fatalf("partition cmd for %s failed sh -n: %v\n%s", spec.MTD, err, out)
+			}
+		}
 	}
 }

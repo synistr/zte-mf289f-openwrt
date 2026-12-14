@@ -297,3 +297,49 @@ func TestRunSSHStage1PreflightAndExecute(t *testing.T) {
 		t.Fatalf("unexpected SSH execute result: %+v", res)
 	}
 }
+
+type captureRebootRunner struct {
+	gotCmd string
+	rc     int
+	stdout string
+	stderr string
+}
+
+func (c *captureRebootRunner) Mode() string { return "mock" }
+func (c *captureRebootRunner) Stream(ctx context.Context, cmd string, dst io.Writer) (*transport.ShellResult, error) {
+	return &transport.ShellResult{}, nil
+}
+func (c *captureRebootRunner) Run(ctx context.Context, cmd string) (*transport.ShellResult, error) {
+	c.gotCmd = cmd
+	return &transport.ShellResult{ExitCode: c.rc, Stdout: c.stdout, Stderr: c.stderr}, nil
+}
+
+func TestTriggerRebootRunsSyncSynchronouslyBeforeBackgroundReboot(t *testing.T) {
+	runner := &captureRebootRunner{rc: 0, stdout: "REBOOT_SCHEDULED\n"}
+	if err := TriggerReboot(context.Background(), runner); err != nil {
+		t.Fatalf("TriggerReboot failed: %v", err)
+	}
+	if !strings.Contains(runner.gotCmd, "sync && { (sleep 1; reboot) </dev/null >/dev/null 2>&1 & } && echo REBOOT_SCHEDULED") {
+		t.Fatalf("unexpected reboot command: %q", runner.gotCmd)
+	}
+	if shPath, err := exec.LookPath("sh"); err == nil {
+		// Verify POSIX syntax and confirm failing sync aborts with nonzero exit
+		// instead of being silently backgrounded.
+		check := exec.Command(shPath, "-n")
+		check.Stdin = strings.NewReader(runner.gotCmd + "\n")
+		if out, err := check.CombinedOutput(); err != nil {
+			t.Fatalf("reboot command failed sh -n: %v\n%s", err, out)
+		}
+		failCmd := strings.Replace(runner.gotCmd, "sync &&", "false &&", 1)
+		failCmd = strings.Replace(failCmd, "reboot", "true", 1)
+		out, err := exec.Command(shPath, "-c", failCmd).CombinedOutput()
+		if err == nil || strings.Contains(string(out), "REBOOT_SCHEDULED") {
+			t.Fatalf("failed sync must exit nonzero and skip REBOOT_SCHEDULED: err=%v out=%q", err, out)
+		}
+	}
+
+	failRunner := &captureRebootRunner{rc: 1, stdout: "sync: I/O error\n"}
+	if err := TriggerReboot(context.Background(), failRunner); err == nil || !strings.Contains(err.Error(), "sync: I/O error") {
+		t.Fatalf("expected TriggerReboot to surface nonzero exit and stdout detail, got: %v", err)
+	}
+}

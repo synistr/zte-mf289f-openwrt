@@ -97,10 +97,12 @@ if [ ! -f /etc/rc.local ] || ! grep -q 'mf289f-apply-wifi-defaults' /etc/rc.loca
 # Put your custom commands here that should be executed once
 # the system init finished. By default this file does nothing.
 
-/usr/sbin/mf289f-apply-wifi-defaults --detect
-if [ "$(uci -q show wireless 2>/dev/null | grep -c '=wifi-iface$')" -lt 2 ]; then
-	sleep 5
+if [ -x /usr/sbin/mf289f-apply-wifi-defaults ]; then
 	/usr/sbin/mf289f-apply-wifi-defaults --detect
+	if [ "$(uci -q show wireless 2>/dev/null | grep -c '=wifi-iface$')" -lt 2 ]; then
+		sleep 5
+		/usr/sbin/mf289f-apply-wifi-defaults --detect
+	fi
 fi
 
 exit 0

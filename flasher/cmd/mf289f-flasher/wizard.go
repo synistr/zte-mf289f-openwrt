@@ -157,10 +157,10 @@ func newWizardApp(opts wizardOptions, stdin io.Reader, stdout, stderr io.Writer)
 		},
 		waitReboot: func(ctx context.Context, host string, port int) error {
 			w.log("stage2", w.tr(
-				"Warte 20 Sekunden auf den Abschluss des NAND-Flashvorgangs. Strom nicht trennen.",
-				"Waiting 20 seconds for NAND flashing to finish. Do not unplug power.",
+				"Warte 30 Sekunden auf den Abschluss des NAND-Flashvorgangs. Strom nicht trennen.",
+				"Waiting 30 seconds for NAND flashing to finish. Do not unplug power.",
 			))
-			if err := w.hooks.sleep(ctx, 20*time.Second); err != nil {
+			if err := w.hooks.sleep(ctx, 30*time.Second); err != nil {
 				return err
 			}
 			return w.hooks.waitSSH(ctx, host, port)
@@ -904,12 +904,12 @@ func (w *wizardApp) finish(ctx context.Context, justRebooted bool) error {
 	var report *stage2.PostInstallReport
 	autoRetries := 0
 	if justRebooted {
-		autoRetries = 3
+		autoRetries = 6
 	}
 	for {
 		var err error
 		report, err = w.hooks.verifyPost(ctx, w.ssh())
-		if err == nil && report.AllHealthy {
+		if err == nil && report.AllHealthy && (!report.FirstBootPending || autoRetries == 0) {
 			break
 		}
 		if ctx.Err() != nil {
@@ -919,6 +919,8 @@ func (w *wizardApp) finish(ctx context.Context, justRebooted bool) error {
 			autoRetries--
 			if err != nil {
 				w.log("postinstall", fmt.Sprintf(w.tr("Erster Start läuft noch (%v), warte 5 Sekunden ...", "First boot still settling (%v), waiting 5 seconds ..."), err))
+			} else if report.AllHealthy && report.FirstBootPending {
+				w.log("postinstall", w.tr("Erster Start schließt Erstkonfiguration (/etc/uci-defaults) noch ab, warte 5 Sekunden ...", "First boot is still finishing initial setup (/etc/uci-defaults), waiting 5 seconds ..."))
 			} else {
 				w.log("postinstall", fmt.Sprintf(w.tr("Erster Start läuft noch (%s), warte 5 Sekunden ...", "First boot still settling (%s), waiting 5 seconds ..."), strings.Join(report.Errors, "; ")))
 			}

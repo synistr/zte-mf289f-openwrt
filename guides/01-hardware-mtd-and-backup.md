@@ -63,14 +63,14 @@ Before modifying any flash partition, dump all 20 partitions and verify every si
   ```
 - SPI-NAND, mtd8 to mtd19:
   ```sh
-  nanddump --bb=padbad /dev/mtdN
+  nanddump -q --bb=padbad /dev/mtdN
   ```
-  Always pass `--bb=padbad` instead of the default "skipbad" so bad blocks are padded with 0xff and partition offsets stay intact.
+  Always pass `-q` (so progress/ECC status on stderr does not mix into binary output or hashes) and `--bb=padbad` instead of the default "skipbad" so bad blocks are padded with 0xff and partition offsets stay intact.
 
 ### Binary-safe transfer and dual-read verification
 
 1. Stream binary data using [scripts/mf289f_root.py](../scripts/mf289f_root.py) (`-o`), raw HTTP PUT via `curl -T-`, scp, or nc. Never use `curl -d@file`, which strips newlines and corrupts binary dumps.
-2. After saving each file to your PC, compute the MD5 a second time directly on the router using `cat /dev/mtdblockN | md5sum` or `nanddump --bb=padbad /dev/mtdN | md5sum`, and confirm it matches your local file and exact byte size. Total size across mtd0 to mtd19 is 136,314,880 bytes, or 130 MiB.
+2. After saving each file to your PC, compute the MD5 a second time directly on the router using `cat /dev/mtdblockN | md5sum` or `nanddump -q --bb=padbad /dev/mtdN | md5sum`, and confirm it matches your local file and exact byte size. Total size across mtd0 to mtd19 is 136,314,880 bytes, or 130 MiB.
 3. Run `ubinfo -a` and inspect `bad_peb_count` on ubi0. Zero bad PEBs is ideal; if a used NAND chip reports a small nonzero count of factory or worn bad blocks, UBI handles them automatically as long as free LEBs are sufficient (Stage 1 and Stage 2 will emit a warning and still let you continue).
 
 ### Manual full backup with `scripts/mf289f_root.py`
@@ -89,7 +89,7 @@ for i in $(seq 0 19); do
   if [ "$i" -le 7 ]; then
     cmd="cat /dev/mtdblock${i}"
   else
-    cmd="nanddump --bb=padbad /dev/mtd${i}"
+    cmd="nanddump -q --bb=padbad /dev/mtd${i}"
   fi
   echo "=== Dumping mtd${i} -> ${out} ==="
   ./scripts/mf289f_root.py --timeout 600 "$cmd" -o "$out"
@@ -109,7 +109,7 @@ On macOS, replace `md5sum "$out" | awk '{print $1}'` with `md5 -q "$out"` and `s
 
 ### Backup notes
 
-- Running `nanddump --bb=padbad` without `-o` captures ECC-corrected data areas rather than raw NAND OOB bytes.
+- Running `nanddump -q --bb=padbad` without `-o` captures ECC-corrected data areas rather than raw NAND OOB bytes.
 - On running stock firmware, mtd12, mtd13, and mtd19 are mounted YAFFS2 filesystems. Once booted into OpenWrt initramfs, you can optionally capture a quiescent second copy of those partitions or raw OOB dumps with `nanddump -o`.
 - Keep mtd09.bin for 0:ART, mtd10.bin for mac, and mtd12.bin for cfg-param strictly private. They contain device-unique identifiers, MAC addresses, and stock credentials.
 
