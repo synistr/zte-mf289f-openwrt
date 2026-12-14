@@ -76,6 +76,9 @@
       "status.stage1Done": "Aufgespielt & geprüft",
       "status.stage2Started": "Installation gestartet",
       "status.allHealthy": "Alles gesund",
+      "status.unconfirmed": "Status unbestätigt",
+      "rep.unconfirmed": "Installationsstatus unbestätigt. Strom angeschlossen lassen und den Router vor einem erneuten Versuch prüfen.",
+      "status.pending": "Ersteinrichtung läuft",
       "status.checkNeeded": "Bitte prüfen",
 
       "common.moreDetails": "Weitere Details",
@@ -221,7 +224,7 @@
         "Führt das eingebettete <code>router_stage1_initramfs.sh</code> aus. Es prüft das vollständige MTD-Profil, die rootfs-Anbindung von <code>ubi0</code>, freie LEBs, <code>bad_peb_count</code> und die rohe Stock-FIT-Magic <code>0xd00dfeed</code>. Beschrieben wird nur <code>ubi0_0</code> nach RAM-Backup in <code>/tmp/stock_kernel_backup.bin</code> mit 3× MD5-Read-Back und 3× verifiziertem Auto-Rollback. Das Stock-Rootfs <code>ubi0_1</code> bleibt unberührt.",
       "s3.reboot.title": "Das Zwischensystem ist erfolgreich geprüft. Starte den Router jetzt neu:",
       "s3.reboot.desc":
-        "Warte 60 bis 90 Sekunden. Danach leuchten Power und Network dauerhaft, während die WLAN-Lampe aus bleibt. Das ist normal. Verbinde deinen PC jetzt per LAN-Kabel mit dem Router und geh weiter zu Schritt 4.",
+        "Der Neustart kann einige Minuten dauern. Danach leuchten Power und Network dauerhaft, während die WLAN-Lampe aus bleibt. Das ist normal. Verbinde deinen PC jetzt per LAN-Kabel mit dem Router und geh weiter zu Schritt 4.",
       "s3.reboot.autoBtn": "Router jetzt neu starten",
       "s3.reboot.sshBtn": "Erweitert: Neustart über SSH",
       "s3.reboot.manual": "Alternativ kannst du in einer bereits geöffneten Root-Shell selbst neu starten:",
@@ -241,7 +244,7 @@
       "s4.stepA.btn": "Verbinden & prüfen",
       "s4.stepB.title": "Schritt B: OpenWrt dauerhaft installieren",
       "s4.stepB.desc":
-        "Den Router während der Installation 60 bis 90 Sekunden lang <strong>nicht vom Strom trennen</strong>. Er startet danach automatisch ins fertige OpenWrt neu.",
+        "Den Router während der Installation und beim Neustart <strong>nicht vom Strom trennen</strong>. Das kann einige Minuten dauern.",
       "s4.stepB.confirm": "Der Router bleibt am Strom, ich möchte OpenWrt jetzt dauerhaft installieren.",
       "s4.stepB.flashBtn": "OK, jetzt installieren",
       "s4.stepB.waitBtn": "Auf Neustart warten",
@@ -263,7 +266,7 @@
       "s5.watchcat.desc":
         "Falls die Mobilfunkverbindung einmal abreißt, baut dieses Skript nur die LTE-Verbindung sauber neu auf, ohne dein WLAN oder lokale Geräte zu unterbrechen.",
       "s5.watchcat.details":
-        "Installiert <code>/usr/sbin/lte-reconnect.sh</code> für Watchcat im Modus <code>run_script</code>, damit <code>ifdown lte</code> und <code>ifup lte</code> statt bloßem Link-Neustart laufen, persistent in <code>/etc/sysupgrade.conf</code>.",
+        "Richte die Watchcat-Regeln anschließend in LuCI ein. Installiert <code>/usr/sbin/lte-reconnect.sh</code> für Watchcat im Modus <code>run_script</code>, damit <code>ifdown lte</code> und <code>ifup lte</code> statt bloßem Link-Neustart laufen, persistent in <code>/etc/sysupgrade.conf</code>.",
       "s5.watchcat.btn": "LTE-Reconnect installieren",
       "s5.checklist.title": "Die wichtigsten letzten Schritte",
       "s5.checklist.1":
@@ -361,7 +364,7 @@
       "rep.notMounted": "Nicht gemountet",
       "rep.ubiLayout": "UBI Layout",
       "rep.multicoreFix": "4-Kern-Fix",
-      "rep.multicoreNotActive": "Noch nicht aktiv, unten mit einem Klick aktivieren",
+      "rep.multicoreNotActive": "Aktivität nicht bestätigt",
       "rep.notActive": "nicht aktiv",
       "rep.channel": "Kanal",
       "rep.up": "aktiv",
@@ -442,6 +445,9 @@
       "status.stage1Done": "Flashed & verified",
       "status.stage2Started": "Install started",
       "status.allHealthy": "All healthy",
+      "status.unconfirmed": "Status unconfirmed",
+      "rep.unconfirmed": "Upgrade status unconfirmed. Keep power connected and inspect the router before retrying.",
+      "status.pending": "First boot in progress",
       "status.checkNeeded": "Needs attention",
 
       "common.moreDetails": "More details",
@@ -587,7 +593,7 @@
         "Runs the embedded <code>router_stage1_initramfs.sh</code>. It verifies the complete MTD profile, the rootfs attachment of <code>ubi0</code>, free LEBs, <code>bad_peb_count</code>, and raw stock-FIT magic <code>0xd00dfeed</code>. Only <code>ubi0_0</code> is written after a RAM backup to <code>/tmp/stock_kernel_backup.bin</code> with 3× MD5 read-back and 3× verified auto-rollback. Stock rootfs <code>ubi0_1</code> stays untouched.",
       "s3.reboot.title": "The temporary system is verified. Reboot the router now:",
       "s3.reboot.desc":
-        "Wait 60 to 90 seconds. Power and Network LEDs will stay solid while the Wi-Fi LED stays off. That is normal. Connect your PC to the router with an Ethernet cable and continue to Step 4.",
+        "Rebooting may take several minutes. Power and Network LEDs will stay solid while the Wi-Fi LED stays off. That is normal. Connect your PC to the router with an Ethernet cable and continue to Step 4.",
       "s3.reboot.autoBtn": "Reboot router now",
       "s3.reboot.sshBtn": "Advanced: Reboot over SSH",
       "s3.reboot.manual": "Alternatively, reboot yourself in a root shell that is already open:",
@@ -607,7 +613,7 @@
       "s4.stepA.btn": "Connect & inspect",
       "s4.stepB.title": "Step B: Install OpenWrt permanently",
       "s4.stepB.desc":
-        "During installation, <strong>do not unplug power</strong> for 60 to 90 seconds. The router will automatically reboot into permanent OpenWrt.",
+        "<strong>Keep power connected</strong> during installation and reboot. This can take several minutes.",
       "s4.stepB.confirm": "Power will stay connected, install OpenWrt permanently now.",
       "s4.stepB.flashBtn": "OK, install now",
       "s4.stepB.waitBtn": "Wait for reboot",
@@ -629,7 +635,7 @@
       "s5.watchcat.desc":
         "If cellular drops, this script cleanly reconnects only LTE without interrupting your Wi-Fi or local devices.",
       "s5.watchcat.details":
-        "Installs <code>/usr/sbin/lte-reconnect.sh</code> for Watchcat in <code>run_script</code> mode so <code>ifdown lte</code> and <code>ifup lte</code> run instead of a plain link restart, persisted in <code>/etc/sysupgrade.conf</code>.",
+        "Configure Watchcat rules in LuCI afterwards. Installs <code>/usr/sbin/lte-reconnect.sh</code> for Watchcat in <code>run_script</code> mode so <code>ifdown lte</code> and <code>ifup lte</code> run instead of a plain link restart, persisted in <code>/etc/sysupgrade.conf</code>.",
       "s5.watchcat.btn": "Install LTE reconnect",
       "s5.checklist.title": "Final steps",
       "s5.checklist.1":
@@ -727,7 +733,7 @@
       "rep.notMounted": "Not mounted",
       "rep.ubiLayout": "UBI layout",
       "rep.multicoreFix": "4-core fix",
-      "rep.multicoreNotActive": "Not active yet, enable below with one click",
+      "rep.multicoreNotActive": "Activity not confirmed",
       "rep.notActive": "not active",
       "rep.channel": "ch",
       "rep.up": "up",
@@ -851,7 +857,9 @@
       };
     }
     if (!st.sysupgrade || !st.stage2_inspect?.ready_for_stage2) gates.stage2_flash_ready = false;
-    if (!st.sysupgrade || st.stage2_result?.image_md5 !== st.sysupgrade.md5) st.stage2_result = null;
+    if (!st.stage2_result?.flash_unconfirmed && (!st.sysupgrade || st.stage2_result?.image_md5 !== st.sysupgrade.md5)) {
+      st.stage2_result = null;
+    }
     return st;
   }
 
@@ -1067,6 +1075,7 @@
   }
 
   function renderState(state) {
+    if (currentState?.sysupgrade?.sha256 !== state.sysupgrade?.sha256) $("s2ConfirmChk").checked = false;
     currentState = state;
     const activeDeviceID = selectedDevice();
     const st = stateForDevice(state, activeDeviceID);
@@ -1145,7 +1154,9 @@
     markStep(
       4,
       Boolean(st.stage2_result?.flash_initiated),
-      st.stage2_result?.flash_initiated
+      st.stage2_result?.flash_unconfirmed
+        ? t("status.unconfirmed")
+        : st.stage2_result?.flash_initiated
         ? t("status.running")
         : st.stage2_inspect?.ready_for_stage2
         ? t("status.connected")
@@ -1178,6 +1189,7 @@
         ],
         ["MD5", esc(r.md5)],
         ["SHA-256", esc(r.sha256)],
+        ...(r.openwrt_release ? [["OpenWrt", esc(r.openwrt_release)]] : []),
       ]);
       el.classList.remove("hidden");
     } else {
@@ -1200,6 +1212,7 @@
         [t("rep.fitHashes"), esc((r.fit.hash_algos || []).join(", "))],
         ["MD5", esc(r.md5)],
         ["SHA-256", esc(r.sha256)],
+        ...(r.openwrt_release ? [["OpenWrt", esc(r.openwrt_release)]] : []),
       ]);
       el.classList.remove("hidden");
     } else {
@@ -1333,11 +1346,15 @@
     $("btnS1SSHExecute").disabled = !g.stage1_execute_ready || st.busy;
     $("btnS1AutoReboot").disabled = !g.stage1_complete || g.critical_rollback_hold || st.busy;
 
-    if (st.stage1_relay) {
+    if (!g.stage1_execute_ready) {
+      for (const id of ["s1AutoConfirmChk", "s1RelayConfirmChk", "s1SSHConfirmChk"]) $(id).checked = false;
+    }
+    if (st.stage1_relay && !st.stage1_relay.done) {
       $("stage1RelayBox").classList.remove("hidden");
       $("stage1RelayTitle").textContent =
         st.stage1_relay.mode === "execute" ? t("s3.relayExecuteTitle") : t("s3.relayPreflightTitle");
       $("stage1RelayCmd").textContent = st.stage1_relay.shell_cmd;
+      $("btnS1RelayStop").disabled = st.stage1_relay.mode === "execute" && st.stage1_relay.started;
     } else {
       $("stage1RelayBox").classList.add("hidden");
     }
@@ -1347,7 +1364,9 @@
     $("stage1RebootCard").classList.toggle("hidden", !g.stage1_complete || g.critical_rollback_hold);
 
     // --- Step 4: Stage 2 ---
-    if (st.stage2_result?.flash_initiated) {
+    if (st.stage2_result?.flash_unconfirmed) {
+      setStatus($("stage2Badge"), t("status.unconfirmed"), "text-warn");
+    } else if (st.stage2_result?.flash_initiated) {
       setStatus($("stage2Badge"), t("status.stage2Started"), "text-ok", true);
     } else if (st.stage2_inspect?.ready_for_stage2) {
       setStatus($("stage2Badge"), t("status.ready"), "text-info", true);
@@ -1355,6 +1374,8 @@
       setStatus($("stage2Badge"), t("status.open"), "muted");
     }
     $("btnS2Flash").disabled = !g.stage2_flash_ready || st.busy;
+
+    if (!g.stage2_flash_ready) $("s2ConfirmChk").checked = false;
 
     if (st.stage2_inspect) {
       const i = st.stage2_inspect;
@@ -1405,7 +1426,7 @@
       const box = $("stage2FlashReport");
       box.className = `report-box ${r.flash_initiated ? "ok" : "danger"}`;
       box.innerHTML = renderKV([
-        [t("rep.status"), esc(r.message || (r.flash_initiated ? t("rep.started") : t("rep.aborted")))],
+        [t("rep.status"), esc(r.flash_unconfirmed ? t("rep.unconfirmed") : r.message || (r.flash_initiated ? t("rep.started") : t("rep.aborted")))],
         [t("rep.imageMd5"), esc(r.image_md5)],
         [t("rep.ubiRootfsRemoved"), esc(yn(r.removed_stock_ubi_rootfs))],
         ...(r.sysupgrade_test_attempted || r.sysupgrade_test_passed
@@ -1426,7 +1447,7 @@
       const p = st.post_install;
       setStatus(
         $("postInstallBadge"),
-        p.all_healthy ? t("status.allHealthy") : t("status.checkNeeded"),
+        p.first_boot_pending ? t("status.pending") : p.all_healthy ? t("status.allHealthy") : t("status.checkNeeded"),
         p.all_healthy ? "text-ok" : "text-warn",
         Boolean(p.all_healthy)
       );
@@ -1849,6 +1870,7 @@
       apiPost("/api/stage2/flash", {
         device_id: selectedDevice(),
         ...getS2SSH(),
+        image_sha256: currentState?.sysupgrade?.sha256,
         confirm: $("s2ConfirmChk").checked,
       }).catch(() => {})
     );

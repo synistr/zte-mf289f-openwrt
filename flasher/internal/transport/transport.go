@@ -218,12 +218,14 @@ func (r *SSHRunner) dial(ctx context.Context) (*ssh.Client, error) {
 		return nil, fmt.Errorf("TCP connect %s failed: %w", r.Addr(), err)
 	}
 
-	// Ensure handshake respects context deadline.
-	if dl, ok := ctx.Deadline(); ok {
-		_ = rawConn.SetDeadline(dl)
-	} else {
-		_ = rawConn.SetDeadline(time.Now().Add(r.cfg.ConnectTimeout))
+	// The handshake can stall before we have an SSH client to cancel.
+	deadline := time.Now().Add(r.cfg.ConnectTimeout)
+	if dl, ok := ctx.Deadline(); ok && dl.Before(deadline) {
+		deadline = dl
 	}
+	_ = rawConn.SetDeadline(deadline)
+	stop := context.AfterFunc(ctx, func() { _ = rawConn.Close() })
+	defer stop()
 
 	c, chans, reqs, err := ssh.NewClientConn(rawConn, r.Addr(), clientCfg)
 	if err != nil {
@@ -271,12 +273,37 @@ func ProbeTCP(ctx context.Context, host string, port int, timeout time.Duration)
 	return nil
 }
 
+// Opening a session can block even after the handshake succeeds. Apply the
+// same cancellation and keepalive policy to channel setup and the command.
+func (r *SSHRunner) openSession(ctx context.Context) (*ssh.Session, func(), error) {
+	client, err := r.dial(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	stopCancel := context.AfterFunc(ctx, func() { _ = client.Close() })
+	stopKeepalive := r.startKeepalive(client)
+	cleanup := func() {
+		stopKeepalive()
+		stopCancel()
+		_ = client.Close()
+	}
+	sess, err := client.NewSession()
+	if err != nil {
+		cleanup()
+		if ctx.Err() != nil {
+			return nil, nil, ctx.Err()
+		}
+		return nil, nil, fmt.Errorf("SSH new session: %w", err)
+	}
+	return sess, cleanup, nil
+}
+
 // Run executes cmd over SSH and captures stdout and stderr.
 func (r *SSHRunner) Run(ctx context.Context, cmd string) (*ShellResult, error) {
 	if strings.ContainsRune(cmd, 0) {
 		return nil, errors.New("command contains NUL byte")
 	}
-	if _, hasDeadline := ctx.Deadline(); !hasDeadline && r.cfg.CommandTimeout > 0 {
+	if r.cfg.CommandTimeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, r.cfg.CommandTimeout)
 		defer cancel()
@@ -285,24 +312,15 @@ func (r *SSHRunner) Run(ctx context.Context, cmd string) (*ShellResult, error) {
 	defer r.mu.Unlock()
 
 	start := time.Now()
-	client, err := r.dial(ctx)
+	sess, cleanup, err := r.openSession(ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer client.Close()
-
-	sess, err := client.NewSession()
-	if err != nil {
-		return nil, fmt.Errorf("SSH new session: %w", err)
-	}
-	defer sess.Close()
+	defer cleanup()
 
 	var stdoutBuf, stderrBuf lockedBuffer
 	sess.Stdout = &stdoutBuf
 	sess.Stderr = &stderrBuf
-
-	stopKeepalive := r.startKeepalive(client)
-	defer stopKeepalive()
 
 	done := make(chan error, 1)
 	go func() {
@@ -313,8 +331,6 @@ func (r *SSHRunner) Run(ctx context.Context, cmd string) (*ShellResult, error) {
 	select {
 	case <-ctx.Done():
 		canceledErr = ctx.Err()
-		_ = sess.Close()
-		_ = client.Close()
 		select {
 		case <-done:
 		case <-time.After(time.Second):
@@ -334,6 +350,9 @@ func (r *SSHRunner) Run(ctx context.Context, cmd string) (*ShellResult, error) {
 	res.MD5 = hex.EncodeToString(m[:])
 	res.SHA256 = hex.EncodeToString(s[:])
 
+	if canceledErr == nil && err != nil {
+		canceledErr = ctx.Err()
+	}
 	if canceledErr != nil {
 		res.ExitCode = -1
 		return res, canceledErr
@@ -360,21 +379,20 @@ func (r *SSHRunner) Stream(ctx context.Context, cmd string, dst io.Writer) (*She
 	if strings.ContainsRune(cmd, 0) {
 		return nil, errors.New("command contains NUL byte")
 	}
+	if r.cfg.CommandTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, r.cfg.CommandTimeout)
+		defer cancel()
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	start := time.Now()
-	client, err := r.dial(ctx)
+	sess, cleanup, err := r.openSession(ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer client.Close()
-
-	sess, err := client.NewSession()
-	if err != nil {
-		return nil, fmt.Errorf("SSH new session: %w", err)
-	}
-	defer sess.Close()
+	defer cleanup()
 
 	stdoutPipe, err := sess.StdoutPipe()
 	if err != nil {
@@ -382,9 +400,6 @@ func (r *SSHRunner) Stream(ctx context.Context, cmd string, dst io.Writer) (*She
 	}
 	var stderrBuf lockedBuffer
 	sess.Stderr = &stderrBuf
-
-	stopKeepalive := r.startKeepalive(client)
-	defer stopKeepalive()
 
 	if err := sess.Start(cmd); err != nil {
 		return nil, fmt.Errorf("SSH start command: %w", err)
@@ -407,8 +422,6 @@ func (r *SSHRunner) Stream(ctx context.Context, cmd string, dst io.Writer) (*She
 	var copied int64
 	select {
 	case <-ctx.Done():
-		_ = sess.Close()
-		_ = client.Close()
 		return nil, ctx.Err()
 	case cr := <-copyCh:
 		copied = cr.n
@@ -456,20 +469,19 @@ func (r *SSHRunner) UploadFile(ctx context.Context, localPath, remotePath string
 	}
 	total := st.Size()
 
+	if r.cfg.CommandTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, r.cfg.CommandTimeout)
+		defer cancel()
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	client, err := r.dial(ctx)
+	sess, cleanup, err := r.openSession(ctx)
 	if err != nil {
 		return 0, "", "", err
 	}
-	defer client.Close()
-
-	sess, err := client.NewSession()
-	if err != nil {
-		return 0, "", "", fmt.Errorf("SSH new session: %w", err)
-	}
-	defer sess.Close()
+	defer cleanup()
 
 	stdinPipe, err := sess.StdinPipe()
 	if err != nil {
@@ -477,9 +489,6 @@ func (r *SSHRunner) UploadFile(ctx context.Context, localPath, remotePath string
 	}
 	var stderrBuf lockedBuffer
 	sess.Stderr = &stderrBuf
-
-	stopKeepalive := r.startKeepalive(client)
-	defer stopKeepalive()
 
 	cmd := fmt.Sprintf("cat > %s", ShellQuote(remotePath))
 	if err := sess.Start(cmd); err != nil {
@@ -541,20 +550,19 @@ func (r *SSHRunner) UploadBytes(ctx context.Context, data []byte, remotePath str
 	if strings.ContainsRune(remotePath, 0) {
 		return 0, "", "", errors.New("remote path contains NUL byte")
 	}
+	if r.cfg.CommandTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, r.cfg.CommandTimeout)
+		defer cancel()
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	client, err := r.dial(ctx)
+	sess, cleanup, err := r.openSession(ctx)
 	if err != nil {
 		return 0, "", "", err
 	}
-	defer client.Close()
-
-	sess, err := client.NewSession()
-	if err != nil {
-		return 0, "", "", fmt.Errorf("SSH new session: %w", err)
-	}
-	defer sess.Close()
+	defer cleanup()
 
 	stdinPipe, err := sess.StdinPipe()
 	if err != nil {
@@ -562,9 +570,6 @@ func (r *SSHRunner) UploadBytes(ctx context.Context, data []byte, remotePath str
 	}
 	var stderrBuf lockedBuffer
 	sess.Stderr = &stderrBuf
-
-	stopKeepalive := r.startKeepalive(client)
-	defer stopKeepalive()
 
 	cmd := fmt.Sprintf("cat > %s", ShellQuote(remotePath))
 	if err := sess.Start(cmd); err != nil {

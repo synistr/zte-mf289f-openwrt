@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -62,6 +63,13 @@ func startMockSSHServer(t *testing.T, handler func(cmd string, stdin io.Reader, 
 						_ = newChan.Reject(ssh.UnknownChannelType, "unknown")
 						continue
 					}
+					if handler == nil {
+						// Simulate a peer that answers the handshake but never opens the channel.
+						timer := time.AfterFunc(2*time.Second, func() { _ = sc.Close() })
+						_ = sc.Wait()
+						timer.Stop()
+						return
+					}
 					ch, chReqs, err := newChan.Accept()
 					if err != nil {
 						continue
@@ -94,6 +102,19 @@ func startMockSSHServer(t *testing.T, handler func(cmd string, stdin io.Reader, 
 
 	addr := ln.Addr().(*net.TCPAddr)
 	return addr.IP.String(), addr.Port, func() { _ = ln.Close() }
+}
+
+func TestSSHChannelOpenRespectsCommandTimeout(t *testing.T) {
+	host, port, stop := startMockSSHServer(t, nil)
+	defer stop()
+	r := NewSSHRunner(SSHConfig{Host: host, Port: port, CommandTimeout: 300 * time.Millisecond})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	start := time.Now()
+	_, err := r.Run(ctx, "echo hello")
+	if elapsed := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || elapsed >= 1500*time.Millisecond {
+		t.Fatalf("channel open returned %v after %v", err, elapsed)
+	}
 }
 
 func TestSSHRunnerRunStreamUpload(t *testing.T) {

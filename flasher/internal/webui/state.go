@@ -77,14 +77,17 @@ type StateSnapshot struct {
 	Gates           Gates                          `json:"gates"`
 }
 
+const workspaceVersion = 1
+
 type persistedState struct {
-	InitramfsPath   string                      `json:"initramfs_path,omitempty"`
-	SysupgradePath  string                      `json:"sysupgrade_path,omitempty"`
-	BackupDir       string                      `json:"backup_dir,omitempty"`
-	Stage1Preflight *stage1.Result              `json:"stage1_preflight,omitempty"`
-	Stage1Execute   *stage1.Result              `json:"stage1_execute,omitempty"`
-	Stage2Result    *stage2.SysupgradeRunResult `json:"stage2_result,omitempty"`
-	PostInstall     *stage2.PostInstallReport   `json:"post_install,omitempty"`
+	Version          int                         `json:"version"`
+	InitramfsPath    string                      `json:"initramfs_path,omitempty"`
+	SysupgradeSHA256 string                      `json:"sysupgrade_sha256,omitempty"`
+	SysupgradePath   string                      `json:"sysupgrade_path,omitempty"`
+	BackupDir        string                      `json:"backup_dir,omitempty"`
+	Stage1Preflight  *stage1.Result              `json:"stage1_preflight,omitempty"`
+	Stage1Execute    *stage1.Result              `json:"stage1_execute,omitempty"`
+	Stage2Result     *stage2.SysupgradeRunResult `json:"stage2_result,omitempty"`
 }
 
 type sseEvent struct {
@@ -116,6 +119,7 @@ type AppState struct {
 	stage1Preflight *stage1.Result
 	stage1Execute   *stage1.Result
 	stage1Relay     *stage1.RelaySession
+	stage1Attempt   uint64
 
 	stage2Inspect *stage2.InitramfsInspectReport
 	stage2Result  *stage2.SysupgradeRunResult
@@ -202,47 +206,49 @@ func (s *AppState) loadPersisted() {
 		}
 	}
 	if p.SysupgradePath != "" {
-		if rep, err := fit.VerifySysupgrade(p.SysupgradePath); err == nil {
+		if rep, err := fit.VerifySysupgrade(p.SysupgradePath); err == nil && p.SysupgradeSHA256 == rep.SHA256 {
 			s.sysupgrade = rep
 		}
 	}
-	if p.Stage1Preflight != nil && s.initramfs != nil && p.Stage1Preflight.ImageMD5 == s.initramfs.MD5 {
+	// Older workspaces could retain a success from an earlier attempt after
+	// the most recent attempt lost its connection. Keep their rollback holds.
+	if p.Version == workspaceVersion && p.Stage1Execute == nil && p.Stage1Preflight != nil && s.initramfs != nil && p.Stage1Preflight.ImageMD5 == s.initramfs.MD5 {
 		s.stage1Preflight = p.Stage1Preflight
 	}
-	if p.Stage1Execute != nil {
+	if p.Stage1Execute != nil && (p.Version == workspaceVersion || p.Stage1Execute.DoNotReboot) {
 		s.stage1Execute = p.Stage1Execute
 	}
 	if p.Stage2Result != nil {
 		s.stage2Result = p.Stage2Result
 	}
-	if p.PostInstall != nil {
-		s.postInstall = p.PostInstall
-	}
+	// A previous health check is not evidence that the router is still ready.
 }
 
 // savePersistedLocked writes non-secret workspace metadata atomically; caller must hold s.mu.
-func (s *AppState) savePersistedLocked() {
+func (s *AppState) savePersistedLocked() error {
 	p := persistedState{
+		Version:         workspaceVersion,
 		BackupDir:       s.backupDir,
 		Stage1Preflight: s.stage1Preflight,
 		Stage1Execute:   s.stage1Execute,
 		Stage2Result:    s.stage2Result,
-		PostInstall:     s.postInstall,
 	}
 	if s.initramfs != nil {
 		p.InitramfsPath = s.initramfs.Path
 	}
 	if s.sysupgrade != nil {
 		p.SysupgradePath = s.sysupgrade.Path
+		p.SysupgradeSHA256 = s.sysupgrade.SHA256
 	}
 	data, err := json.MarshalIndent(p, "", "  ")
 	if err != nil {
-		return
+		return err
 	}
 	tmp := filepath.Join(s.workspaceDir, "workspace-state.json.tmp")
-	if err := os.WriteFile(tmp, append(data, '\n'), 0600); err == nil {
-		_ = os.Rename(tmp, filepath.Join(s.workspaceDir, "workspace-state.json"))
+	if err := os.WriteFile(tmp, append(data, '\n'), 0600); err != nil {
+		return err
 	}
+	return os.Rename(tmp, filepath.Join(s.workspaceDir, "workspace-state.json"))
 }
 
 func (s *AppState) stockModelErrorLocked() error {
@@ -274,7 +280,8 @@ func (s *AppState) computeGatesLocked() Gates {
 		s.backupManifest.Audit.ARTValid &&
 		rootfsAuditOK && backupDeviceMatches
 	g.CriticalRollbackHold = s.stage1Execute != nil && s.stage1Execute.DoNotReboot
-	g.Stage1PreflightReady = g.BackupReady && !g.CriticalRollbackHold && s.stockModelErrorLocked() == nil
+	relayActive := s.stage1Relay != nil && !s.stage1Relay.Snapshot().Done
+	g.Stage1PreflightReady = !relayActive && g.BackupReady && !g.CriticalRollbackHold && s.stockModelErrorLocked() == nil
 	preflightDeviceMatches := s.stage1Preflight != nil && s.initramfs != nil &&
 		(s.stage1Preflight.DeviceID == s.initramfs.DeviceID || s.stage1Preflight.DeviceID == "" && s.initramfs.DeviceID == device.MF289F)
 	g.Stage1ExecuteReady = g.ImagesReady && g.Stage1PreflightReady &&
@@ -284,10 +291,10 @@ func (s *AppState) computeGatesLocked() Gates {
 		preflightDeviceMatches
 	executeDeviceMatches := s.stage1Execute != nil && s.initramfs != nil &&
 		(s.stage1Execute.DeviceID == s.initramfs.DeviceID || s.stage1Execute.DeviceID == "" && s.initramfs.DeviceID == device.MF289F)
-	g.Stage1Complete = s.stage1Execute != nil &&
+	g.Stage1Complete = !s.busy && !relayActive && s.stage1Execute != nil &&
 		s.stage1Execute.Status == stage1.StatusStage1VerifiedOK &&
 		executeDeviceMatches && s.stage1Execute.ImageMD5 == s.initramfs.MD5 && s.stockModelErrorLocked() == nil
-	g.Stage2FlashReady = s.sysupgrade != nil &&
+	g.Stage2FlashReady = !relayActive && s.sysupgrade != nil &&
 		!g.CriticalRollbackHold &&
 		s.stage2Inspect != nil &&
 		s.stage2Inspect.ReadyForStage2 &&
@@ -412,6 +419,10 @@ func (s *AppState) unsubscribe(ch chan sseEvent) {
 func (s *AppState) startTask(name string, canCancel bool) (context.Context, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.startTaskLocked(name, canCancel)
+}
+
+func (s *AppState) startTaskLocked(name string, canCancel bool) (context.Context, error) {
 	if s.busy {
 		return nil, fmt.Errorf("another task is already running: %s. Please wait or cancel it first", s.activeTask)
 	}

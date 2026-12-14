@@ -89,6 +89,7 @@ type SysupgradeReport struct {
 	KernelMD5            string       `json:"kernel_md5"`
 	RootSize             int64        `json:"root_size"`
 	RootMD5              string       `json:"root_md5"`
+	OpenWrtRelease       string       `json:"openwrt_release"`
 	RootfsPackageManager string       `json:"rootfs_package_manager"`
 	RootfsPackageCount   int          `json:"rootfs_package_count"`
 	RootfsPackages       []string     `json:"rootfs_packages,omitempty"`
@@ -794,6 +795,7 @@ func VerifySysupgrade(path string) (*SysupgradeReport, error) {
 		KernelMD5:            hex.EncodeToString(kMD5[:]),
 		RootSize:             int64(len(rootBytes)),
 		RootMD5:              hex.EncodeToString(rMD5[:]),
+		OpenWrtRelease:       rootAudit.Release,
 		RootfsPackageManager: rootAudit.PackageManager,
 		RootfsPackageCount:   rootAudit.PackageCount,
 		RootfsPackages:       rootAudit.Packages,

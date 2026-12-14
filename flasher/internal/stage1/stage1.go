@@ -112,7 +112,7 @@ func ExitCodeExplanation(rc int) string {
 	case 29:
 		return "Unexpected UBI volume count: Stage 1 requires exactly kernel and stock ubi_rootfs."
 	case 30:
-		return "ubirsvol could not resize ubi0_0 to the target size."
+		return "UBI update in progress or volume update status unavailable. Inspect UBI before continuing."
 	case 31:
 		return "Stage 1 write verification failed; automatic RAM rollback restored the original kernel allocation and bytes, verified the untouched stock rootfs, and completed sync. Your router is safely back on stock firmware."
 	case 32:
@@ -121,6 +121,8 @@ func ExitCodeExplanation(rc int) string {
 		return "CRITICAL: the initramfs write verified, but the untouched stock ubi_rootfs volume changed. Do NOT reboot or restore the stock kernel; keep the shell open and inspect UBI."
 	case 34:
 		return "CRITICAL: the initramfs read-back verified, but sync failed. Do NOT reboot; keep the shell open and inspect UBI."
+	case 35:
+		return "Stage 1 RAM backup already exists or could not be created exclusively. Preserve it and check the previous result."
 	default:
 		return fmt.Sprintf("Unexpected exit code %d", rc)
 	}
@@ -276,6 +278,7 @@ type RelaySession struct {
 	Result      *Result
 	onLog       func(string)
 	onComplete  func(*Result)
+	completed   chan struct{}
 }
 
 // StartRelaySession launches a token-protected LAN HTTP relay for Stage 1 (--preflight or --execute).
@@ -302,6 +305,7 @@ func StartRelaySession(
 		Relay:       relay,
 		onLog:       onLog,
 		onComplete:  onComplete,
+		completed:   make(chan struct{}),
 	}
 
 	scriptURL := relay.RegisterBytes("router_stage1_initramfs.sh", "text/plain; charset=utf-8", EmbeddedStage1Script)
@@ -333,9 +337,15 @@ func StartRelaySession(
 		res.DeviceID = s.DeviceID
 
 		s.mu.Lock()
+		if s.Done {
+			s.mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+			return
+		}
 		s.Started = true
 		s.Done = true
 		s.Result = res
+		close(s.completed)
 		s.mu.Unlock()
 
 		if s.onLog != nil {
@@ -379,6 +389,20 @@ func RunRelay(
 
 	runRes, runErr := runner.Run(ctx, sess.ShellCmd)
 	snap := sess.Snapshot()
+	// The outer connection can finish before the independent completion report.
+	// Keep the receiver alive for a bounded grace period, respecting cancellation.
+	if snap.Result == nil && (snap.Started || runErr != nil) {
+		grace := 2 * time.Second
+		if snap.Started && mode == ModeExecute && (runErr != nil || runRes == nil) {
+			grace = 90 * time.Second
+		}
+		select {
+		case <-sess.completed:
+		case <-ctx.Done():
+		case <-time.After(grace):
+		}
+		snap = sess.Snapshot()
+	}
 	if snap.Result != nil {
 		if runErr != nil && onLog != nil {
 			onLog("Stage 1 completed on the router; the outer chkSvr response was lost, using the verified relay result.")
@@ -387,6 +411,9 @@ func RunRelay(
 	}
 	if runErr != nil {
 		return nil, fmt.Errorf("execute Stage 1 relay: %w", runErr)
+	}
+	if runRes == nil {
+		return nil, errors.New("no Stage 1 completion result received")
 	}
 	combined := runRes.Stdout
 	if strings.TrimSpace(runRes.Stderr) != "" {
@@ -593,6 +620,9 @@ func RunSSH(
 	if err != nil {
 		return nil, fmt.Errorf("execute router_stage1_initramfs.sh: %w", err)
 	}
+	if runRes == nil {
+		return nil, errors.New("no Stage 1 completion result received")
+	}
 	combined := runRes.Stdout
 	if strings.TrimSpace(runRes.Stderr) != "" {
 		if combined != "" && !strings.HasSuffix(combined, "\n") {
@@ -626,11 +656,10 @@ func TriggerReboot(ctx context.Context, runner transport.Runner) error {
 	const rebootCmd = "sync && { (sleep 1; reboot) </dev/null >/dev/null 2>&1 & } && echo REBOOT_SCHEDULED"
 	res, err := runner.Run(rebootCtx, rebootCmd)
 	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		// Disconnect or timeout during reboot is normal
-		return nil
+		return fmt.Errorf("reboot scheduling unconfirmed, check router state: %w", err)
+	}
+	if res == nil {
+		return errors.New("reboot scheduling unconfirmed: missing response")
 	}
 	if res.ExitCode != 0 {
 		detail := strings.TrimSpace(res.Stderr)
@@ -639,5 +668,10 @@ func TriggerReboot(ctx context.Context, runner transport.Runner) error {
 		}
 		return fmt.Errorf("reboot command exited with %d: %s", res.ExitCode, detail)
 	}
-	return nil
+	for _, line := range strings.Split(res.Stdout, "\n") {
+		if strings.TrimSpace(line) == "REBOOT_SCHEDULED" {
+			return nil
+		}
+	}
+	return errors.New("reboot scheduling unconfirmed: missing REBOOT_SCHEDULED acknowledgement")
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -162,7 +163,7 @@ func newWizardTestRunWithOpts(t *testing.T, opts wizardOptions, input string) *w
 		tr.inspect++
 		return &stage2.InitramfsInspectReport{DeviceID: "mf289f", ReadyForStage2: true}, nil
 	}
-	tr.app.hooks.executeStage2 = func(ctx context.Context, exec stage2.SSHExecutor, path string) (*stage2.SysupgradeRunResult, error) {
+	tr.app.hooks.executeStage2 = func(ctx context.Context, exec stage2.SSHExecutor, image *fit.SysupgradeReport) (*stage2.SysupgradeRunResult, error) {
 		tr.flash++
 		return &stage2.SysupgradeRunResult{FlashInitiated: true, Message: "sysupgrade gestartet"}, nil
 	}
@@ -742,5 +743,26 @@ func TestWizardFinishWaitsForFirstBootDefaultsToSettle(t *testing.T) {
 	}
 	if tr.installIRQ != 0 {
 		t.Fatalf("should not prompt to install IRQ tuning once settled report shows MultiCoreTuningActive=true")
+	}
+}
+
+func TestWizardRejectsWrongReleaseAndPendingSetup(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		t.Run(fmt.Sprintf("pending=%t", pending), func(t *testing.T) {
+			tr := newWizardTestRun(t, "n\n", true)
+			tr.app.lastInstall = &stage2.SysupgradeRunResult{FlashInitiated: true, OpenWrtRelease: "25.12.6"}
+			tr.app.hooks.verifyPost = func(context.Context, transport.Runner) (*stage2.PostInstallReport, error) {
+				tr.post++
+				rep := &stage2.PostInstallReport{AllHealthy: true, OpenWrtRelease: "24.10.8"}
+				if pending {
+					rep.OpenWrtRelease = "25.12.6"
+					rep.FirstBootPending = true
+				}
+				return rep, nil
+			}
+			if err := tr.app.finish(t.Context(), true); err == nil || tr.installIRQ != 0 || tr.post != 7 {
+				t.Fatalf("post=%d tuning=%d err=%v", tr.post, tr.installIRQ, err)
+			}
+		})
 	}
 }

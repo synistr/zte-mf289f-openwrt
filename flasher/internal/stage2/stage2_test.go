@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/md5"
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/device"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/fit"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/testdata"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/transport"
 )
@@ -46,21 +48,22 @@ func writeSysupgradeFixtureForDevice(t *testing.T, deviceID string) string {
 }
 
 type fakeRouter struct {
-	uname           string
-	release         string
-	mounts          string
-	procMTD         string
-	boardName       string
-	rootfsMTD       int
-	modemUSB        string
-	editUBI         func(string) string
-	imageCheck      *transport.ShellResult
-	failRemoval     bool
-	steps           []string
-	badPEBs         int
-	hasStockRootfs  bool
-	permanentUBI    bool
-	corruptUpload   bool
+	uname              string
+	release            string
+	mounts             string
+	procMTD            string
+	boardName          string
+	rootfsMTD          int
+	modemUSB           string
+	editUBI            func(string) string
+	imageCheck         *transport.ShellResult
+	failRemoval        bool
+	steps              []string
+	badPEBs            int
+	hasStockRootfs     bool
+	permanentUBI       bool
+	corruptUpload      bool
+	wrongUploadSHA     bool
 	failTestRC         int
 	disconnectFlash    bool
 	unmarkedDisconnect bool
@@ -70,7 +73,7 @@ type fakeRouter struct {
 	attachCmds         []string
 	defaultsPending    string
 	irqSetupCmd        string
-	uploaded        map[string][]byte
+	uploaded           map[string][]byte
 }
 
 func newInitramfsRouter() *fakeRouter {
@@ -121,7 +124,11 @@ func (f *fakeRouter) UploadFile(ctx context.Context, localPath, remotePath strin
 	if onProgress != nil {
 		onProgress(int64(len(b)), int64(len(b)))
 	}
-	return int64(len(b)), hex.EncodeToString(sum[:]), "", nil
+	sha := sha256.Sum256(b)
+	if f.wrongUploadSHA {
+		sha[0] ^= 0xff
+	}
+	return int64(len(b)), hex.EncodeToString(sum[:]), hex.EncodeToString(sha[:]), nil
 }
 func (f *fakeRouter) UploadBytes(ctx context.Context, data []byte, remotePath string) (int64, string, string, error) {
 	f.uploaded[remotePath] = append([]byte(nil), data...)
@@ -140,7 +147,7 @@ func (f *fakeRouter) Run(ctx context.Context, cmd string) (*transport.ShellResul
 	case strings.Contains(cmd, "===UNAME===") && strings.Contains(cmd, "===OVERLAY==="):
 		wifiJSON := `{"radio0":{"up":true,"config":{"band":"2g","channel":"1","country":"DE"},"interfaces":[{"config":{"ssid":"MF289F-OpenWrt-2G"}}]},"radio1":{"up":true,"config":{"band":"5g","channel":"36","country":"DE"},"interfaces":[{"config":{"ssid":"MF289F-OpenWrt-5G"}}]}}`
 		out := fmt.Sprintf(
-			"===UNAME===\n%s\n===BOARD===\n%s\n===RELEASE===\n%s\n===MOUNTS===\n%s\n===MTD===\n%s\n===OVERLAY===\n/dev/ubi0_2 13.3M 0.7M 12.6M 5%% /overlay\n===WIFI===\n%s\n===MODEM===\n/dev/cdc-wdm0\n/dev/ttyUSB0\n===TUNING===\nflow=1\nirq=1\n===DEFAULTS===\n%s\n===CRASHES===\n",
+			"===UNAME===\n%s\n===BOARD===\n%s\n===RELEASE===\n%s\n===MOUNTS===\n%s\n===MTD===\n%s\n===OVERLAY===\n/dev/ubi0_2 13.3M 0.7M 12.6M 5%% /overlay\n===WIFI===\n%s\n===MODEM===\n/dev/cdc-wdm0\n/dev/ttyUSB0\n===TUNING===\nflow=1\nirq=1\nsteering=2\nusb=2\nath0=4\nath1=8\nwwan0=d\nphy1-ap0=7\n===DEFAULTS===\n%s\n===CRASHES===\n",
 			f.uname, f.boardName, f.release, f.mounts, f.procMTD, wifiJSON, f.defaultsPending,
 		)
 		return &transport.ShellResult{ExitCode: 0, Stdout: out}, nil
@@ -485,6 +492,7 @@ func TestStage2PreservesStockOnPreflightError(t *testing.T) {
 		{"wrong board", func(r *fakeRouter) { r.boardName = "zte,mf286d" }, "MTD guard failed"},
 		{"missing mounts", func(r *fakeRouter) { r.mounts = "" }, "initramfs root"},
 		{"flash root", func(r *fakeRouter) { r.mounts = "/dev/root / squashfs ro 0 0\n" }, "initramfs root"},
+		{"upload SHA-256 mismatch", func(r *fakeRouter) { r.wrongUploadSHA = true }, "changed during upload"},
 		{"corrupt upload", func(r *fakeRouter) { r.corruptUpload = true }, "MD5 mismatch"},
 		{"image rejected", func(r *fakeRouter) {
 			r.imageCheck = &transport.ShellResult{ExitCode: 1, Stderr: "Device not supported by this image"}
@@ -588,7 +596,7 @@ func TestStage2FinalRejectionAndRetry(t *testing.T) {
 
 func TestVerifyPostInstall(t *testing.T) {
 	r := newInitramfsRouter()
-	r.mounts = "/dev/ubi0_2 /overlay ubifs rw 0 0\n"
+	r.mounts = "/dev/root /rom squashfs ro 0 0\n/dev/ubi0_2 /overlay ubifs rw 0 0\n"
 	r.permanentUBI = true
 	rep, err := VerifyPostInstall(context.Background(), r, nil)
 	if err != nil {
@@ -615,7 +623,7 @@ func TestVerifyPostInstall(t *testing.T) {
 	if err != nil {
 		t.Fatalf("VerifyPostInstall with pending defaults failed: %v", err)
 	}
-	if !repPending.AllHealthy || !repPending.FirstBootPending {
+	if repPending.AllHealthy || !repPending.FirstBootPending {
 		t.Fatalf("expected FirstBootPending=true, got: %+v", repPending)
 	}
 }
@@ -658,7 +666,7 @@ func TestInspectInitramfsAttachesUBIWhenDetached(t *testing.T) {
 
 func TestInstallIRQTuningReloadsPacketSteeringAndGuardsRcLocal(t *testing.T) {
 	r := newInitramfsRouter()
-	r.mounts = "/dev/ubi0_2 /overlay ubifs rw 0 0\n"
+	r.mounts = "/dev/root /rom squashfs ro 0 0\n/dev/ubi0_2 /overlay ubifs rw 0 0\n"
 	r.permanentUBI = true
 	if err := InstallIRQTuning(context.Background(), r, nil); err != nil {
 		t.Fatalf("InstallIRQTuning failed: %v", err)
@@ -677,6 +685,76 @@ func TestInstallIRQTuningReloadsPacketSteeringAndGuardsRcLocal(t *testing.T) {
 		check.Stdin = strings.NewReader(r.irqSetupCmd)
 		if out, err := check.CombinedOutput(); err != nil {
 			t.Fatalf("InstallIRQTuning setupCmd failed sh -n: %v\n%s", err, out)
+		}
+	}
+}
+
+func TestConfirmedImageReplaced(t *testing.T) {
+	path := writeValidSysupgradeFixture(t)
+	chosen, err := fit.VerifySysupgrade(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if chosen.OpenWrtRelease != "24.10.8" {
+		t.Fatalf("missing release inside image: %q", chosen.OpenWrtRelease)
+	}
+	// Another valid image for the very same board and release must not replace the selection.
+	kernel := testdata.BuildFIT("zte_mf289f", "zte,mf289f", "ZTE MF289F", "ARM OpenWrt Linux-6.6.145", "sha1", false)
+	if err = os.WriteFile(path, testdata.BuildSysupgrade("zte_mf289f", kernel), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r := newInitramfsRouter()
+	if _, err := ExecuteSelectedSysupgrade(t.Context(), r, chosen, nil, nil); err == nil || !strings.Contains(err.Error(), "SHA-256 mismatch") || len(r.steps) != 0 || len(r.uploaded) != 0 {
+		t.Fatalf("replacement was not rejected before I/O: %v %v", r.steps, err)
+	}
+}
+
+func TestPermanentReadback(t *testing.T) {
+	const mounts = "/dev/root /rom squashfs ro 0 0\n/dev/ubi0_2 /overlay ubifs rw 0 0\n"
+	for _, tc := range []struct{ name, from, to string }{
+		{"count", "VOL_COUNT=3", "VOL_COUNT=4"},
+		{"zero_capacity", "rootfs_data|136|17268736", "rootfs_data|0|0"},
+		{"marked", "rootfs|45|5667840|0|0", "rootfs|45|5667840|0|1"},
+		{"unreadable", "kernel|27|3343104|0|0", "kernel|27|3343104|0|-1"},
+		{"unexpected_id", "ubi0_2|rootfs_data", "ubi0_4|rootfs_data"},
+		{"volatile", "/dev/ubi0_2 /overlay ubifs", "tmpfs /overlay tmpfs"},
+		{"readonly", "ubifs rw", "ubifs ro"},
+		{"missing_rom", "/rom", "/missing"},
+		{"release", "DISTRIB_RELEASE=", "MISSING="},
+		{"wrong_release", "24.10.8", "25.12.6"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newInitramfsRouter()
+			r.permanentUBI = true
+			replace := func(s string) string { return strings.Replace(s, tc.from, tc.to, 1) }
+			r.mounts = replace(mounts)
+			r.release = replace(r.release)
+			r.editUBI = replace
+			report, err := VerifyPostInstall(t.Context(), r, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			report.CheckInstallation(&SysupgradeRunResult{FlashInitiated: true, DeviceID: "mf289f", OpenWrtRelease: "24.10.8"})
+			if report.AllHealthy || len(report.Errors) == 0 {
+				t.Fatal("invalid boot marked healthy")
+			}
+		})
+	}
+}
+
+func TestTuningRequiresLiveMasks(t *testing.T) {
+	const applied = "flow=1\nirq=1\nsteering=2\nath0=04\nusb=00000002\nath1=8\nwwan0=000D\nphy1-ap0=7\n"
+	if !tuningActive(applied) {
+		t.Fatal("valid masks were rejected")
+	}
+	for _, bad := range []string{
+		"flow=1\nirq=1\nsteering=2\nwwan0=d\nphy1-ap0=7\n",
+		strings.Replace(applied, "ath0=04", "ath0=8", 1),
+		strings.Replace(applied, "wwan0=000D", "wwan0=0", 1),
+		applied + "usb=2\n",
+	} {
+		if tuningActive(bad) {
+			t.Fatalf("unverified masks accepted: %q", bad)
 		}
 	}
 }

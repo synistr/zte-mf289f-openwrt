@@ -229,6 +229,7 @@ func BuildRootFSWithPackages(packages []string) []byte {
 	}
 	defer os.RemoveAll(sqfs.Workspace())
 
+	writeTestRootFile(sqfs.Workspace(), "etc/openwrt_release", []byte("DISTRIB_RELEASE='24.10.8'\n"))
 	for _, pkg := range packages {
 		writeTestRootFile(sqfs.Workspace(), filepath.Join("lib/apk/packages", pkg+".list"), []byte("fixture\n"))
 	}

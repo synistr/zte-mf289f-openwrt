@@ -588,6 +588,9 @@ func TestRealOpenWrt24108FixturesIfPresent(t *testing.T) {
 		if err != nil {
 			t.Fatalf("real 24.10.8 sysupgrade failed verification: %v", err)
 		}
+		if rep.OpenWrtRelease != "24.10.8" {
+			t.Fatalf("unexpected rootfs release %q", rep.OpenWrtRelease)
+		}
 		t.Logf("Real sysupgrade PASS: kernel=%d B, root=%d B, headroom=%.2f MiB, hashes=%v",
 			rep.KernelSize, rep.RootSize, float64(rep.HeadroomBytes)/1048576.0, rep.FIT.HashAlgos)
 	}

@@ -70,7 +70,9 @@ func TestParseAndValidateProcMTD(t *testing.T) {
 		wantErr           string
 	}{
 		{"stock", stock, false, ""},
-		{"stock rejects OpenWrt mtd7", withStockMTD9, false, "mtd7 name mismatch"},
+		{"DE B08 capture", testdata.StockMF289FMTD, false, ""},
+		{"stock prefixed mtd7", withStockMTD9, false, ""},
+		{"stock inconsistent mtd7", strings.Replace(testdata.StockMF289FMTD, "0:reserved1", "0:reserved2", 1), false, "mtd7 name mismatch"},
 		{"stock rejects OpenWrt mtd9", withStockMTD7, false, "mtd9 name mismatch"},
 		{"OpenWrt capture", openWrt, true, ""},
 		{"OpenWrt with unprefixed reserved1", withStockMTD7, true, ""},
@@ -207,7 +209,7 @@ func (r backupDestinationRunner) Run(_ context.Context, cmd string) (*transport.
 	if cmd != "cat /proc/mtd" {
 		r.t.Fatalf("unexpected command during destination validation: %s", cmd)
 	}
-	stock := strings.NewReplacer(`"0:reserved1"`, `"reserved1"`, `"ART"`, `"0:ART"`).Replace(testdata.OpenWrtMTD)
+	stock := testdata.StockMF289FMTD
 	return &transport.ShellResult{Stdout: stock}, nil
 }
 func (r backupDestinationRunner) Stream(context.Context, string, io.Writer) (*transport.ShellResult, error) {
@@ -334,7 +336,7 @@ func (r *fakePerPartitionRelayRunner) Stream(context.Context, string, io.Writer)
 func (r *fakePerPartitionRelayRunner) Run(ctx context.Context, cmd string) (*transport.ShellResult, error) {
 	r.commands = append(r.commands, cmd)
 	if cmd == "cat /proc/mtd" {
-		stock := strings.NewReplacer(`"0:reserved1"`, `"reserved1"`, `"ART"`, `"0:ART"`).Replace(testdata.OpenWrtMTD)
+		stock := testdata.StockMF289FMTD
 		return &transport.ShellResult{Stdout: stock}, nil
 	}
 	if strings.Contains(cmd, "MTD_OK device=mf289f") {
@@ -476,5 +478,45 @@ func TestRunRelayBackupPerPartitionRetryCancelAndResume(t *testing.T) {
 				t.Fatalf("partition cmd for %s failed sh -n: %v\n%s", spec.MTD, err, out)
 			}
 		}
+	}
+}
+
+func TestStockBackupCommandsMatchCapture(t *testing.T) {
+	profile := mustProfile(device.MF289F)
+	for _, cmd := range []string{buildRelayPreflightCmd(profile), buildRelayBackupScript(profile, "", "", nil)} {
+		for _, row := range strings.Split(strings.TrimSpace(testdata.StockMF289FMTD), "\n")[1:21] {
+			if !strings.Contains(cmd, "grep -q '^"+row+"$' /proc/mtd") {
+				t.Fatalf("stock guard missing %q", row)
+			}
+		}
+	}
+}
+
+func TestOfflineBackupMeasurement(t *testing.T) {
+	profile := mustProfile(device.MF289F)
+	dir := t.TempDir()
+	first := profile.Partitions[0]
+	if err := os.WriteFile(filepath.Join(dir, first.File), make([]byte, first.ExpectedSize), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Deliberately omit the second partition. No large, device-specific fixture required.
+	m := &Manifest{Partitions: map[string]PartitionRecord{}}
+	if _, err := verifyExistingBackupDirForProfile(dir, m, profile); err == nil || !strings.Contains(err.Error(), profile.Partitions[1].File) {
+		t.Fatal(err)
+	}
+	rec := m.Partitions[first.MTD]
+	if rec.OnDeviceMD5 != "" || rec.MD5 == "" {
+		t.Fatal("incorrect provenance for offline file")
+	}
+	rec.OnDeviceMD5 = strings.Repeat("0", 32)
+	m.Partitions[first.MTD] = rec
+	if _, err := verifyExistingBackupDirForProfile(dir, m, profile); err == nil || !strings.Contains(err.Error(), "on-device") {
+		t.Fatal("ignored conflicting device digest", err)
+	}
+	if err := saveManifestAndChecksums(dir, m); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepareBackupDestination(dir, profile); err == nil {
+		t.Fatal("resumed despite conflicting device digest")
 	}
 }

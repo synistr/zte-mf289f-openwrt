@@ -19,15 +19,16 @@ const (
 
 // PartitionSpec describes one static MTD partition in stock or OpenWrt.
 type PartitionSpec struct {
-	Index        int    `json:"index"`
-	MTD          string `json:"partition"`
-	File         string `json:"file"`
-	ExpectedName string `json:"expected_name"`
-	OpenWrtName  string `json:"openwrt_name,omitempty"`
-	ExpectedSize int64  `json:"expected_size"`
-	EraseSize    int64  `json:"erase_size"`
-	IsNAND       bool   `json:"is_nand"`
-	Critical     bool   `json:"critical"`
+	Index         int    `json:"index"`
+	MTD           string `json:"partition"`
+	File          string `json:"file"`
+	ExpectedName  string `json:"expected_name"`
+	AlternateName string `json:"alternate_name,omitempty"`
+	OpenWrtName   string `json:"openwrt_name,omitempty"`
+	ExpectedSize  int64  `json:"expected_size"`
+	EraseSize     int64  `json:"erase_size"`
+	IsNAND        bool   `json:"is_nand"`
+	Critical      bool   `json:"critical"`
 }
 
 // DumpCmd returns the read-only backup command for this flash type.
@@ -88,7 +89,7 @@ var mf289f = Profile{
 		part(4, "0:DDRPARAMS", 0x010000, false, true),
 		part(5, "0:APPSBLENV", 0x010000, false, true),
 		part(6, "0:APPSBL", 0x0c0000, false, true),
-		{Index: 7, MTD: "mtd7", File: "mtd07.bin", ExpectedName: "reserved1", OpenWrtName: "0:reserved1", ExpectedSize: 0x050000, EraseSize: 0x10000},
+		{Index: 7, MTD: "mtd7", File: "mtd07.bin", ExpectedName: "0:reserved1", AlternateName: "reserved1", ExpectedSize: 0x050000, EraseSize: 0x10000},
 		part(8, "fota-flag", 0x0a0000, true, false),
 		{Index: 9, MTD: "mtd9", File: "mtd09.bin", ExpectedName: "0:ART", OpenWrtName: "ART", ExpectedSize: 0x080000, EraseSize: 0x20000, IsNAND: true, Critical: true},
 		part(10, "mac", 0x080000, true, true),

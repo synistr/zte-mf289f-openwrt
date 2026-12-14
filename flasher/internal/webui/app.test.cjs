@@ -130,3 +130,18 @@ test("manual Firmware Selector box warns to append add-on packages on 25.12", as
   await new Promise(setImmediate);
   assert.match(element("renderedDefaultsBox").innerHTML, /Complete package list/);
 });
+
+test("uncertain handoff and pending defaults are never displayed as final results", async () => {
+  const snapshot = {
+    gates: {stage2_flash_ready: false},
+    sysupgrade: { device_id: "mf289f", md5: "abc", fit: {} },
+    stage2_result: { image_md5: "abc", flash_unconfirmed: true, sysupgrade_test_passed: true },
+    post_install: { first_boot_pending: true, all_healthy: false },
+  };
+  const {element} = await start(snapshot);
+  assert.match(element("stage2FlashReport").innerHTML, /unconfirmed/i);
+  assert.doesNotMatch(element("stage2FlashReport").innerHTML, /aborted/i);
+  assert.equal(element("btnS2Flash").disabled, true);
+  assert.equal(element("s2ConfirmChk").checked, false);
+  assert.match(element("postInstallBadge").innerHTML, /first boot/i);
+});

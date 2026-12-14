@@ -89,6 +89,10 @@ type InitramfsInspectReport struct {
 type SysupgradeRunResult struct {
 	StartedAt        string `json:"started_at"`
 	ImagePath        string `json:"image_path"`
+	ImageSHA256      string `json:"image_sha256"`
+	DeviceID         string `json:"device_id"`
+	OpenWrtRelease   string `json:"openwrt_release"`
+	FlashUnconfirmed bool   `json:"flash_unconfirmed,omitempty"`
 	ImageMD5         string `json:"image_md5"`
 	ImageSize        int64  `json:"image_size"`
 	RemovedStockVol  bool   `json:"removed_stock_ubi_rootfs"`
@@ -151,29 +155,7 @@ type PostInstallReport struct {
 
 var (
 	reHex32 = regexp.MustCompile(`\b([0-9a-fA-F]{32})\b`)
-	reKV    = regexp.MustCompile(`^([A-Z0-9_]+)=(.*)$`)
 )
-
-func parseOpenWrtRelease(text string) (release, rev, target, taints string) {
-	for _, raw := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
-		m := reKV.FindStringSubmatch(strings.TrimSpace(raw))
-		if m == nil {
-			continue
-		}
-		val := strings.Trim(m[2], `"'`)
-		switch m[1] {
-		case "DISTRIB_RELEASE":
-			release = val
-		case "DISTRIB_REVISION":
-			rev = val
-		case "DISTRIB_TARGET":
-			target = val
-		case "DISTRIB_TAINTS":
-			taints = val
-		}
-	}
-	return
-}
 
 // InspectInitramfs runs read-only hardware, MTD, UBI, Wi-Fi, and X24 modem checks inside OpenWrt initramfs.
 func InspectInitramfs(ctx context.Context, runner transport.Runner, onLog func(string)) (*InitramfsInspectReport, error) {
@@ -217,7 +199,7 @@ printf '===DMESG===\n'; dmesg 2>/dev/null | grep -E 'ath10k|qmi_wwan|19d2|ubi0' 
 		rep.DeviceID = profile.ID
 		rep.RootfsMTD = profile.RootfsMTD
 	}
-	rep.OpenWrtRelease, rep.OpenWrtRev, rep.OpenWrtTarget, rep.OpenWrtTaints = parseOpenWrtRelease(sections["RELEASE"])
+	rep.OpenWrtRelease, rep.OpenWrtRev, rep.OpenWrtTarget, rep.OpenWrtTaints = fit.ParseOpenWrtRelease(sections["RELEASE"])
 
 	mounts := sections["MOUNTS"]
 	rep.HasOverlay = strings.Contains(mounts, " /overlay ") || strings.Contains(mounts, "ubifs") && strings.Contains(mounts, "/overlay")
@@ -357,6 +339,18 @@ func ExecuteSysupgrade(
 	onProgress func(sent, total int64),
 	onLog func(string),
 ) (*SysupgradeRunResult, error) {
+	return executeSysupgrade(ctx, exec, sysupgradePath, "", onProgress, onLog)
+}
+
+// ExecuteSelectedSysupgrade binds the upload to the selection confirmed by the user.
+func ExecuteSelectedSysupgrade(ctx context.Context, exec SSHExecutor, image *fit.SysupgradeReport, onProgress func(int64, int64), onLog func(string)) (*SysupgradeRunResult, error) {
+	if image == nil || image.SHA256 == "" {
+		return nil, errors.New("select and verify the sysupgrade image before confirming")
+	}
+	return executeSysupgrade(ctx, exec, image.Path, image.SHA256, onProgress, onLog)
+}
+
+func executeSysupgrade(ctx context.Context, exec SSHExecutor, sysupgradePath, expectedSHA256 string, onProgress func(int64, int64), onLog func(string)) (*SysupgradeRunResult, error) {
 	emit := func(msg string) {
 		if onLog != nil {
 			onLog(msg)
@@ -368,6 +362,9 @@ func ExecuteSysupgrade(
 	sysRep, err := fit.VerifySysupgrade(sysupgradePath)
 	if err != nil {
 		return nil, fmt.Errorf("local sysupgrade verification failed: %w", err)
+	}
+	if expectedSHA256 != "" && sysRep.SHA256 != expectedSHA256 {
+		return nil, errors.New("sysupgrade image changed since selection (SHA-256 mismatch). Select and confirm the image again")
 	}
 	emit(fmt.Sprintf("Local image OK: %d B, md5=%s, kernel=%d B, root=%d B, %s_packages=%d, FIT_hashes_verified=%d, headroom=%.2f MiB, hashes=%v",
 		sysRep.Size, sysRep.MD5, sysRep.KernelSize, sysRep.RootSize, sysRep.RootfsPackageManager, sysRep.RootfsPackageCount, sysRep.FIT.VerifiedHashNodes, float64(sysRep.HeadroomBytes)/1048576.0, sysRep.FIT.HashAlgos))
@@ -396,18 +393,21 @@ func ExecuteSysupgrade(
 		StartedAt:       time.Now().UTC().Format(time.RFC3339),
 		ImagePath:       sysupgradePath,
 		ImageMD5:        sysRep.MD5,
+		ImageSHA256:     sysRep.SHA256,
+		DeviceID:        sysRep.DeviceID,
+		OpenWrtRelease:  sysRep.OpenWrtRelease,
 		ImageSize:       sysRep.Size,
 		AvailLEBsBefore: inspect.AvailLEBs,
 	}
 
 	// 3. Upload sysupgrade.bin over SSH (`cat >`)
 	emit(fmt.Sprintf("Uploading %d bytes to %s over SSH...", sysRep.Size, RemoteSysupgradePath))
-	sent, upMD5, _, err := exec.UploadFile(ctx, sysupgradePath, RemoteSysupgradePath, onProgress)
+	sent, upMD5, upSHA, err := exec.UploadFile(ctx, sysupgradePath, RemoteSysupgradePath, onProgress)
 	if err != nil {
 		return out, fmt.Errorf("upload sysupgrade.bin failed: %w", err)
 	}
-	if sent != sysRep.Size || upMD5 != sysRep.MD5 {
-		return out, fmt.Errorf("local image changed during upload (sent=%d/%d md5=%s/%s)", sent, sysRep.Size, upMD5, sysRep.MD5)
+	if sent != sysRep.Size || upMD5 != sysRep.MD5 || upSHA != sysRep.SHA256 {
+		return out, fmt.Errorf("local image changed during upload (size or SHA-256/MD5 mismatch, sent=%d/%d md5=%s/%s)", sent, sysRep.Size, upMD5, sysRep.MD5)
 	}
 
 	// 4. Verify remote MD5 on router
@@ -506,13 +506,16 @@ func ExecuteSysupgrade(
 
 	if isExpectedSysupgradeHandoff(flashRes, flashErr) {
 		out.FlashInitiated = true
-		out.Message = "sysupgrade -n handed control to procd and closed SSH as expected. The router is flashing NAND and will reboot in about 60 to 90 seconds. Do not unplug power."
+		out.Message = "sysupgrade -n handed control to procd and closed SSH as expected. The router is flashing NAND and may take several minutes to reboot. Do not unplug power."
 		emit(out.Message)
 		return out, nil
 	}
+	// Past this point, loss of a response is not evidence that flashing stopped.
+	out.FlashUnconfirmed = true
+	out.Message = "Upgrade status unconfirmed. Keep power connected and inspect the router before retrying."
 	if flashErr != nil {
 		if isExpectedSysupgradeDisconnect(flashErr) {
-			return out, fmt.Errorf("SSH disconnected during sysupgrade -n before the OpenWrt commencement marker was received (%w); flash state is unconfirmed, do NOT unplug power, wait 60 to 90 seconds and inspect the router (output=%s)", flashErr, out.FlashOutput)
+			return out, fmt.Errorf("SSH disconnected during sysupgrade -n before the OpenWrt commencement marker was received (%w); flash state is unconfirmed, do NOT unplug power, allow several minutes and inspect the router (output=%s)", flashErr, out.FlashOutput)
 		}
 		return out, fmt.Errorf("sysupgrade -n error (%w); flash state is unconfirmed, do NOT unplug power until you inspect the router (output=%s)", flashErr, out.FlashOutput)
 	}
@@ -521,14 +524,21 @@ func ExecuteSysupgrade(
 	}
 
 	if flashRes.ExitCode != 0 {
+		if flashRes.ExitCode > 0 && !strings.Contains(out.FlashOutput, sysupgradeHandoffLog) {
+			out.FlashUnconfirmed = false
+			out.Message = ""
+		} else {
+			return out, fmt.Errorf("sysupgrade -n returned exit %d with unconfirmed flash state. Do not unplug power: %s", flashRes.ExitCode, out.FlashOutput)
+		}
 		return out, fmt.Errorf("sysupgrade -n aborted synchronously with exit %d: %s", flashRes.ExitCode, out.FlashOutput)
 	}
 	if !strings.Contains(flashRes.Stdout+"\n"+flashRes.Stderr, sysupgradeHandoffLog) {
 		return out, errors.New("sysupgrade -n returned success without the OpenWrt commencement marker; flash state is unconfirmed, do not unplug power and inspect the router")
 	}
 
+	out.FlashUnconfirmed = false
 	out.FlashInitiated = true
-	out.Message = "sysupgrade -n started. The router is flashing NAND and will reboot in about 60 to 90 seconds. Do not unplug power."
+	out.Message = "sysupgrade -n started. The router is flashing NAND and may take several minutes to reboot. Do not unplug power."
 	emit(out.Message)
 	return out, nil
 }
@@ -578,8 +588,56 @@ func isExpectedSysupgradeDisconnect(err error) bool {
 		strings.Contains(msg, "remote command exited without exit status")
 }
 
-// VerifyPostInstall connects to permanent OpenWrt and verifies every post-install invariant
-// from guides/02-openwrt-installation.md Section 6.
+// CheckInstallation compares the live system with the image actually handed off.
+func (rep *PostInstallReport) CheckInstallation(run *SysupgradeRunResult) {
+	if run == nil || (!run.FlashInitiated && !run.FlashUnconfirmed) {
+		return
+	}
+	if run.DeviceID != "" && rep.DeviceID != run.DeviceID {
+		rep.Errors = append(rep.Errors, fmt.Sprintf("running device %q differs from expected %q", rep.DeviceID, run.DeviceID))
+	}
+	if run.OpenWrtRelease != "" && rep.OpenWrtRelease != run.OpenWrtRelease {
+		rep.Errors = append(rep.Errors, fmt.Sprintf("running OpenWrt %q differs from installed image %q", rep.OpenWrtRelease, run.OpenWrtRelease))
+	}
+	if len(rep.Errors) > 0 {
+		rep.AllHealthy = false
+	}
+}
+
+func tuningActive(text string) bool {
+	values := map[string]string{}
+	for line := range strings.SplitSeq(text, "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if ok {
+			if _, duplicate := values[k]; duplicate {
+				return false
+			}
+			values[k] = strings.TrimLeft(strings.ToLower(v), "0")
+		}
+	}
+	return values["flow"] == "1" && values["irq"] == "1" && values["steering"] == "2" &&
+		values["usb"] == "2" && values["ath0"] == "4" && values["ath1"] == "8" &&
+		values["wwan0"] == "d" && values["phy1-ap0"] == "7"
+}
+
+func permanentMounts(mounts string) bool {
+	var rom, overlay bool
+	for line := range strings.SplitSeq(mounts, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 4 {
+			continue
+		}
+		switch f[1] {
+		case "/rom":
+			rom = f[2] == "squashfs"
+		case "/overlay":
+			overlay = f[2] == "ubifs" && (f[0] == "/dev/ubi0_2" || f[0] == "ubi0:rootfs_data" || f[0] == "ubi:rootfs_data") && strings.Contains(","+f[3]+",", ",rw,")
+		}
+	}
+	return rom && overlay
+}
+
+// VerifyPostInstall checks the running system independently of the expected image.
 func VerifyPostInstall(ctx context.Context, runner transport.Runner, onLog func(string)) (*PostInstallReport, error) {
 	emit := func(msg string) {
 		if onLog != nil {
@@ -602,11 +660,24 @@ printf '===OVERLAY===\n'; df -h /overlay 2>/dev/null | tail -n 1 || true
 printf '===WIFI===\n'; wifi status 2>/dev/null || true
 printf '===MODEM===\n'; ls -1 /dev/cdc-wdm0 /dev/ttyUSB* 2>/dev/null || true
 printf '===TUNING===\n'; printf 'flow=%s\nirq=%s\n' "$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null || echo 0)" "$([ -x /usr/sbin/mf289f-tune-irq.sh ] && echo 1 || echo 0)"
+printf 'steering=%s\n' "$(uci -q get network.globals.packet_steering 2>/dev/null || echo 0)"
+# Check masks actually applied by the optional tuner. IRQ numbers vary at boot.
+awk -F: '/xhci-hcd:usb1/ {gsub(/ /,"",$1); print "usb", $1}
+         /ath10k_ahb/    {gsub(/ /,"",$1); print "ath" n++, $1}' /proc/interrupts |
+while read -r source irq; do
+  printf '%s=%s\n' "$source" "$(cat /proc/irq/$irq/smp_affinity 2>/dev/null)"
+done
+for net in wwan0 phy1-ap0; do
+  printf '%s=%s\n' "$net" "$(cat /sys/class/net/$net/queues/rx-0/rps_cpus 2>/dev/null)"
+done
 printf '===DEFAULTS===\n'; ls -1 /etc/uci-defaults 2>/dev/null || true
 printf '===CRASHES===\n'; dmesg 2>/dev/null | grep -Ei 'ath10k.*(crash|panic|firmware crashed)|kernel panic|Call Trace' || true
 `)
 	if err != nil {
 		return nil, fmt.Errorf("SSH post-install probe failed: %w", err)
+	}
+	if res == nil || res.ExitCode != 0 {
+		return nil, errors.New("incomplete post-install probe")
 	}
 	sec := parseTaggedSections(res.Stdout)
 	rep.Uname = strings.TrimSpace(sec["UNAME"])
@@ -618,8 +689,11 @@ printf '===CRASHES===\n'; dmesg 2>/dev/null | grep -Ei 'ath10k.*(crash|panic|fir
 	} else {
 		rep.Errors = append(rep.Errors, fmt.Sprintf("unsupported OpenWrt board %q", rep.Board))
 	}
-	rep.OpenWrtRelease, rep.OpenWrtRev, _, rep.OpenWrtTaints = parseOpenWrtRelease(sec["RELEASE"])
-	rep.IsPermanent = strings.Contains(sec["MOUNTS"], " /overlay ")
+	rep.OpenWrtRelease, rep.OpenWrtRev, _, rep.OpenWrtTaints = fit.ParseOpenWrtRelease(sec["RELEASE"])
+	rep.IsPermanent = permanentMounts(sec["MOUNTS"])
+	if rep.OpenWrtRelease == "" {
+		rep.Errors = append(rep.Errors, "OpenWrt release missing")
+	}
 	rep.OverlaySummary = strings.TrimSpace(sec["OVERLAY"])
 
 	entries, mtdErr := backup.ParseProcMTD(sec["MTD"])
@@ -638,21 +712,11 @@ printf '===CRASHES===\n'; dmesg 2>/dev/null | grep -Ei 'ath10k.*(crash|panic|fir
 	rep.BadPEBs = ubi.badPEBs
 	rep.Volumes = ubi.vols
 
-	var hasKernel, hasRootfs, hasData, anyCorrupt bool
-	for _, v := range ubi.vols {
-		if v.Corrupted != 0 {
-			anyCorrupt = true
-		}
-		switch v.Name {
-		case "kernel":
-			hasKernel = true
-		case "rootfs":
-			hasRootfs = true
-		case "rootfs_data":
-			hasData = true
-		}
+	layoutErr := ubi.checkPermanentLayout(rep.RootfsMTD)
+	rep.UBILayoutOK = profileOK && layoutErr == nil
+	if layoutErr != nil {
+		rep.Errors = append(rep.Errors, "UBI layout incomplete or unhealthy: "+layoutErr.Error())
 	}
-	rep.UBILayoutOK = rep.UBI0OnRootfs && rep.BadPEBs >= 0 && !anyCorrupt && hasKernel && hasRootfs && hasData
 
 	rep.Radios = parseWifiStatusJSON(sec["WIFI"])
 
@@ -665,7 +729,7 @@ printf '===CRASHES===\n'; dmesg 2>/dev/null | grep -Ei 'ath10k.*(crash|panic|fir
 		}
 	}
 	tuningSec := sec["TUNING"]
-	rep.MultiCoreTuningActive = strings.Contains(tuningSec, "flow=1") && strings.Contains(tuningSec, "irq=1")
+	rep.MultiCoreTuningActive = tuningActive(tuningSec)
 	rep.FirstBootPending = strings.TrimSpace(sec["DEFAULTS"]) != ""
 
 	for _, line := range strings.Split(sec["CRASHES"], "\n") {
@@ -675,11 +739,7 @@ printf '===CRASHES===\n'; dmesg 2>/dev/null | grep -Ei 'ath10k.*(crash|panic|fir
 	}
 
 	if !rep.IsPermanent {
-		rep.Errors = append(rep.Errors, "/overlay is not mounted. The router may still be running initramfs.")
-	}
-	if !rep.UBILayoutOK {
-		rep.Errors = append(rep.Errors, fmt.Sprintf("UBI layout incomplete or unhealthy (ubi0=mtd%d, expected_rootfs_mtd=%d, bad_pebs=%d, kernel=%v, rootfs=%v, rootfs_data=%v)",
-			ubi.mtdNum, rep.RootfsMTD, rep.BadPEBs, hasKernel, hasRootfs, hasData))
+		rep.Errors = append(rep.Errors, "Expected SquashFS /rom and a writable UBIFS /overlay on rootfs_data. The router may still be running initramfs.")
 	}
 	if rep.BadPEBs > 0 {
 		rep.Warnings = append(rep.Warnings, fmt.Sprintf("ubi0 reports bad_peb_count=%d on mtd%d (factory or worn NAND blocks; UBI handles them automatically while all volumes stay healthy).", rep.BadPEBs, ubi.mtdNum))
@@ -697,9 +757,9 @@ printf '===CRASHES===\n'; dmesg 2>/dev/null | grep -Ei 'ath10k.*(crash|panic|fir
 		rep.Warnings = append(rep.Warnings, fmt.Sprintf("wifi status reports %d radio(s) (this profile expects two radios).", len(rep.Radios)))
 	}
 
-	rep.AllHealthy = len(rep.Errors) == 0 && rep.IsPermanent && rep.UBILayoutOK && rep.MTDValid
-	emit(fmt.Sprintf("Post-install: OpenWrt=%s, permanent=%v, ubi_ok=%v, bad_pebs=%d, radios=%d, modem=%v, healthy=%v",
-		rep.OpenWrtRelease, rep.IsPermanent, rep.UBILayoutOK, rep.BadPEBs, len(rep.Radios), rep.HasModemWDM, rep.AllHealthy))
+	rep.AllHealthy = !rep.FirstBootPending && len(rep.Errors) == 0 && rep.IsPermanent && rep.UBILayoutOK && rep.MTDValid
+	emit(fmt.Sprintf("Post-install: OpenWrt=%s, permanent=%v, ubi_ok=%v, bad_pebs=%d, radios=%d, modem=%v",
+		rep.OpenWrtRelease, rep.IsPermanent, rep.UBILayoutOK, rep.BadPEBs, len(rep.Radios), rep.HasModemWDM))
 	return rep, nil
 }
 
@@ -715,8 +775,8 @@ func InstallIRQTuning(ctx context.Context, exec SSHExecutor, onLog func(string))
 	if err != nil {
 		return err
 	}
-	if !rep.IsPermanent {
-		return errors.New("refusing to install IRQ tuning: router is not running permanent OpenWrt (/overlay not mounted)")
+	if !rep.AllHealthy {
+		return errors.New("refusing to install IRQ tuning: permanent OpenWrt checks have not passed")
 	}
 	if rep.DeviceID != device.MF289F {
 		return fmt.Errorf("IRQ tuning is currently verified only for mf289f, running device is %s", rep.DeviceID)
@@ -780,8 +840,8 @@ func InstallWatchcatLTEReconnect(ctx context.Context, exec SSHExecutor, onLog fu
 	if err != nil {
 		return err
 	}
-	if !rep.IsPermanent {
-		return errors.New("refusing to install lte-reconnect.sh: router is not running permanent OpenWrt (/overlay not mounted)")
+	if !rep.AllHealthy {
+		return errors.New("refusing to install lte-reconnect.sh: permanent OpenWrt checks have not passed")
 	}
 
 	emit("Installing /usr/sbin/lte-reconnect.sh (Watchcat QMI Dual-Stack reconnect helper)...")

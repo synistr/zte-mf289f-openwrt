@@ -35,7 +35,7 @@ You do not need a custom board-2.bin or out-of-tree DTS patch for Ver.A(T2):
 | SPI-NOR | mtd4 | 0:DDRPARAMS | 0x0d0000 | 64 KiB | Do not write, back up; all 0xff on stock DE B08 |
 | SPI-NOR | mtd5 | 0:APPSBLENV | 0x0e0000 | 64 KiB | Do not write, back up; all 0xff on stock DE B08 |
 | SPI-NOR | mtd6 | 0:APPSBL | 0x0f0000 | 768 KiB | Do not write, U-Boot 2012.07; mandatory backup |
-| SPI-NOR | mtd7 | reserved1, or 0:reserved1 on OpenWrt | 0x1b0000 | 320 KiB | Do not write, back up |
+| SPI-NOR | mtd7 | 0:reserved1 | 0x1b0000 | 320 KiB | Do not write, back up |
 | SPI-NAND | mtd8 | fota-flag | 0x0000000 | 640 KiB | Back up |
 | SPI-NAND | mtd9 | 0:ART, or ART on OpenWrt | 0x00a0000 | 512 KiB | Irreplaceable Wi-Fi calibration; do not write |
 | SPI-NAND | mtd10 | mac | 0x0120000 | 512 KiB | Irreplaceable MAC addresses; do not write |
@@ -49,7 +49,7 @@ You do not need a custom board-2.bin or out-of-tree DTS patch for Ver.A(T2):
 | SPI-NAND | mtd18 | data | 0x3500000 | 25 MiB | User data |
 | SPI-NAND | mtd19 | fota | 0x4e00000 | 50 MiB | OTA staging at /etc_rw/fota, YAFFS2 |
 
-On stock Linux 3.14.77, gluebi also exposes the two UBI volumes inside mtd17 dynamically as mtd20 for kernel and mtd21 for ubi_rootfs. Both are already contained inside mtd17. The [OpenWrt device tree](https://github.com/openwrt/openwrt/blob/v24.10.8/target/linux/ipq40xx/files-6.6/arch/arm/boot/dts/qcom/qcom-ipq4019-mf289f.dts#L184-L210) gives mtd7 and mtd9 different labels while keeping their offsets and sizes unchanged.
+On stock Linux 3.14.77, gluebi also exposes the two UBI volumes inside mtd17 dynamically as mtd20 for kernel and mtd21 for ubi_rootfs. Both are already contained inside mtd17. The [OpenWrt device tree](https://github.com/openwrt/openwrt/blob/v24.10.8/target/linux/ipq40xx/files-6.6/arch/arm/boot/dts/qcom/qcom-ipq4019-mf289f.dts#L184-L210) keeps the measured DE B08 label for mtd7 and changes the mtd9 label from `0:ART` to `ART`. Both offsets and sizes stay unchanged.
 
 ## 3. Full read-only backup of mtd0 to mtd19, 130 MiB
 

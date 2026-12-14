@@ -53,7 +53,7 @@ type wizardHooks struct {
 	triggerReboot    func(context.Context, transport.Runner) error
 	waitInitramfs    func(context.Context, string, int) error
 	inspectStage2    func(context.Context, transport.Runner) (*stage2.InitramfsInspectReport, error)
-	executeStage2    func(context.Context, stage2.SSHExecutor, string) (*stage2.SysupgradeRunResult, error)
+	executeStage2    func(context.Context, stage2.SSHExecutor, *fit.SysupgradeReport) (*stage2.SysupgradeRunResult, error)
 	waitReboot       func(context.Context, string, int) error
 	waitSSH          func(context.Context, string, int) error
 	verifyPost       func(context.Context, transport.Runner) (*stage2.PostInstallReport, error)
@@ -77,6 +77,7 @@ type wizardApp struct {
 	stockClient               stockroot.Executor
 	sshClient                 stage2.SSHExecutor
 	lastProbe                 *stockroot.ProbeReport
+	lastInstall               *stage2.SysupgradeRunResult
 	usedBuildrootWiFi         bool
 	untestedFirmwareConfirmed bool
 }
@@ -149,8 +150,8 @@ func newWizardApp(opts wizardOptions, stdin io.Reader, stdout, stderr io.Writer)
 		inspectStage2: func(ctx context.Context, runner transport.Runner) (*stage2.InitramfsInspectReport, error) {
 			return stage2.InspectInitramfs(ctx, runner, func(msg string) { w.log("stage2", msg) })
 		},
-		executeStage2: func(ctx context.Context, exec stage2.SSHExecutor, imagePath string) (*stage2.SysupgradeRunResult, error) {
-			return stage2.ExecuteSysupgrade(ctx, exec, imagePath,
+		executeStage2: func(ctx context.Context, exec stage2.SSHExecutor, image *fit.SysupgradeReport) (*stage2.SysupgradeRunResult, error) {
+			return stage2.ExecuteSelectedSysupgrade(ctx, exec, image,
 				func(sent, total int64) { w.progress("Upload sysupgrade", sent, total) },
 				func(msg string) { w.log("stage2", msg) },
 			)
@@ -712,7 +713,7 @@ func (w *wizardApp) runStage1(ctx context.Context, initRep *fit.InitramfsReport,
 		))
 	}
 
-	fmt.Fprintln(w.stdout, w.tr("\nÜbergang zu Schritt 4 (ca. 60-90 Sekunden):", "\nTransition to Step 4 (about 60-90 seconds):"))
+	fmt.Fprintln(w.stdout, w.tr("\nÜbergang zu Schritt 4 (ggf. einige Minuten):", "\nTransition to Step 4 (up to several minutes):"))
 	if w.usedBuildrootWiFi {
 		fmt.Fprintf(w.stdout, w.tr(
 			"  - Verbinde diesen PC nach dem Neustart mit dem temporären Setup-WLAN (oder dem LAN-Port), sodass %s erreichbar ist.\n",
@@ -850,17 +851,18 @@ func (w *wizardApp) runStage2(ctx context.Context, sysRep *fit.SysupgradeReport,
 	if !confirmed {
 		return errors.New(w.tr("Stage 2 vor dem Flash abgebrochen", "Stage 2 aborted before flashing"))
 	}
-	result, err := w.hooks.executeStage2(ctx, w.ssh(), sysRep.Path)
+	result, err := w.hooks.executeStage2(ctx, w.ssh(), sysRep)
 	if err != nil {
 		return fmt.Errorf("stage 2: %w", err)
 	}
 	if !result.FlashInitiated {
 		return errors.New(w.tr("sysupgrade wurde nicht gestartet", "sysupgrade did not start"))
 	}
+	w.lastInstall = result
 	w.log("stage2", result.Message)
 	fmt.Fprintln(w.stdout, w.tr(
-		"\nsysupgrade läuft. Strom NICHT trennen! Warte ca. 60-90 Sekunden auf den Neustart.",
-		"\nsysupgrade is running. Do NOT unplug power. Wait about 60-90 seconds for reboot.",
+		"\nsysupgrade läuft. Strom NICHT trennen! Warte ggf. einige Minuten auf den Neustart.",
+		"\nsysupgrade is running. Do NOT unplug power. Wait up to several minutes for reboot.",
 	))
 	if w.usedBuildrootWiFi {
 		fmt.Fprintln(w.stdout, w.tr(
@@ -909,7 +911,10 @@ func (w *wizardApp) finish(ctx context.Context, justRebooted bool) error {
 	for {
 		var err error
 		report, err = w.hooks.verifyPost(ctx, w.ssh())
-		if err == nil && report.AllHealthy && (!report.FirstBootPending || autoRetries == 0) {
+		if err == nil {
+			report.CheckInstallation(w.lastInstall)
+		}
+		if err == nil && report.AllHealthy && !report.FirstBootPending {
 			break
 		}
 		if ctx.Err() != nil {
@@ -919,10 +924,10 @@ func (w *wizardApp) finish(ctx context.Context, justRebooted bool) error {
 			autoRetries--
 			if err != nil {
 				w.log("postinstall", fmt.Sprintf(w.tr("Erster Start läuft noch (%v), warte 5 Sekunden ...", "First boot still settling (%v), waiting 5 seconds ..."), err))
-			} else if report.AllHealthy && report.FirstBootPending {
+			} else if report.FirstBootPending {
 				w.log("postinstall", w.tr("Erster Start schließt Erstkonfiguration (/etc/uci-defaults) noch ab, warte 5 Sekunden ...", "First boot is still finishing initial setup (/etc/uci-defaults), waiting 5 seconds ..."))
 			} else {
-				w.log("postinstall", fmt.Sprintf(w.tr("Erster Start läuft noch (%s), warte 5 Sekunden ...", "First boot still settling (%s), waiting 5 seconds ..."), strings.Join(report.Errors, "; ")))
+				w.log("postinstall", fmt.Sprintf(w.tr("Erster Start läuft noch (%s), warte 5 Sekunden ...", "First boot still settling (%s), waiting 5 seconds ..."), strings.Join(append(report.Errors, report.Warnings...), "; ")))
 			}
 			if serr := w.hooks.sleep(ctx, 5*time.Second); serr != nil {
 				return serr
@@ -932,7 +937,7 @@ func (w *wizardApp) finish(ctx context.Context, justRebooted bool) error {
 		if err != nil {
 			w.log("postinstall", fmt.Sprintf(w.tr("Post-Install-Prüfung fehlgeschlagen: %v", "Post-install verification failed: %v"), err))
 		} else {
-			w.log("postinstall", w.tr("OpenWrt ist noch nicht gesund: ", "OpenWrt is not healthy yet: ")+strings.Join(report.Errors, "; "))
+			w.log("postinstall", w.tr("OpenWrt ist noch nicht gesund: ", "OpenWrt is not healthy yet: ")+strings.Join(append(report.Errors, report.Warnings...), "; "))
 		}
 		fmt.Fprintln(w.stdout, w.tr(
 			"Zum späteren Prüfen: mf289f-flasher wizard --from postinstall",
@@ -948,7 +953,7 @@ func (w *wizardApp) finish(ctx context.Context, justRebooted bool) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", w.tr("Post-Install-Prüfung", "post-install verification"), err)
 		}
-		return fmt.Errorf("%s: %s", w.tr("OpenWrt ist noch nicht gesund", "OpenWrt is not healthy yet"), strings.Join(report.Errors, "; "))
+		return fmt.Errorf("%s: %s", w.tr("OpenWrt ist noch nicht gesund", "OpenWrt is not healthy yet"), strings.Join(append(report.Errors, report.Warnings...), "; "))
 	}
 
 	for _, warn := range report.Warnings {

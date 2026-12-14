@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/device"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/testdata"
@@ -350,5 +351,92 @@ func TestTriggerRebootRunsSyncSynchronouslyBeforeBackgroundReboot(t *testing.T) 
 	failRunner := &captureRebootRunner{rc: 1, stdout: "sync: I/O error\n"}
 	if err := TriggerReboot(context.Background(), failRunner); err == nil || !strings.Contains(err.Error(), "sync: I/O error") {
 		t.Fatalf("expected TriggerReboot to surface nonzero exit and stdout detail, got: %v", err)
+	}
+}
+
+type delayedRelayRunner struct {
+	captureRebootRunner
+	late       bool
+	postResult chan error
+}
+
+func (r *delayedRelayRunner) Run(ctx context.Context, s string) (*transport.ShellResult, error) {
+	fields := strings.Fields(s)
+	if len(fields) < 3 {
+		return nil, fmt.Errorf("unexpected launch format")
+	}
+	url := fields[2]
+	if !strings.HasPrefix(url, "http://127.0.0.1:") {
+		return nil, fmt.Errorf("nonlocal URL")
+	}
+	base := strings.TrimSuffix(url, "/run_stage1.sh")
+	ack, err := http.Post(base+"/report", "text/plain", strings.NewReader("preflight in progress"))
+	if err != nil {
+		return nil, err
+	}
+	ack.Body.Close()
+	post := func() {
+		resp, e := http.Post(base+"/done?rc=0", "text/plain", strings.NewReader("PREFLIGHT_OK: local fixture\n"))
+		if e != nil {
+			r.postResult <- fmt.Errorf("post failed")
+			return
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 200 {
+			r.postResult <- fmt.Errorf("HTTP %d", resp.StatusCode)
+			return
+		}
+		r.postResult <- nil
+	}
+	if r.late {
+		time.AfterFunc(100*time.Millisecond, post)
+	} else {
+		post()
+	}
+	return nil, io.ErrUnexpectedEOF
+}
+
+func TestRelayCompletionAroundEOF(t *testing.T) {
+	p, d := buildTestInitramfsFile(t, "ARM OpenWrt Linux-6.6.144", "sha1", false)
+	for _, late := range []bool{false, true} {
+		t.Run(fmt.Sprintf("late=%v", late), func(t *testing.T) {
+			r := &delayedRelayRunner{late: late, postResult: make(chan error, 1)}
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			out, err := RunRelay(ctx, r, "127.0.0.1", "127.0.0.1", ModePreflight, p, d, nil)
+			select {
+			case postErr := <-r.postResult:
+				if postErr != nil || err != nil || out == nil || out.Status != StatusPreflightOK {
+					t.Errorf("missing preflight acknowledgement, callback=%v, run=%v", postErr, err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("no local callback")
+			}
+		})
+	}
+}
+
+type disconnectedRunner struct{ captureRebootRunner }
+
+func (*disconnectedRunner) Run(context.Context, string) (*transport.ShellResult, error) {
+	return nil, fmt.Errorf("synthetic: TCP connection refused")
+}
+
+func TestRebootRequiresAcknowledgement(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		runner  transport.Runner
+		wantErr bool
+	}{
+		{"connection_refused", &disconnectedRunner{}, true},
+		{"missing_marker", &captureRebootRunner{}, true},
+		{"sync_error", &captureRebootRunner{rc: 1, stderr: "sync error"}, true},
+		{"scheduled", &captureRebootRunner{stdout: "REBOOT_SCHEDULED\n"}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if err := TriggerReboot(t.Context(), c.runner); (err != nil) != c.wantErr {
+				t.Errorf("want error=%t, got %v", c.wantErr, err)
+			}
+		})
 	}
 }

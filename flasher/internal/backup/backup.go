@@ -114,12 +114,15 @@ func ValidateMTDTable(entries map[string]MTDEntry, profile device.Profile, allow
 			return fmt.Errorf("missing %s (%s) in /proc/mtd", spec.MTD, spec.ExpectedName)
 		}
 		allowAlias := allowOpenWrtNames && spec.OpenWrtName != ""
-		nameOK := e.Name == spec.ExpectedName || (allowAlias && e.Name == spec.OpenWrtName)
+		nameOK := e.Name == spec.ExpectedName || (spec.AlternateName != "" && e.Name == spec.AlternateName) || (allowAlias && e.Name == spec.OpenWrtName)
 		if !nameOK {
 			if profile.ID == device.MF289F && spec.Index == 9 && e.Name == "rootfs" {
 				return fmt.Errorf("ABORT: mtd9 is %q (looks like ZTE MF286D, NOT MF289F where mtd9 is 0:ART!)", e.Name)
 			}
 			expected := strconv.Quote(spec.ExpectedName)
+			if spec.AlternateName != "" {
+				expected += " or " + strconv.Quote(spec.AlternateName)
+			}
 			if allowAlias {
 				expected += " or " + strconv.Quote(spec.OpenWrtName)
 			}
@@ -229,7 +232,7 @@ func prepareBackupDestination(dir string, profile device.Profile) (*Manifest, er
 		if err != nil {
 			return nil, err
 		}
-		if size != spec.ExpectedSize || md5sum != rec.MD5 || sha != rec.SHA256 {
+		if size != spec.ExpectedSize || md5sum != rec.MD5 || sha != rec.SHA256 || (rec.OnDeviceMD5 != "" && !strings.EqualFold(rec.OnDeviceMD5, md5sum)) {
 			return nil, fmt.Errorf("existing %s differs from manifest.json, use a fresh directory", path)
 		}
 	}
@@ -531,9 +534,9 @@ func verifyExistingBackupDirForProfile(dir string, m *Manifest, profile device.P
 		if prev.SHA256 != "" && prev.SHA256 != fSHA {
 			return nil, fmt.Errorf("%s SHA256 mismatch vs manifest.json", spec.File)
 		}
-		onDev := fMD5
-		if prev.OnDeviceMD5 != "" {
-			onDev = prev.OnDeviceMD5
+		// Offline verification cannot supply a missing on-device measurement.
+		if prev.OnDeviceMD5 != "" && !strings.EqualFold(prev.OnDeviceMD5, fMD5) {
+			return nil, fmt.Errorf("%s MD5 mismatch vs on-device measurement", spec.File)
 		}
 		m.Partitions[spec.MTD] = PartitionRecord{
 			File:        spec.File,
@@ -544,7 +547,7 @@ func verifyExistingBackupDirForProfile(dir string, m *Manifest, profile device.P
 			OOBIncluded: false,
 			Size:        sz,
 			MD5:         fMD5,
-			OnDeviceMD5: onDev,
+			OnDeviceMD5: prev.OnDeviceMD5,
 			SHA256:      fSHA,
 			Verified:    true,
 		}
@@ -974,6 +977,18 @@ func (s *RelayBackupSession) Close() error {
 	return nil
 }
 
+// Keep each permitted label tied to the complete, exact stock partition row.
+func stockRowCheck(spec PartitionSpec) string {
+	check := func(name string) string {
+		return fmt.Sprintf("grep -q '^mtd%d: %08x %08x \"%s\"$' /proc/mtd", spec.Index, spec.ExpectedSize, spec.EraseSize, name)
+	}
+	cmd := check(spec.ExpectedName)
+	if spec.AlternateName != "" {
+		cmd += " || " + check(spec.AlternateName)
+	}
+	return cmd
+}
+
 func buildRelayPreflightCmd(profile device.Profile) string {
 	var b strings.Builder
 	b.WriteString("set -eu\n")
@@ -982,8 +997,8 @@ func buildRelayPreflightCmd(profile device.Profile) string {
 	b.WriteString("  which \"$tool\" >/dev/null 2>&1 || { printf 'FAIL: missing required tool: %s\\n' \"$tool\"; exit 14; }\n")
 	b.WriteString("done\n")
 	for _, spec := range profile.Partitions {
-		b.WriteString(fmt.Sprintf("grep -q '^mtd%d: %08x %08x \"%s\"$' /proc/mtd || { printf 'FAIL: %s layout mismatch\\n'; exit 13; }\n",
-			spec.Index, spec.ExpectedSize, spec.EraseSize, spec.ExpectedName, spec.MTD))
+		b.WriteString(fmt.Sprintf("%s || { printf 'FAIL: %s layout mismatch\\n'; exit 13; }\n",
+			stockRowCheck(spec), spec.MTD))
 	}
 	b.WriteString("UBI0_MTD=$(cat /sys/class/ubi/ubi0/mtd_num 2>/dev/null || echo unknown)\n")
 	b.WriteString(fmt.Sprintf("[ \"$UBI0_MTD\" = %s ] || { printf 'FAIL: ubi0 is attached to mtd%%s, expected mtd%s\\n' \"$UBI0_MTD\"; exit 26; }\n",
@@ -1023,8 +1038,8 @@ func buildRelayBackupScript(profile device.Profile, uploadBase, reportURL string
 	b.WriteString("  which \"$tool\" >/dev/null 2>&1 || { report \"FAIL: missing required tool: ${tool}\"; exit 14; }\n")
 	b.WriteString("done\n")
 	for _, spec := range profile.Partitions {
-		b.WriteString(fmt.Sprintf("grep -q '^mtd%d: %08x %08x \"%s\"$' /proc/mtd || { report 'FAIL: %s layout mismatch'; exit 13; }\n",
-			spec.Index, spec.ExpectedSize, spec.EraseSize, spec.ExpectedName, spec.MTD))
+		b.WriteString(fmt.Sprintf("%s || { report 'FAIL: %s layout mismatch'; exit 13; }\n",
+			stockRowCheck(spec), spec.MTD))
 	}
 	b.WriteString("UBI0_MTD=$(cat /sys/class/ubi/ubi0/mtd_num 2>/dev/null || echo unknown)\n")
 	b.WriteString(fmt.Sprintf("[ \"$UBI0_MTD\" = %s ] || { report \"FAIL: ubi0 is attached to mtd${UBI0_MTD}, expected mtd%s\"; exit 26; }\n", transport.ShellQuote(strconv.Itoa(profile.RootfsMTD)), strconv.Itoa(profile.RootfsMTD)))

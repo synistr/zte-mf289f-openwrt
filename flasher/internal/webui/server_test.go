@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/md5"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -292,7 +293,7 @@ func (f *fakeStockExec) Run(ctx context.Context, cmd string) (*transport.ShellRe
 		return &transport.ShellResult{ExitCode: 0, Stdout: f.mtdOut}, nil
 	}
 	if strings.Contains(cmd, "reboot") {
-		return &transport.ShellResult{}, nil
+		return &transport.ShellResult{Stdout: "REBOOT_SCHEDULED\n"}, nil
 	}
 	return &transport.ShellResult{ExitCode: f.stageRC, Stdout: f.stageOut}, nil
 }
@@ -409,7 +410,7 @@ func (f *fakeStage2Exec) UploadFile(ctx context.Context, localPath, remotePath s
 	}
 	f.uploaded[remotePath] = b
 	m := md5.Sum(b)
-	return int64(len(b)), hex.EncodeToString(m[:]), "", nil
+	return int64(len(b)), hex.EncodeToString(m[:]), fmt.Sprintf("%x", sha256.Sum256(b)), nil
 }
 func (f *fakeStage2Exec) UploadBytes(ctx context.Context, data []byte, remotePath string) (int64, string, string, error) {
 	f.uploaded[remotePath] = append([]byte(nil), data...)
@@ -419,7 +420,7 @@ func (f *fakeStage2Exec) UploadBytes(ctx context.Context, data []byte, remotePat
 func (f *fakeStage2Exec) Run(ctx context.Context, cmd string) (*transport.ShellResult, error) {
 	mounts := "rootfs / rootfs rw 0 0\n"
 	if f.permanent {
-		mounts = "/dev/ubi0_2 /overlay ubifs rw 0 0\n"
+		mounts = "/dev/root /rom squashfs ro 0 0\n/dev/ubi0_2 /overlay ubifs rw 0 0\n"
 	}
 	switch {
 	case strings.Contains(cmd, "===RADIOS==="):
@@ -428,7 +429,7 @@ func (f *fakeStage2Exec) Run(ctx context.Context, cmd string) (*transport.ShellR
 	case strings.Contains(cmd, "===OVERLAY==="):
 		f.postCalls++
 		defaultsOut := ""
-		tuningOut := "flow=1\nirq=1\n"
+		tuningOut := "flow=1\nirq=1\nsteering=2\nusb=2\nath0=4\nath1=8\nwwan0=d\nphy1-ap0=7\n"
 		if f.pendingDefaultsCalls > 0 && f.postCalls <= f.pendingDefaultsCalls {
 			defaultsOut = "99-asu-defaults\n"
 			tuningOut = "flow=0\nirq=0\n"
@@ -516,10 +517,18 @@ func TestEndToEndStage2AndPostInstallAPI(t *testing.T) {
 		t.Fatalf("expected Stage2FlashReady=true, got: %+v", snap.Gates)
 	}
 
+	// A browser tab confirming an earlier selection cannot approve this image.
+	rec = doAuthedJSON(t, srv, http.MethodPost, "/api/stage2/flash", map[string]any{
+		"confirm": true, "image_sha256": strings.Repeat("0", 64),
+	})
+	if rec.Code != http.StatusPreconditionFailed || !st.Snapshot().Gates.Stage2FlashReady {
+		t.Fatal("stale confirmation must be rejected before starting a task")
+	}
 	// Stage 2 flash
 	rec = doAuthedJSON(t, srv, http.MethodPost, "/api/stage2/flash", map[string]any{
-		"host":    "192.168.1.1",
-		"confirm": true,
+		"image_sha256": snap.Sysupgrade.SHA256,
+		"host":         "192.168.1.1",
+		"confirm":      true,
 	})
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("stage2 flash failed: %d %s", rec.Code, rec.Body.String())
@@ -529,18 +538,12 @@ func TestEndToEndStage2AndPostInstallAPI(t *testing.T) {
 		t.Fatalf("expected cleanup, a successful test and install start, got: %+v", r)
 	}
 
-	// A repeated submission after reboot must fail the fresh inspection and
-	// must not keep reporting the previous installation as started.
+	// Every attempt consumes the inspection. A second request must not start
+	// another task or discard the identity of the first handoff.
 	fake.permanent = true
-	rec = doAuthedJSON(t, srv, http.MethodPost, "/api/stage2/flash", map[string]any{
-		"host": "192.168.1.1", "confirm": true,
-	})
-	if rec.Code != http.StatusAccepted {
-		t.Fatalf("stage2 retry request failed: %d %s", rec.Code, rec.Body.String())
-	}
-	snap = waitIdle(t, st)
-	if snap.Stage2Result != nil || !strings.Contains(snap.LastError, "permanent OpenWrt") {
-		t.Fatalf("stale Stage 2 status after failed preflight: %+v, error=%q", snap.Stage2Result, snap.LastError)
+	rec = doAuthedJSON(t, srv, http.MethodPost, "/api/stage2/flash", map[string]any{"host": "192.168.1.1", "confirm": true})
+	if rec.Code != http.StatusPreconditionFailed || st.Snapshot().Gates.Stage2FlashReady || st.Snapshot().Stage2Result != snap.Stage2Result {
+		t.Fatalf("repeated install without inspection, HTTP %d", rec.Code)
 	}
 
 	// Verify permanent OpenWrt (including settling while /etc/uci-defaults is still running).

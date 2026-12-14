@@ -25,6 +25,7 @@ var rootfsCriticalFiles = []string{
 }
 
 type rootFSAudit struct {
+	Release        string
 	PackageManager string
 	PackageCount   int
 	Packages       []string
@@ -148,7 +149,22 @@ func auditRootFS(root []byte, profile device.Profile) (*rootFSAudit, error) {
 		verified = append(verified, path)
 	}
 
+	const releaseFile = "etc/openwrt_release"
+	info, err := sqfs.Stat(releaseFile)
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > 16384 {
+		return nil, fmt.Errorf("missing or invalid %s", releaseFile)
+	}
+	raw, err := sqfs.ReadFile(releaseFile)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", releaseFile, err)
+	}
+	release, _, _, _ := ParseOpenWrtRelease(string(raw))
+	if release == "" {
+		return nil, fmt.Errorf("missing DISTRIB_RELEASE in %s", releaseFile)
+	}
+	verified = append(verified, releaseFile)
 	return &rootFSAudit{
+		Release:        release,
 		PackageManager: manager,
 		PackageCount:   len(packages),
 		Packages:       packageNames,
@@ -182,4 +198,26 @@ func packageRequirementMet(packages map[string]bool, requirement packageRequirem
 		}
 	}
 	return false
+}
+
+// ParseOpenWrtRelease reads OpenWrt metadata without evaluating shell expressions.
+func ParseOpenWrtRelease(text string) (release, rev, target, taints string) {
+	for _, raw := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+		key, value, found := strings.Cut(strings.TrimSpace(raw), "=")
+		if !found {
+			continue
+		}
+		val := strings.Trim(value, `"'`)
+		switch key {
+		case "DISTRIB_RELEASE":
+			release = val
+		case "DISTRIB_REVISION":
+			rev = val
+		case "DISTRIB_TARGET":
+			target = val
+		case "DISTRIB_TAINTS":
+			taints = val
+		}
+	}
+	return
 }

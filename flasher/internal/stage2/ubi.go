@@ -98,6 +98,17 @@ func (s ubiState) hasStockRootfs() bool {
 // Stage 1 leaves kernel and ubi_rootfs. A retry after successful cleanup has
 // only kernel. Never remove additional volumes (including ubi_rootfs_data).
 func (s ubiState) checkStage2Layout(rootfsMTD int) error {
+	return s.checkLayout(rootfsMTD, []string{"kernel", "ubi_rootfs"})
+}
+
+func (s ubiState) checkPermanentLayout(rootfsMTD int) error {
+	if len(s.vols) != 3 {
+		return fmt.Errorf("expected exactly kernel, rootfs and rootfs_data, got %d volumes", len(s.vols))
+	}
+	return s.checkLayout(rootfsMTD, []string{"kernel", "rootfs", "rootfs_data"})
+}
+
+func (s ubiState) checkLayout(rootfsMTD int, expected []string) error {
 	switch {
 	case s.mtdNum != rootfsMTD:
 		return fmt.Errorf("ubi0 is attached to mtd%d (expected mtd%d)", s.mtdNum, rootfsMTD)
@@ -112,13 +123,12 @@ func (s ubiState) checkStage2Layout(rootfsMTD int) error {
 	case len(s.vols) == 0:
 		return fmt.Errorf("missing ubi0_0 kernel volume")
 	}
-	expected := [...]string{"kernel", "ubi_rootfs"}
 	for i, v := range s.vols {
 		if i >= len(expected) || v.Device != fmt.Sprintf("ubi0_%d", i) || v.Name != expected[i] {
-			return fmt.Errorf("unexpected UBI volume %s (%q), expected kernel and optional stock ubi_rootfs only", v.Device, v.Name)
+			return fmt.Errorf("unexpected UBI volume %s (%q), expected %v in order", v.Device, v.Name, expected)
 		}
-		if v.ReservedEBs <= 0 || v.Corrupted != 0 || v.UpdMarker != 0 {
-			return fmt.Errorf("unhealthy %s volume (LEBs=%d, corrupted=%d, upd_marker=%d)", v.Name, v.ReservedEBs, v.Corrupted, v.UpdMarker)
+		if v.ReservedEBs <= 0 || v.DataBytes <= 0 || v.DataBytes > v.ReservedEBs*s.ebSize || v.Corrupted != 0 || v.UpdMarker != 0 {
+			return fmt.Errorf("unhealthy %s volume (LEBs=%d, bytes=%d, corrupted=%d, upd_marker=%d)", v.Name, v.ReservedEBs, v.DataBytes, v.Corrupted, v.UpdMarker)
 		}
 	}
 	return nil

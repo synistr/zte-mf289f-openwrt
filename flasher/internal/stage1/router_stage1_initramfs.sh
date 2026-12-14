@@ -67,6 +67,9 @@ done
 # --- 1. Hardware & exact MTD guards ---
 check_mtd() {
 	idx="$1"; size="$2"; erase="$3"; name="$4"
+	if [ -n "${5:-}" ] && grep -q "^mtd${idx}: ${size} ${erase} \"$5\"$" /proc/mtd; then
+		return 0
+	fi
 	grep -q "^mtd${idx}: ${size} ${erase} \"${name}\"$" /proc/mtd || {
 		echo "FAIL: mtd${idx} layout mismatch (expected ${size}/${erase} '${name}')" >&2
 		exit 13
@@ -83,7 +86,7 @@ case "$PROFILE" in
 		check_mtd 4 00010000 00010000 "0:DDRPARAMS"
 		check_mtd 5 00010000 00010000 "0:APPSBLENV"
 		check_mtd 6 000c0000 00010000 "0:APPSBL"
-		check_mtd 7 00050000 00010000 "reserved1"
+		check_mtd 7 00050000 00010000 "0:reserved1" "reserved1"
 		check_mtd 8 000a0000 00020000 "fota-flag"
 		check_mtd 9 00080000 00020000 "0:ART"
 		check_mtd 10 00080000 00020000 "mac"
@@ -160,9 +163,11 @@ fi
 V0_NAME="$(cat /sys/class/ubi/ubi0_0/name)"
 V0_LEBS="$(cat /sys/class/ubi/ubi0_0/reserved_ebs)"
 V0_CORR="$(cat /sys/class/ubi/ubi0_0/corrupted)"
+V0_UPD="$(cat /sys/class/ubi/ubi0_0/upd_marker 2>/dev/null || echo 1)"
 V1_NAME="$(cat /sys/class/ubi/ubi0_1/name)"
 V1_LEBS="$(cat /sys/class/ubi/ubi0_1/reserved_ebs)"
 V1_CORR="$(cat /sys/class/ubi/ubi0_1/corrupted)"
+V1_UPD="$(cat /sys/class/ubi/ubi0_1/upd_marker 2>/dev/null || echo 1)"
 AVAIL_LEBS="$(cat /sys/class/ubi/ubi0/avail_eraseblocks)"
 VOLUME_COUNT="$(cat /sys/class/ubi/ubi0/volumes_count)"
 
@@ -171,6 +176,11 @@ VOLUME_COUNT="$(cat /sys/class/ubi/ubi0/volumes_count)"
 [ "$V0_CORR" = "0" ] || { echo "FAIL: ubi0_0 corrupted=$V0_CORR" >&2; exit 20; }
 [ "$V1_NAME" = "ubi_rootfs" ] || { echo "FAIL: ubi0_1 name=$V1_NAME (expected ubi_rootfs)" >&2; exit 21; }
 [ "$V1_CORR" = "0" ] || { echo "FAIL: ubi0_1 corrupted=$V1_CORR" >&2; exit 22; }
+
+[ "$V0_UPD" = "0" ] && [ "$V1_UPD" = "0" ] || {
+	echo "FAIL: UBI update in progress or unreadable (kernel=$V0_UPD ubi_rootfs=$V1_UPD)" >&2
+	exit 30
+}
 
 NEED_LEBS="$(( (IMG_SZ + EXPECTED_LEB_SIZE - 1) / EXPECTED_LEB_SIZE ))"
 TOTAL_FOR_KERNEL="$(( V0_LEBS + AVAIL_LEBS ))"
@@ -198,6 +208,14 @@ STOCK_FIT_HEX="$(head -c 4 /dev/ubi0_0 | hexdump -v -e '1/1 "%02x"')"
 TMP_AVAIL_KB="$(df -k /tmp | awk 'NR==2 {print $4}')"
 [ "$TMP_AVAIL_KB" -ge 20000 ] || { echo "FAIL: /tmp free ${TMP_AVAIL_KB} KiB < 20000 KiB" >&2; exit 25; }
 
+# A second run in the same boot could back up the newly written initramfs.
+BACKUP="/tmp/stock_kernel_backup.bin"
+backup_exists() {
+	echo "FAIL: previous Stage 1 RAM backup exists or could not be created exclusively. Preserve it and inspect the previous result before proceeding." >&2
+	exit 35
+}
+[ ! -e "$BACKUP" ] || backup_exists
+
 echo "PREFLIGHT_OK: device=${PROFILE} art=mtd${ART_MTD} mac=mtd${MAC_MTD} rootfs=mtd${ROOTFS_MTD}(ubi0) stock_fit=${STOCK_FIT_HEX} volumes=${VOLUME_COUNT} ubi0_0=kernel(${V0_LEBS} LEBs) ubi0_1=ubi_rootfs(${V1_LEBS} LEBs) avail=${AVAIL_LEBS} LEBs need=${NEED_LEBS} LEBs bad_pebs=${BAD_PEBS} tmp_free=${TMP_AVAIL_KB}KiB"
 
 if [ "$MODE" = "preflight" ]; then
@@ -206,7 +224,6 @@ if [ "$MODE" = "preflight" ]; then
 fi
 
 # --- 4. Execute Stage 1: RAM backup -> verify backup -> resize ubi0_0 -> write -> MD5 read-back -> auto-rollback ---
-BACKUP="/tmp/stock_kernel_backup.bin"
 ORIG_BYTES="$(cat /sys/class/ubi/ubi0_0/data_bytes)"
 [ -n "$ORIG_BYTES" ] && [ "$ORIG_BYTES" -gt 0 ] 2>/dev/null || {
 	echo "FAIL: invalid stock ubi0_0 data_bytes='${ORIG_BYTES}'" >&2
@@ -214,7 +231,8 @@ ORIG_BYTES="$(cat /sys/class/ubi/ubi0_0/data_bytes)"
 }
 
 echo "Backing up stock ubi0_0 (${V0_LEBS} LEBs, ${ORIG_BYTES} bytes) to ${BACKUP}..."
-head -c "$ORIG_BYTES" /dev/ubi0_0 > "$BACKUP"
+# POSIX noclobber also protects concurrent invocations between the check and open.
+(umask 077; set -C; head -c "$ORIG_BYTES" /dev/ubi0_0 > "$BACKUP") || backup_exists
 BAK_SZ="$(wc -c < "$BACKUP" | tr -d '[:space:]')"
 BAK_FIT="$(head -c 4 "$BACKUP" | hexdump -v -e '1/1 "%02x"')"
 [ "$BAK_SZ" = "$ORIG_BYTES" ] && [ "$BAK_FIT" = "d00dfeed" ] || {
@@ -248,8 +266,9 @@ rollback_stock_kernel() {
 			RB_V1_NAME="$(cat /sys/class/ubi/ubi0_1/name 2>/dev/null || true)"
 			RB_V1_LEBS="$(cat /sys/class/ubi/ubi0_1/reserved_ebs 2>/dev/null || true)"
 			RB_V1_CORR="$(cat /sys/class/ubi/ubi0_1/corrupted 2>/dev/null || true)"
-			echo "Rollback attempt ${rb_attempt}: kernel_LEBs=${RB_LEBS:-unknown}/${V0_LEBS} upd_marker=${RB_UPD} corrupted=${RB_CORR} md5=${REST_MD5} (expected ${BAK_MD5}); volumes=${RB_VOLUMES:-unknown}/2 ubi_rootfs=${RB_V1_NAME:-unknown} LEBs=${RB_V1_LEBS:-unknown}/${V1_LEBS} corrupted=${RB_V1_CORR:-unknown}" >&2
-			if [ "$RB_UPD" = "0" ] && [ "$RB_CORR" = "0" ] && [ "$REST_MD5" = "$BAK_MD5" ] && [ "$RB_VOLUMES" = "2" ] && [ "$RB_V1_NAME" = "ubi_rootfs" ] && [ "$RB_V1_LEBS" = "$V1_LEBS" ] && [ "$RB_V1_CORR" = "0" ] && sync; then
+			RB_V1_UPD="$(cat /sys/class/ubi/ubi0_1/upd_marker 2>/dev/null || true)"
+			echo "Rollback attempt ${rb_attempt}: kernel_LEBs=${RB_LEBS:-unknown}/${V0_LEBS} upd_marker=${RB_UPD} corrupted=${RB_CORR} md5=${REST_MD5} (expected ${BAK_MD5}); volumes=${RB_VOLUMES:-unknown}/2 ubi_rootfs=${RB_V1_NAME:-unknown} LEBs=${RB_V1_LEBS:-unknown}/${V1_LEBS} corrupted=${RB_V1_CORR:-unknown} upd_marker=${RB_V1_UPD:-unknown}" >&2
+			if [ "$RB_UPD" = "0" ] && [ "$RB_CORR" = "0" ] && [ "$REST_MD5" = "$BAK_MD5" ] && [ "$RB_VOLUMES" = "2" ] && [ "$RB_V1_NAME" = "ubi_rootfs" ] && [ "$RB_V1_LEBS" = "$V1_LEBS" ] && [ "$RB_V1_UPD" = "0" ] && [ "$RB_V1_CORR" = "0" ] && sync; then
 				RB_OK=1
 				break
 			fi
@@ -292,9 +311,10 @@ fi
 V1_NAME_POST="$(cat /sys/class/ubi/ubi0_1/name 2>/dev/null || true)"
 V1_LEBS_POST="$(cat /sys/class/ubi/ubi0_1/reserved_ebs 2>/dev/null || true)"
 V1_CORR_POST="$(cat /sys/class/ubi/ubi0_1/corrupted 2>/dev/null || true)"
+V1_UPD_POST="$(cat /sys/class/ubi/ubi0_1/upd_marker 2>/dev/null || true)"
 VOLUME_COUNT_POST="$(cat /sys/class/ubi/ubi0/volumes_count 2>/dev/null || true)"
-[ "$VOLUME_COUNT_POST" = "2" ] && [ "$V1_NAME_POST" = "ubi_rootfs" ] && [ "$V1_LEBS_POST" = "$V1_LEBS" ] && [ "$V1_CORR_POST" = "0" ] || {
-	echo "CRITICAL: initramfs write verified, but untouched UBI state changed: volumes=${VOLUME_COUNT_POST:-unknown}/2 ubi0_1_name=${V1_NAME_POST:-unknown} LEBs=${V1_LEBS_POST:-unknown}/${V1_LEBS} corrupted=${V1_CORR_POST:-unknown}. Do not reboot or restore the stock kernel; keep this shell open and inspect UBI." >&2
+[ "$VOLUME_COUNT_POST" = "2" ] && [ "$V1_NAME_POST" = "ubi_rootfs" ] && [ "$V1_LEBS_POST" = "$V1_LEBS" ] && [ "$V1_UPD_POST" = "0" ] && [ "$V1_CORR_POST" = "0" ] || {
+	echo "CRITICAL: initramfs write verified, but untouched UBI state changed: volumes=${VOLUME_COUNT_POST:-unknown}/2 ubi0_1_name=${V1_NAME_POST:-unknown} LEBs=${V1_LEBS_POST:-unknown}/${V1_LEBS} corrupted=${V1_CORR_POST:-unknown} upd_marker=${V1_UPD_POST:-unknown}. Do not reboot or restore the stock kernel; keep this shell open and inspect UBI." >&2
 	exit 33
 }
 
@@ -304,4 +324,4 @@ if ! sync; then
 fi
 ubinfo -a || echo "WARN: ubinfo -a diagnostic failed after all strict UBI checks passed." >&2
 echo "STAGE1_VERIFIED_OK: ubi0_0=kernel(${NEW_LEBS} LEBs) md5=${EXPECTED_MD5}"
-echo "Next step: run 'sync && reboot', wait 60-90s, then connect via Ethernet LAN port to ssh root@192.168.1.1"
+echo "Next step: run 'sync && reboot', allow several minutes, then connect via Ethernet LAN port to ssh root@192.168.1.1"

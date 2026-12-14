@@ -834,7 +834,7 @@ func cmdStage2(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	res, err := stage2.ExecuteSysupgrade(ctx, exec, *imagePath,
+	res, err := stage2.ExecuteSelectedSysupgrade(ctx, exec, image,
 		func(sent, total int64) {
 			if total > 0 && sent == total {
 				fmt.Fprintf(stderr, trLang(lang,
@@ -857,8 +857,8 @@ func cmdStage2(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	fmt.Fprintln(stdout, trLang(lang,
-		"STAGE2_SYSUPGRADE_STARTED. Strom NICHT trennen! 60-90 Sekunden warten, danach mit 'mf289f-flasher wizard --from postinstall' prüfen.",
-		"STAGE2_SYSUPGRADE_STARTED. Do NOT unplug power! Wait 60-90 seconds, then verify with 'mf289f-flasher wizard --from postinstall'."))
+		"STAGE2_SYSUPGRADE_STARTED. Strom NICHT trennen! Einige Minuten warten, danach mit 'mf289f-flasher wizard --from postinstall' prüfen.",
+		"STAGE2_SYSUPGRADE_STARTED. Do NOT unplug power! Allow several minutes, then verify with 'mf289f-flasher wizard --from postinstall'."))
 	return 0
 }
 

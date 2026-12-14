@@ -377,6 +377,7 @@ func (s *Server) handleDownloadSysupgrade(w http.ResponseWriter, r *http.Request
 		}
 		s.State.mu.Lock()
 		s.State.sysupgrade = rep
+		s.State.stage2Inspect = nil
 		s.State.mu.Unlock()
 		s.State.Log("ok", "images", fmt.Sprintf(tr(en, "Offizielles OpenWrt %s sysupgrade bereit: %s, Headroom %.2f MiB, md5=%s", "Official OpenWrt %s sysupgrade ready: %s, headroom %.2f MiB, md5=%s"), ver, filepath.Base(rep.Path), float64(rep.HeadroomBytes)/1048576.0, rep.MD5))
 		s.State.finishTask(nil)
@@ -436,6 +437,7 @@ func (s *Server) handleBuildASU(w http.ResponseWriter, r *http.Request) {
 		}
 		s.State.mu.Lock()
 		s.State.sysupgrade = rep
+		s.State.stage2Inspect = nil
 		s.State.mu.Unlock()
 		s.State.Log("ok", "images", fmt.Sprintf(tr(en, "Custom OpenWrt %s sysupgrade gebaut & verifiziert: %s, Headroom %.2f MiB", "Custom OpenWrt %s sysupgrade built & verified: %s, headroom %.2f MiB"), ver, filepath.Base(rep.Path), float64(rep.HeadroomBytes)/1048576.0))
 		s.State.finishTask(nil)
@@ -597,6 +599,7 @@ func (s *Server) verifyAndStoreImage(w http.ResponseWriter, en bool, kind, path,
 		}
 		s.State.mu.Lock()
 		s.State.sysupgrade = rep
+		s.State.stage2Inspect = nil
 		s.State.savePersistedLocked()
 		s.State.mu.Unlock()
 		s.State.Log("ok", "images", fmt.Sprintf(tr(en,
@@ -1113,11 +1116,40 @@ func (s *Server) checkStage1Gate(en bool, mode, selected string, confirmed bool)
 	s.State.mu.Lock()
 	defer s.State.mu.Unlock()
 
+	return s.checkStage1GateLocked(en, mode, selected, confirmed)
+}
+
+// Reserve the attempt and revoke stale permissions before exposing a command or starting I/O.
+func (s *Server) beginStage1(en bool, mode, selected string, confirmed bool, via string) (*fit.InitramfsReport, context.Context, uint64, error) {
+	st := s.State
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	image, err := s.checkStage1GateLocked(en, mode, selected, confirmed)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	if st.busy || (st.stage1Relay != nil && !st.stage1Relay.Snapshot().Done) {
+		return nil, nil, 0, errors.New("another operation is in progress")
+	}
+	st.stage1Attempt++
+	st.stage1Preflight = nil
+	st.stage1Execute = nil
+	st.stage2Inspect = nil
+	st.stage2Result = nil
+	st.postInstall = nil
+	if err := st.savePersistedLocked(); err != nil {
+		return nil, nil, 0, fmt.Errorf("cannot save Stage 1 state: %w", err)
+	}
+	ctx, err := st.startTaskLocked("Stage 1 "+mode+" via "+via, mode == stage1.ModePreflight)
+	return image, ctx, st.stage1Attempt, err
+}
+
+func (s *Server) checkStage1GateLocked(en bool, mode, selected string, confirmed bool) (*fit.InitramfsReport, error) {
 	gates := s.State.computeGatesLocked()
 	if gates.CriticalRollbackHold {
 		return nil, errors.New(tr(en,
-			"Kritische Sperre aktiv: Der letzte Stage-1-Rollback ist mit Exit 32 fehlgeschlagen. Router nicht neu starten und zuerst manuell /tmp/stock_kernel_backup.bin in /dev/ubi0_0 wiederherstellen.",
-			"Critical hold active: the last Stage 1 rollback failed with exit 32. Do not reboot and manually restore /tmp/stock_kernel_backup.bin to /dev/ubi0_0 first.",
+			"Kritischer Stage-1-Zustand. Router nicht neu starten. Zuerst das letzte Ergebnis und den UBI-Zustand prüfen.",
+			"Critical Stage 1 hold. Do not reboot. Check the last result and UBI state first.",
 		))
 	}
 	if s.State.initramfs == nil {
@@ -1166,10 +1198,19 @@ func (s *Server) checkStage1Gate(en bool, mode, selected string, confirmed bool)
 }
 
 func (s *Server) recordStage1Result(res *stage1.Result) {
+	s.recordStage1Attempt(res, 0)
+}
+
+func (s *Server) recordStage1Attempt(res *stage1.Result, attempt uint64) {
 	s.State.mu.Lock()
+	if attempt != 0 && s.State.stage1Attempt != attempt {
+		s.State.mu.Unlock()
+		return
+	}
 	if res.Mode == stage1.ModePreflight {
 		s.State.stage1Preflight = res
 	} else {
+		s.State.stage1Preflight = nil
 		s.State.stage1Execute = res
 	}
 	s.State.savePersistedLocked()
@@ -1195,15 +1236,9 @@ func (s *Server) handleStage1AutoRun(w http.ResponseWriter, r *http.Request) {
 	if req.Mode == "" {
 		req.Mode = stage1.ModePreflight
 	}
-	image, err := s.checkStage1Gate(en, req.Mode, req.DeviceID, req.Confirm || req.ConfirmNoUART)
+	image, ctx, _, err := s.beginStage1(en, req.Mode, req.DeviceID, req.Confirm || req.ConfirmNoUART, "chkSvr")
 	if err != nil {
 		writeJSONError(w, http.StatusPreconditionFailed, err.Error())
-		return
-	}
-	canCancel := req.Mode == stage1.ModePreflight
-	ctx, err := s.State.startTask("Stage 1 "+req.Mode+" via chkSvr", canCancel)
-	if err != nil {
-		writeJSONError(w, http.StatusConflict, err.Error())
 		return
 	}
 	s.State.broadcastState()
@@ -1273,6 +1308,28 @@ type stage1AutoRebootReq struct {
 	ConfirmReboot bool `json:"confirm_reboot"`
 }
 
+// Reserve the task while checking the result, so a new attempt cannot
+// invalidate a reboot approval between the check and the request.
+func (s *Server) beginStage1Reboot(w http.ResponseWriter, en bool) *fit.InitramfsReport {
+	st := s.State
+	st.mu.Lock()
+	g := st.computeGatesLocked()
+	if g.CriticalRollbackHold || !g.Stage1Complete {
+		st.mu.Unlock()
+		writeJSONError(w, http.StatusPreconditionFailed, tr(en, "Neustart erst nach STAGE1_VERIFIED_OK erlaubt", "Reboot requires STAGE1_VERIFIED_OK"))
+		return nil
+	}
+	image := st.initramfs
+	_, err := st.startTaskLocked(tr(en, "Neustart nach Stage 1", "Reboot after Stage 1"), false)
+	st.mu.Unlock()
+	if err != nil {
+		writeJSONError(w, http.StatusConflict, err.Error())
+		return nil
+	}
+	st.broadcastState()
+	return image
+}
+
 func (s *Server) handleStage1AutoReboot(w http.ResponseWriter, r *http.Request) {
 	en := reqIsEnglish(r)
 	var req stage1AutoRebootReq
@@ -1284,11 +1341,11 @@ func (s *Server) handleStage1AutoReboot(w http.ResponseWriter, r *http.Request) 
 		writeJSONError(w, http.StatusPreconditionFailed, tr(en, "explizite Reboot-Bestätigung erforderlich", "explicit reboot confirmation required"))
 		return
 	}
-	snap := s.State.Snapshot()
-	if snap.Gates.CriticalRollbackHold || !snap.Gates.Stage1Complete {
-		writeJSONError(w, http.StatusPreconditionFailed, tr(en, "Reboot nur nach erfolgreichem STAGE1_VERIFIED_OK erlaubt", "reboot is only allowed after STAGE1_VERIFIED_OK"))
+	image := s.beginStage1Reboot(w, en)
+	if image == nil {
 		return
 	}
+	defer s.State.finishTask(nil)
 	client := s.StockFactory(req.toConfig())
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
@@ -1298,7 +1355,7 @@ func (s *Server) handleStage1AutoReboot(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	s.recordStockRoot(rep)
-	if err := device.CheckStockModel(snap.Initramfs.DeviceID, rep.DeviceID, rep.Firmware); err != nil {
+	if err := device.CheckStockModel(image.DeviceID, rep.DeviceID, rep.Firmware); err != nil {
 		writeJSONError(w, http.StatusPreconditionFailed, err.Error())
 		return
 	}
@@ -1307,8 +1364,8 @@ func (s *Server) handleStage1AutoReboot(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	s.State.Log("warn", "stage1", tr(en,
-		"Neustart über chkSvr ausgelöst. Bitte 60 bis 90 Sekunden warten und das Ethernet-Kabel am LAN-Port anschließen.",
-		"Reboot triggered through chkSvr. Wait 60 to 90 seconds and connect Ethernet to the LAN port.",
+		"Neustart über chkSvr ausgelöst. Bitte einige Minuten warten und das Ethernet-Kabel am LAN-Port anschließen.",
+		"Reboot triggered through chkSvr. Allow several minutes and connect Ethernet to the LAN port.",
 	))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -1323,7 +1380,7 @@ func (s *Server) handleStage1RelayStart(w http.ResponseWriter, r *http.Request) 
 	if req.Mode == "" {
 		req.Mode = stage1.ModePreflight
 	}
-	image, err := s.checkStage1Gate(en, req.Mode, req.DeviceID, req.Confirm || req.ConfirmNoUART)
+	image, _, attempt, err := s.beginStage1(en, req.Mode, req.DeviceID, req.Confirm || req.ConfirmNoUART, "relay")
 	if err != nil {
 		writeJSONError(w, http.StatusPreconditionFailed, err.Error())
 		return
@@ -1356,10 +1413,11 @@ func (s *Server) handleStage1RelayStart(w http.ResponseWriter, r *http.Request) 
 			s.State.broadcastState()
 		},
 		func(res *stage1.Result) {
-			s.recordStage1Result(res)
+			s.recordStage1Attempt(res, attempt)
 		},
 	)
 	if err != nil {
+		s.State.finishTask(err)
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -1367,6 +1425,7 @@ func (s *Server) handleStage1RelayStart(w http.ResponseWriter, r *http.Request) 
 	s.State.mu.Lock()
 	s.State.stage1Relay = sess
 	s.State.mu.Unlock()
+	s.State.finishTask(nil)
 	s.State.Log("info", "stage1", fmt.Sprintf(tr(en,
 		"Stage-1-Relay (--%s) gestartet. Befehl auf der Stock-Root-Shell ausführen: %s",
 		"Stage 1 relay (--%s) started. Run this command in the stock root shell: %s"),
@@ -1379,6 +1438,17 @@ func (s *Server) handleStage1RelayStop(w http.ResponseWriter, r *http.Request) {
 	en := reqIsEnglish(r)
 	s.State.mu.Lock()
 	old := s.State.stage1Relay
+	if old != nil {
+		snap := old.Snapshot()
+		if snap.Mode == stage1.ModeExecute && snap.Started && !snap.Done {
+			s.State.mu.Unlock()
+			writeJSONError(w, http.StatusConflict, tr(en, "Stage 1 läuft noch. Auf die Rückmeldung warten.", "Stage 1 is active. Wait for the result."))
+			return
+		}
+		if !snap.Done {
+			s.State.stage1Attempt++
+		}
+	}
 	s.State.stage1Relay = nil
 	s.State.mu.Unlock()
 	if old != nil {
@@ -1407,16 +1477,9 @@ func (s *Server) handleStage1SSHRun(w http.ResponseWriter, r *http.Request) {
 	if req.Mode == "" {
 		req.Mode = stage1.ModePreflight
 	}
-	image, err := s.checkStage1Gate(en, req.Mode, req.DeviceID, req.Confirm || req.ConfirmNoUART)
+	image, ctx, _, err := s.beginStage1(en, req.Mode, req.DeviceID, req.Confirm || req.ConfirmNoUART, "SSH")
 	if err != nil {
 		writeJSONError(w, http.StatusPreconditionFailed, err.Error())
-		return
-	}
-
-	canCancel := req.Mode == stage1.ModePreflight
-	ctx, err := s.State.startTask("Stage 1 "+req.Mode+" via SSH", canCancel)
-	if err != nil {
-		writeJSONError(w, http.StatusConflict, err.Error())
 		return
 	}
 	s.State.broadcastState()
@@ -1472,11 +1535,10 @@ func (s *Server) handleStage1SSHReboot(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusPreconditionFailed, tr(en, "explizite Reboot-Bestätigung erforderlich", "explicit reboot confirmation required"))
 		return
 	}
-	snap := s.State.Snapshot()
-	if snap.Gates.CriticalRollbackHold || !snap.Gates.Stage1Complete {
-		writeJSONError(w, http.StatusPreconditionFailed, tr(en, "Reboot nur nach erfolgreichem STAGE1_VERIFIED_OK erlaubt", "reboot is only allowed after STAGE1_VERIFIED_OK"))
+	if s.beginStage1Reboot(w, en) == nil {
 		return
 	}
+	defer s.State.finishTask(nil)
 	exec := s.SSHFactory(req.toConfig("192.168.0.1"))
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -1485,8 +1547,8 @@ func (s *Server) handleStage1SSHReboot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.State.Log("warn", "stage1", tr(en,
-		"Manueller Neustart per sync && reboot ausgelöst. Bitte 60 bis 90 Sekunden warten und das Ethernet-Kabel am LAN-Port anschließen.",
-		"Manual reboot triggered via sync && reboot. Wait 60 to 90 seconds and connect Ethernet to the LAN port.",
+		"Manueller Neustart per sync && reboot ausgelöst. Bitte einige Minuten warten und das Ethernet-Kabel am LAN-Port anschließen.",
+		"Manual reboot triggered via sync && reboot. Allow several minutes and connect Ethernet to the LAN port.",
 	))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -1519,6 +1581,11 @@ func (s *Server) handleStage1AckCriticalReset(w http.ResponseWriter, r *http.Req
 		return
 	}
 	s.State.mu.Lock()
+	if s.State.busy || (s.State.stage1Relay != nil && !s.State.stage1Relay.Snapshot().Done) {
+		s.State.mu.Unlock()
+		writeJSONError(w, http.StatusConflict, "Stage 1 is active")
+		return
+	}
 	s.State.stage1Execute = nil
 	s.State.stage1Preflight = nil
 	s.State.savePersistedLocked()
@@ -1545,6 +1612,9 @@ func (s *Server) handleStage2Inspect(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusConflict, err.Error())
 		return
 	}
+	s.State.mu.Lock()
+	s.State.stage2Inspect = nil
+	s.State.mu.Unlock()
 	s.State.broadcastState()
 
 	cfg := req.toConfig("192.168.1.1")
@@ -1555,8 +1625,8 @@ func (s *Server) handleStage2Inspect(w http.ResponseWriter, r *http.Request) {
 		})
 		if iErr != nil {
 			hint := fmt.Sprintf(tr(en,
-				"SSH-Verbindung zu %s:%d fehlgeschlagen: %v. Tipp: 60 bis 90 Sekunden nach dem Neustart warten und prüfen, ob das Ethernet-Kabel am LAN-Port statt am WAN-Port steckt.",
-				"SSH connection to %s:%d failed: %v. Wait 60 to 90 seconds after reboot and make sure the Ethernet cable is plugged into the LAN port.",
+				"SSH-Verbindung zu %s:%d fehlgeschlagen: %v. Tipp: einige Minuten nach dem Neustart warten und prüfen, ob das Ethernet-Kabel am LAN-Port statt am WAN-Port steckt.",
+				"SSH connection to %s:%d failed: %v. Allow several minutes after reboot and make sure the Ethernet cable is plugged into the LAN port.",
 			), cfg.Host, cfg.Port, iErr)
 			s.State.Log("error", "stage2", hint)
 			s.State.finishTask(errors.New(hint))
@@ -1588,7 +1658,8 @@ func (s *Server) handleStage2Inspect(w http.ResponseWriter, r *http.Request) {
 }
 
 type stage2FlashReq struct {
-	DeviceID string `json:"device_id"`
+	ImageSHA256 string `json:"image_sha256"`
+	DeviceID    string `json:"device_id"`
 	sshConnReq
 	Confirm            bool `json:"confirm"`
 	ConfirmNoPowerLoss bool `json:"confirm_no_power_loss"`
@@ -1604,23 +1675,24 @@ func (s *Server) handleStage2Flash(w http.ResponseWriter, r *http.Request) {
 
 	s.State.mu.Lock()
 	gates := s.State.computeGatesLocked()
-	var sysPath, sysDevice string
-	if s.State.sysupgrade != nil {
-		sysPath = s.State.sysupgrade.Path
-		sysDevice = s.State.sysupgrade.DeviceID
-	}
+	image := s.State.sysupgrade
+	inspection := s.State.stage2Inspect
 	s.State.mu.Unlock()
 
 	if gates.CriticalRollbackHold {
 		writeJSONError(w, http.StatusPreconditionFailed, tr(en, "Kritische Stage-1-Rollback-Sperre ist aktiv.", "Critical Stage 1 rollback hold is active."))
 		return
 	}
-	if sysPath == "" {
+	if image == nil {
 		writeJSONError(w, http.StatusPreconditionFailed, tr(en, "Kein verifiziertes squashfs-sysupgrade.bin aus Schritt 1 vorhanden.", "No verified squashfs-sysupgrade.bin from Step 1."))
 		return
 	}
-	if req.DeviceID != "" && req.DeviceID != sysDevice {
-		writeJSONError(w, http.StatusPreconditionFailed, fmt.Sprintf("sysupgrade is for %s, selected device is %s", sysDevice, req.DeviceID))
+	if req.DeviceID != "" && req.DeviceID != image.DeviceID {
+		writeJSONError(w, http.StatusPreconditionFailed, fmt.Sprintf("sysupgrade is for %s, selected device is %s", image.DeviceID, req.DeviceID))
+		return
+	}
+	if req.ImageSHA256 != "" && req.ImageSHA256 != image.SHA256 {
+		writeJSONError(w, http.StatusPreconditionFailed, tr(en, "Die Image-Auswahl hat sich geändert. Bitte erneut prüfen.", "The image selection changed. Verify the current selection again."))
 		return
 	}
 	if !gates.Stage2FlashReady {
@@ -1633,7 +1705,25 @@ func (s *Server) handleStage2Flash(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Non-cancellable once started so user cannot accidentally interrupt mid-NAND flash!
-	ctx, err := s.State.startTask(tr(en, "Stage 2 permanenter Flash", "Stage 2 permanent install"), false)
+	s.State.mu.Lock()
+	if image != s.State.sysupgrade || inspection != s.State.stage2Inspect || !s.State.computeGatesLocked().Stage2FlashReady {
+		s.State.mu.Unlock()
+		writeJSONError(w, http.StatusPreconditionFailed, "Inspect the selected image and router again")
+		return
+	}
+	ctx, err := s.State.startTaskLocked(tr(en, "Stage 2 permanenter Flash", "Stage 2 permanent install"), false)
+	if err == nil {
+		s.State.stage2Inspect = nil
+		s.State.stage2Result = nil
+		s.State.postInstall = nil
+		if saveErr := s.State.savePersistedLocked(); saveErr != nil {
+			s.State.mu.Unlock()
+			s.State.finishTask(saveErr)
+			writeJSONError(w, http.StatusInternalServerError, saveErr.Error())
+			return
+		}
+	}
+	s.State.mu.Unlock()
 	if err != nil {
 		writeJSONError(w, http.StatusConflict, err.Error())
 		return
@@ -1642,7 +1732,7 @@ func (s *Server) handleStage2Flash(w http.ResponseWriter, r *http.Request) {
 
 	exec := s.SSHFactory(req.toConfig("192.168.1.1"))
 	go func() {
-		res, fErr := stage2.ExecuteSysupgrade(ctx, exec, sysPath,
+		res, fErr := stage2.ExecuteSelectedSysupgrade(ctx, exec, image,
 			func(sent, total int64) {
 				s.State.updateProgress(sent, total, tr(en, "Übertrage sysupgrade.bin nach /tmp/...", "Uploading sysupgrade.bin to /tmp/..."))
 			},
@@ -1744,6 +1834,11 @@ func (s *Server) handlePostInstallVerify(w http.ResponseWriter, r *http.Request)
 		writeJSONError(w, http.StatusConflict, err.Error())
 		return
 	}
+	s.State.mu.Lock()
+	expected := s.State.stage2Result
+	s.State.postInstall = nil
+	s.State.savePersistedLocked()
+	s.State.mu.Unlock()
 	s.State.broadcastState()
 
 	exec := s.SSHFactory(req.toConfig("192.168.1.1"))
@@ -1761,17 +1856,19 @@ func (s *Server) handlePostInstallVerify(w http.ResponseWriter, r *http.Request)
 			rep, vErr = stage2.VerifyPostInstall(ctx, exec, func(msg string) {
 				s.State.Log("info", "postinstall", msg)
 			})
-			if vErr != nil {
+			if vErr == nil {
+				rep.CheckInstallation(expected)
+				if (!rep.FirstBootPending && rep.IsPermanent) || attempt == maxSettlingRetries {
+					break
+				}
+			} else if attempt == maxSettlingRetries || ctx.Err() != nil || expected == nil {
 				s.State.Log("error", "postinstall", tr(en, "Post-Install-Prüfung fehlgeschlagen: ", "Post-install verification failed: ")+vErr.Error())
 				s.State.finishTask(vErr)
 				return
 			}
-			if !rep.AllHealthy || !rep.FirstBootPending || attempt == maxSettlingRetries {
-				break
-			}
 			s.State.Log("info", "postinstall", tr(en,
-				"Erster Start schließt Erstkonfiguration (/etc/uci-defaults) noch ab, prüfe in 5 Sekunden erneut...",
-				"First boot is still finishing initial setup (/etc/uci-defaults), re-checking in 5 seconds...",
+				"Erststart noch nicht bestätigt. Nächste Prüfung in 5 Sekunden.",
+				"First boot not confirmed yet. Checking again in 5 seconds.",
 			))
 			select {
 			case <-ctx.Done():
@@ -1782,6 +1879,9 @@ func (s *Server) handlePostInstallVerify(w http.ResponseWriter, r *http.Request)
 		}
 		s.State.mu.Lock()
 		s.State.postInstall = rep
+		if rep.IsPermanent {
+			s.State.stage2Inspect = nil
+		}
 		s.State.mu.Unlock()
 		if rep.AllHealthy {
 			for _, warn := range rep.Warnings {
