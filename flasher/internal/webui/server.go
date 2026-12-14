@@ -472,11 +472,16 @@ func (s *Server) handleRenderDefaults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pkgs := images.ManualPackagesForDevice(ver, req.DeviceID)
+	packagesMode := "replace"
+	if images.ManualPackagesAreAdditive(ver) {
+		packagesMode = "append"
+	}
 	selectorURL, _ := images.FirmwareSelectorURLForDevice(ver, req.DeviceID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version":               ver,
 		"script":                script,
 		"packages":              strings.Join(pkgs, " "),
+		"packages_mode":         packagesMode,
 		"firmware_selector_url": selectorURL,
 	})
 }

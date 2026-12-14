@@ -80,3 +80,53 @@ test("initial selection favors a verified image over an old backup", async () =>
   const { element } = await start({ backup: { device_id: "mf289f" }, sysupgrade: { device_id: "mf286d", fit: {} } });
   assert.equal(element("deviceProfileSelect").value, "mf286d");
 });
+
+test("manual Firmware Selector box warns to append add-on packages on 25.12", async () => {
+  const elements = new Map();
+  function element(id) {
+    if (!elements.has(id)) {
+      const classes = new Set();
+      elements.set(id, Object.assign(new EventTarget(), {
+        value: "", innerHTML: "", textContent: "", style: {}, classList: {
+          add: (name) => classes.add(name),
+          remove: (name) => classes.delete(name),
+          contains: (name) => classes.has(name),
+          toggle: (name, on) => on ? classes.add(name) : classes.delete(name),
+        },
+      }));
+    }
+    return elements.get(id);
+  }
+  const events = new EventTarget();
+  let mode = "append";
+  let version = "25.12.6";
+  vm.runInNewContext(app, {
+    document: { documentElement: {}, getElementById: element, querySelector: () => null, querySelectorAll: () => [] },
+    URLSearchParams, window: { location: { search: "?lang=en" } },
+    EventSource: class { constructor() { return events; } },
+    fetch: async (url) => {
+      if (url === "/api/images/render-defaults") {
+        return {
+          ok: true,
+          json: async () => ({
+            version,
+            packages_mode: mode,
+            packages: mode === "append" ? "luci luci-ssl" : "base-files luci",
+            script: "#!/bin/sh\n",
+            firmware_selector_url: "https://firmware-selector.openwrt.org/",
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({ device_profiles: [{ id: "mf289f", partitions: [] }], state: {} }) };
+    },
+  });
+  await new Promise(setImmediate);
+  element("btnRenderDefaults").dispatchEvent(new Event("click"));
+  await new Promise(setImmediate);
+  assert.match(element("renderedDefaultsBox").innerHTML, /APPEND this list/);
+  mode = "replace";
+  version = "24.10.8";
+  element("btnRenderDefaults").dispatchEvent(new Event("click"));
+  await new Promise(setImmediate);
+  assert.match(element("renderedDefaultsBox").innerHTML, /Complete package list/);
+});

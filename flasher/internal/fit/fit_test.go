@@ -314,6 +314,111 @@ func TestSyntheticFITValidation(t *testing.T) {
 	if err := ValidateMF289FUBoot(info, false); err != nil {
 		t.Fatalf("expected valid Linux 6.12 / 25.12 FIT to pass, got: %v", err)
 	}
+
+	// Empty hash* child node alongside valid hash-1 must be rejected (matches U-Boot)
+	emptyHash := buildSyntheticFITWithEmptyHashNode()
+	if _, err := ParseFIT(emptyHash); err == nil || !strings.Contains(err.Error(), "incomplete hash metadata") {
+		t.Fatalf("expected empty hash node rejection, got: %v", err)
+	}
+}
+
+func buildSyntheticFITWithEmptyHashNode() []byte {
+	var st, strBuf bytes.Buffer
+	strMap := map[string]uint32{}
+	strOff := func(s string) uint32 {
+		if off, ok := strMap[s]; ok {
+			return off
+		}
+		off := uint32(strBuf.Len())
+		strBuf.WriteString(s)
+		strBuf.WriteByte(0)
+		strMap[s] = off
+		return off
+	}
+	pad4 := func() {
+		for st.Len()%4 != 0 {
+			st.WriteByte(0)
+		}
+	}
+	writeU32 := func(v uint32) { _ = binary.Write(&st, binary.BigEndian, v) }
+	begin := func(name string) {
+		writeU32(fdtBeginNode)
+		st.WriteString(name)
+		st.WriteByte(0)
+		pad4()
+	}
+	end := func() { writeU32(fdtEndNode) }
+	propStr := func(name, val string) {
+		b := append([]byte(val), 0)
+		writeU32(fdtProp)
+		writeU32(uint32(len(b)))
+		writeU32(strOff(name))
+		st.Write(b)
+		pad4()
+	}
+	propU32 := func(name string, val uint32) {
+		writeU32(fdtProp)
+		writeU32(4)
+		writeU32(strOff(name))
+		writeU32(val)
+	}
+	propData := func(name string, val []byte) {
+		writeU32(fdtProp)
+		writeU32(uint32(len(val)))
+		writeU32(strOff(name))
+		st.Write(val)
+		pad4()
+	}
+	kernelData := []byte("synthetic OpenWrt kernel fixture")
+	fdtData := buildSyntheticDTB("zte,mf289f", "ZTE MF289F")
+
+	begin("")
+	begin("images")
+	begin("kernel-1")
+	propStr("type", "kernel")
+	propU32("load", uint32(ExpectedLoadEntry))
+	propU32("entry", uint32(ExpectedLoadEntry))
+	propData("data", kernelData)
+	begin("hash-1")
+	propStr("algo", "sha1")
+	propData("value", testFITHash("sha1", kernelData))
+	end()
+	begin("hash-empty")
+	end()
+	end()
+	begin("fdt-1")
+	propStr("type", "flat_dt")
+	propData("data", fdtData)
+	begin("hash-1")
+	propStr("algo", "sha1")
+	propData("value", testFITHash("sha1", fdtData))
+	end()
+	end()
+	end()
+	begin("configurations")
+	propStr("default", ExpectedDefaultConfig)
+	begin(ExpectedDefaultConfig)
+	propStr("kernel", "kernel-1")
+	propStr("fdt", "fdt-1")
+	end()
+	end()
+	end()
+	writeU32(fdtEnd)
+
+	offStruct := uint32(40)
+	sizeStruct := uint32(st.Len())
+	offStrings := offStruct + sizeStruct
+	sizeStrings := uint32(strBuf.Len())
+	totalSize := offStrings + sizeStrings
+	var hdr bytes.Buffer
+	for _, v := range []uint32{
+		FDTHeaderMagic, totalSize, offStruct, offStrings, 40, 17, 16, 0, sizeStrings, sizeStruct,
+	} {
+		_ = binary.Write(&hdr, binary.BigEndian, v)
+	}
+	hdr.Write(st.Bytes())
+	hdr.Write(strBuf.Bytes())
+	return hdr.Bytes()
 }
 
 func TestSyntheticSysupgrade(t *testing.T) {
@@ -387,6 +492,22 @@ func TestSyntheticSysupgrade(t *testing.T) {
 	badPackages := makeTar("missing-default-packages.bin", "BOARD=zte_mf289f\n", goodKernel, additionsOnly)
 	if _, err := VerifySysupgrade(badPackages); err == nil || !strings.Contains(err.Error(), "missing required packages") {
 		t.Fatalf("expected additions-only image rejection, got %v", err)
+	}
+
+	altPackages := []string{
+		"base-files", "busybox", "kernel", "libc", "logd", "netifd",
+		"dnsmasq-full", "dropbear", "firewall4", "fstools", "mtd",
+		"procd", "procd-ujail", "ubus", "ubusd", "uci", "uclient-fetch",
+		"nftables-json", "odhcp6c", "odhcpd",
+		"ath10k-board-qca4019", "kmod-ath10k-ct", "ath10k-firmware-qca4019-ct",
+		"ath10k-firmware-qca9984-ct", "wpad-basic-mbedtls",
+		"kmod-gpio-button-hotplug", "kmod-usb-dwc3", "kmod-usb-dwc3-qcom",
+		"kmod-usb3", "kmod-usb-net-qmi-wwan", "kmod-usb-serial-option", "uqmi",
+	}
+	altRoot := testdata.BuildRootFSWithPackages(altPackages)
+	altPath := makeTar("alt-packages.bin", "BOARD=zte_mf289f\n", goodKernel, altRoot)
+	if _, err := VerifySysupgrade(altPath); err != nil {
+		t.Fatalf("expected dnsmasq-full + odhcpd alternative rootfs to pass, got: %v", err)
 	}
 
 	badBoard := makeTar("badboard.bin", "BOARD=zte_mf286d\n", goodKernel, goodRoot)

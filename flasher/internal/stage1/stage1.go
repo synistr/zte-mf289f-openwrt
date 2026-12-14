@@ -208,7 +208,7 @@ func ParseResult(mode string, exitCode int, imageMD5, rawOutput string) *Result 
 		res.Status = StatusCriticalUBIState
 		res.DoNotReboot = true
 		res.Summary = ExitCodeExplanation(33)
-	case exitCode == 34 || strings.Contains(rawOutput, "sync failed"):
+	case exitCode == 34 || strings.Contains(rawOutput, "but sync failed"):
 		res.Status = StatusCriticalUBIState
 		res.DoNotReboot = true
 		res.Summary = ExitCodeExplanation(34)

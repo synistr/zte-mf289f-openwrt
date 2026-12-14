@@ -652,7 +652,7 @@ func (c *Client) BuildCustomSysupgradeASUForDeviceVersion(
 	}
 
 	cleanName := filepath.Base(sysImg.Name)
-	if cleanName == "." || cleanName == "/" || cleanName != sysImg.Name || !strings.HasSuffix(cleanName, ".bin") {
+	if cleanName != sysImg.Name || !safeASUPathPartRe.MatchString(cleanName) || strings.Contains(cleanName, "..") || !strings.HasSuffix(cleanName, ".bin") {
 		return nil, fmt.Errorf("unsafe image filename from ASU: %q", sysImg.Name)
 	}
 	binDir := parsed.BinDir
@@ -660,7 +660,7 @@ func (c *Client) BuildCustomSysupgradeASUForDeviceVersion(
 		binDir = requestHash
 	}
 	cleanBinDir := filepath.Base(binDir)
-	if cleanBinDir != binDir || cleanBinDir == "." || cleanBinDir == ".." {
+	if cleanBinDir != binDir || !safeASUPathPartRe.MatchString(cleanBinDir) || strings.Contains(cleanBinDir, "..") {
 		return nil, fmt.Errorf("unsafe bin_dir from ASU: %q", binDir)
 	}
 

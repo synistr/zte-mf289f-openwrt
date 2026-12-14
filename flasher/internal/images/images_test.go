@@ -279,6 +279,8 @@ func TestBuildCustomSysupgradeASU(t *testing.T) {
 
 	var polls atomic.Int32
 	var invalidManifestSHA atomic.Bool
+	var badBinDir atomic.Bool
+	var badImgName atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/profiles.json":
@@ -317,9 +319,17 @@ func TestBuildCustomSysupgradeASU(t *testing.T) {
 			if invalidManifestSHA.Load() {
 				manifestSHA = ""
 			}
+			binDir := reqHash
+			if badBinDir.Load() {
+				binDir = reqHash + "?poison=1"
+			}
+			outName := imgName
+			if badImgName.Load() {
+				outName = "evil#frag.bin"
+			}
 			_ = json.NewEncoder(w).Encode(asuBuildResponse{
 				RequestHash:        reqHash,
-				BinDir:             reqHash,
+				BinDir:             binDir,
 				ImageBuilderStatus: "done",
 				Detail:             "done",
 				VersionNumber:      DefaultOpenWrtVersion,
@@ -327,7 +337,7 @@ func TestBuildCustomSysupgradeASU(t *testing.T) {
 				Images: []asuImageEntry{{
 					Filesystem: "squashfs",
 					Type:       "sysupgrade",
-					Name:       imgName,
+					Name:       outName,
 					SHA256:     manifestSHA,
 				}},
 			})
@@ -364,6 +374,20 @@ func TestBuildCustomSysupgradeASU(t *testing.T) {
 		context.Background(), t.TempDir(), WifiDefaultsConfig{WPA2Key: "VeryStrongPassphrase25126!"}, nil, nil, nil,
 	); err == nil || !strings.Contains(err.Error(), "invalid SHA-256") {
 		t.Fatalf("expected missing ASU image checksum to fail closed, got %v", err)
+	}
+	invalidManifestSHA.Store(false)
+	badBinDir.Store(true)
+	if _, err := client.BuildCustomSysupgradeASU(
+		context.Background(), t.TempDir(), WifiDefaultsConfig{WPA2Key: "VeryStrongPassphrase25126!"}, nil, nil, nil,
+	); err == nil || !strings.Contains(err.Error(), "unsafe bin_dir") {
+		t.Fatalf("expected unsafe bin_dir rejection, got %v", err)
+	}
+	badBinDir.Store(false)
+	badImgName.Store(true)
+	if _, err := client.BuildCustomSysupgradeASU(
+		context.Background(), t.TempDir(), WifiDefaultsConfig{WPA2Key: "VeryStrongPassphrase25126!"}, nil, nil, nil,
+	); err == nil || !strings.Contains(err.Error(), "unsafe image filename") {
+		t.Fatalf("expected unsafe image filename rejection, got %v", err)
 	}
 }
 

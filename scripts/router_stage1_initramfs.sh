@@ -236,7 +236,7 @@ rollback_stock_kernel() {
 		echo "Rollback attempt ${rb_attempt}/3: restoring kernel allocation to ${V0_LEBS} LEBs, then writing ${BACKUP}..." >&2
 		RB_LEBS="$(cat /sys/class/ubi/ubi0_0/reserved_ebs 2>/dev/null || true)"
 		if [ "$RB_LEBS" != "$V0_LEBS" ]; then
-			ubirsvol /dev/ubi0 -N kernel -S "$V0_LEBS" >/dev/null 2>&1 || continue
+			ubirsvol /dev/ubi0 -N kernel -S "$V0_LEBS" >&2 || continue
 		fi
 		RB_LEBS="$(cat /sys/class/ubi/ubi0_0/reserved_ebs 2>/dev/null || true)"
 		[ "$RB_LEBS" = "$V0_LEBS" ] || continue

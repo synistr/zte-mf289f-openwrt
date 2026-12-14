@@ -21,7 +21,9 @@ Verifies before transferring anything to the router:
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
+import io
 import re
 import shutil
 import subprocess
@@ -54,7 +56,7 @@ REQUIRED_PACKAGES = (
     ("libc", {"libc"}, None),
     ("logd", {"logd"}, None),
     ("netifd", {"netifd"}, None),
-    ("dnsmasq", {"dnsmasq"}, None),
+    ("dnsmasq", {"dnsmasq", "dnsmasq-full"}, None),
     ("dropbear", {"dropbear"}, None),
     ("firewall4", {"firewall4"}, None),
     ("fstools", {"fstools"}, None),
@@ -67,7 +69,7 @@ REQUIRED_PACKAGES = (
     ("uclient-fetch", {"uclient-fetch"}, None),
     ("nftables", {"nftables", "nftables-json"}, None),
     ("odhcp6c", {"odhcp6c"}, None),
-    ("odhcpd-ipv6only", {"odhcpd-ipv6only"}, None),
+    ("odhcpd", {"odhcpd-ipv6only", "odhcpd"}, None),
     ("ath10k-board-qca4019", {"ath10k-board-qca4019"}, None),
     ("ath10k driver", {"kmod-ath10k-ct", "kmod-ath10k"}, None),
     ("QCA4019 firmware", {"ath10k-firmware-qca4019-ct", "ath10k-firmware-qca4019"}, None),
@@ -233,12 +235,37 @@ def check_fit_with_dumpimage(kernel_path: Path, work_dir: Path) -> None:
     )
 
 
+def _decompress_if_gzip(raw: bytes) -> bytes:
+    if raw[:2] != b"\x1f\x8b":
+        return raw
+    chunks: list[bytes] = []
+    total = 0
+    with gzip.GzipFile(fileobj=io.BytesIO(raw), mode="rb") as gz:
+        while True:
+            chunk = gz.read(65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_EXPANDED_ARCHIVE_BYTES:
+                raise RuntimeError(
+                    f"Expanded gzip stream exceeds {MAX_EXPANDED_ARCHIVE_BYTES}-byte verification limit"
+                )
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
 def audit_rootfs(root_path: Path, work_dir: Path) -> tuple[str, set[str], Path]:
     if not shutil.which("unsquashfs"):
         raise RuntimeError("unsquashfs not found on host; install 'squashfs-tools'")
     out_dir = work_dir / "squashfs-root"
+    extract_paths = (
+        "lib/apk/packages",
+        "usr/lib/opkg/info",
+        *sorted(CRITICAL_ROOTFS_FILES),
+        "etc/uci-defaults/99-asu-defaults",
+    )
     subprocess.run(
-        ["unsquashfs", "-no-progress", "-no-xattrs", "-no-exit-code", "-d", str(out_dir), str(root_path)],
+        ["unsquashfs", "-no-progress", "-no-xattrs", "-d", str(out_dir), str(root_path), *extract_paths],
         capture_output=True,
         text=True,
         check=True,
@@ -286,11 +313,16 @@ def verify_sysupgrade(image_path: Path) -> None:
     print(f"  md5    : {img_md5}")
     print(f"  sha256 : {img_sha256}")
 
+    tar_raw = _decompress_if_gzip(raw)
     with tempfile.TemporaryDirectory(prefix="mf289f_verify_") as tmp:
         tmp_path = Path(tmp)
-        with tarfile.open(image_path, "r:*") as tf:
+        with tarfile.open(fileobj=io.BytesIO(tar_raw), mode="r:") as tf:
             members = tf.getmembers()
-            names = [member.name for member in members]
+            by_name: dict[str, list[tarfile.TarInfo]] = {}
+            for member in members:
+                norm = member.name.removeprefix("./")
+                by_name.setdefault(norm, []).append(member)
+            names = list(by_name.keys())
             expanded_size = sum(member.size for member in members if member.isfile())
             if expanded_size > MAX_EXPANDED_ARCHIVE_BYTES:
                 raise RuntimeError(
@@ -303,17 +335,19 @@ def verify_sysupgrade(image_path: Path) -> None:
                 "sysupgrade-zte_mf289f/kernel",
                 "sysupgrade-zte_mf289f/root",
             ]
+            resolved: dict[str, tarfile.TarInfo] = {}
             for req in required_members:
-                count = names.count(req)
-                if count != 1:
-                    raise RuntimeError(f"Required archive member must occur exactly once: {req} (found {count})")
-                member = tf.getmember(req)
+                matches = by_name.get(req, [])
+                if len(matches) != 1:
+                    raise RuntimeError(f"Required archive member must occur exactly once: {req} (found {len(matches)})")
+                member = matches[0]
                 if not member.isfile() or member.size > MAX_IMAGE_BYTES:
                     raise RuntimeError(f"Required archive member is not a bounded regular file: {req}")
+                resolved[req] = member
 
-            control_f = tf.extractfile("sysupgrade-zte_mf289f/CONTROL")
-            kernel_f = tf.extractfile("sysupgrade-zte_mf289f/kernel")
-            root_f = tf.extractfile("sysupgrade-zte_mf289f/root")
+            control_f = tf.extractfile(resolved["sysupgrade-zte_mf289f/CONTROL"])
+            kernel_f = tf.extractfile(resolved["sysupgrade-zte_mf289f/kernel"])
+            root_f = tf.extractfile(resolved["sysupgrade-zte_mf289f/root"])
             assert control_f is not None and kernel_f is not None and root_f is not None
             control = control_f.read().decode("utf-8", errors="replace")
             kernel = kernel_f.read()
@@ -370,7 +404,7 @@ def main() -> int:
     try:
         verify_sysupgrade(args.image)
         return 0
-    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+    except (OSError, RuntimeError, subprocess.SubprocessError, tarfile.TarError, EOFError, zlib.error) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 

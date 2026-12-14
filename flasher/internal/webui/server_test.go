@@ -676,3 +676,48 @@ func TestWebImageSelectionRejectsMismatchedModel(t *testing.T) {
 		t.Fatalf("selected model ignored: %v", err)
 	}
 }
+
+func TestRenderDefaultsPackagesMode(t *testing.T) {
+	st, err := NewAppState(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	srv, err := NewServer(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		version  string
+		wantMode string
+		wantBase bool
+	}{
+		{version: "25.12.6", wantMode: "append", wantBase: false},
+		{version: "24.10.8", wantMode: "replace", wantBase: true},
+	} {
+		rec := doAuthedJSON(t, srv, http.MethodPost, "/api/images/render-defaults", map[string]any{
+			"version":   tc.version,
+			"device_id": device.MF289F,
+			"wpa2_key":  "StrongPassphrase123!",
+		})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s render-defaults failed: %d %s", tc.version, rec.Code, rec.Body.String())
+		}
+		var resp struct {
+			Version      string `json:"version"`
+			Packages     string `json:"packages"`
+			PackagesMode string `json:"packages_mode"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.PackagesMode != tc.wantMode {
+			t.Fatalf("%s packages_mode = %q, want %q", tc.version, resp.PackagesMode, tc.wantMode)
+		}
+		hasBase := strings.Contains(" "+resp.Packages+" ", " base-files ")
+		if hasBase != tc.wantBase {
+			t.Fatalf("%s packages contains base-files = %v, want %v", tc.version, hasBase, tc.wantBase)
+		}
+	}
+}

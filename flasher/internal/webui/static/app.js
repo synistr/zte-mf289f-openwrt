@@ -157,6 +157,8 @@
         "Erstellt über den offiziellen OpenWrt-Build-Server ein <code>squashfs-sysupgrade.bin</code>: Zusatzpakete werden im additiven Modus angefordert; die vollständige, prüfsummenverifizierte Profil-Paketliste wird anschließend im Ergebnis verlangt. Danach werden Geräteidentität, installierte Pakete und kritische Dateien, FIT-Hashes und rootfs-Reserve geprüft.",
       "s1b.renderOpen": "Öffne",
       "s1b.renderPackages": "1. Pakete:",
+      "s1b.renderPackagesAppend": "1. Zusatzpakete (WICHTIG: vorausgefüllte Standardpakete im Firmware Selector stehen lassen und diese Liste nur anhängen!):",
+      "s1b.renderPackagesReplace": "1. Komplette Paketliste (im Firmware Selector einfügen):",
       "s1b.renderScript": "2. First-Boot-Skript:",
 
       "s2.alert":
@@ -521,6 +523,8 @@
         "Uses the official OpenWrt build server to create a <code>squashfs-sysupgrade.bin</code>: add-on packages are requested in additive mode, and the complete checksum-verified profile package set is then required in the result. Device identity, installed packages and critical files, FIT digests, and rootfs headroom are verified.",
       "s1b.renderOpen": "Open",
       "s1b.renderPackages": "1. Packages:",
+      "s1b.renderPackagesAppend": "1. Add-on packages (IMPORTANT: keep the pre-populated default packages in Firmware Selector and APPEND this list — do not overwrite them!):",
+      "s1b.renderPackagesReplace": "1. Complete package list (paste into Firmware Selector):",
       "s1b.renderScript": "2. First-boot script:",
 
       "s2.alert":
@@ -885,10 +889,12 @@
     if (!renderedDefaultsData || !box) return;
     const res = renderedDefaultsData;
     const ver = res.version || ($("openwrtVersionInput")?.value || "").trim() || "25.12.6";
+    const isAppend = res.packages_mode ? res.packages_mode === "append" : !ver.startsWith("24.10.");
+    const pkgLabel = isAppend ? t("s1b.renderPackagesAppend") : t("s1b.renderPackagesReplace");
     box.className = "report-box ok";
     box.innerHTML = `
       <p class="small">${esc(t("s1b.renderOpen"))} <a href="${esc(res.firmware_selector_url)}" target="_blank" rel="noopener">OpenWrt ${esc(ver)} Firmware Selector</a>:</p>
-      <p class="small report-title">${esc(t("s1b.renderPackages"))}</p>
+      <p class="small report-title">${esc(pkgLabel)}</p>
       <pre class="codebox">${esc(res.packages)}</pre>
       <p class="small report-title" style="margin-top:8px;">${esc(t("s1b.renderScript"))}</p>
       <pre class="codebox">${esc(res.script)}</pre>`;

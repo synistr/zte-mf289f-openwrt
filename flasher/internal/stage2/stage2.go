@@ -500,7 +500,13 @@ func ExecuteSysupgrade(
 		return out, nil
 	}
 	if flashErr != nil {
-		return out, fmt.Errorf("sysupgrade -n error: %w (output=%s)", flashErr, out.FlashOutput)
+		if isExpectedSysupgradeDisconnect(flashErr) {
+			return out, fmt.Errorf("SSH disconnected during sysupgrade -n before the OpenWrt commencement marker was received (%w); flash state is unconfirmed, do NOT unplug power, wait 60 to 90 seconds and inspect the router (output=%s)", flashErr, out.FlashOutput)
+		}
+		return out, fmt.Errorf("sysupgrade -n error (%w); flash state is unconfirmed, do NOT unplug power until you inspect the router (output=%s)", flashErr, out.FlashOutput)
+	}
+	if flashRes == nil {
+		return out, errors.New("sysupgrade -n returned no shell result; flash state is unconfirmed, do NOT unplug power and inspect the router")
 	}
 
 	if flashRes.ExitCode != 0 {
@@ -516,11 +522,13 @@ func ExecuteSysupgrade(
 	return out, nil
 }
 
-// OpenWrt 25.12 hands the upgrade to procd over ubus. procd replaces itself
-// with the stage2 process before replying, so ubus reports connection failure
-// and sysupgrade can exit as 10 (or 246 through an 8-bit shell/SSH status).
-// The exact handoff log distinguishes that successful transition from an
-// ordinary synchronous sysupgrade failure with the same status.
+// OpenWrt (both 24.10 and 25.12) hands the upgrade to procd over ubus. procd
+// replaces itself with the stage2 process before replying, so ubus reports
+// connection failure and sysupgrade can exit as 10 (or 246 through an 8-bit
+// shell/SSH status), or stage2 can terminate the SSH shell with SIGTERM/SIGKILL
+// (reported by x/crypto/ssh as exit status 143/137). The exact handoff log
+// distinguishes that successful transition from an ordinary synchronous
+// sysupgrade failure with the same status.
 func isExpectedSysupgradeHandoff(result *transport.ShellResult, err error) bool {
 	if result == nil {
 		return false
@@ -532,7 +540,12 @@ func isExpectedSysupgradeHandoff(result *transport.ShellResult, err error) bool 
 	if err != nil {
 		return isExpectedSysupgradeDisconnect(err)
 	}
-	return result.ExitCode == 10 || result.ExitCode == 246
+	switch result.ExitCode {
+	case 10, 246, 137, 143:
+		return true
+	default:
+		return false
+	}
 }
 
 func isExpectedSysupgradeDisconnect(err error) bool {

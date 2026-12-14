@@ -120,11 +120,19 @@ func AddedPackages() []string {
 	}
 }
 
+// ManualPackagesAreAdditive reports whether ManualPackagesForDevice returns
+// only add-on packages that must be appended to Firmware Selector's
+// pre-populated defaults (true for 25.12+, false for the complete 24.10 list).
+func ManualPackagesAreAdditive(version string) bool {
+	return !strings.HasPrefix(strings.TrimSpace(version), "24.10.")
+}
+
 // ManualPackagesForDevice returns the package text shown for manual Firmware
-// Selector entry. It deliberately exposes no diff_packages flag; automated ASU
-// builds use asuAbsolutePackages instead.
+// Selector entry. For 24.10.x this is the complete package list; for 25.12+ it
+// returns only the add-ons to append to Firmware Selector's pre-populated
+// defaults. Automated ASU builds use asuPackagePlan instead.
 func ManualPackagesForDevice(version, deviceID string) []string {
-	if strings.HasPrefix(version, "24.10.") {
+	if !ManualPackagesAreAdditive(version) {
 		return DefaultPackagesForDevice(deviceID)
 	}
 	return AddedPackages()

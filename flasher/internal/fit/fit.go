@@ -200,6 +200,14 @@ func ParseFIT(data []byte) (*FITImageInfo, error) {
 					images[name] = &imageMeta{}
 				}
 			}
+			if len(stack) == 4 && stack[1] == "images" && strings.HasPrefix(name, "hash") {
+				if hashes[stack[2]] == nil {
+					hashes[stack[2]] = make(map[string]*hashMeta)
+				}
+				if hashes[stack[2]][name] == nil {
+					hashes[stack[2]][name] = &hashMeta{}
+				}
+			}
 
 		case fdtEndNode:
 			if len(stack) == 0 {
