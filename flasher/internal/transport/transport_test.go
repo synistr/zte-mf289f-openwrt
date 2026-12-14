@@ -184,6 +184,90 @@ func TestSSHRunnerRunStreamUpload(t *testing.T) {
 	}
 }
 
+func TestSSHRunnerKeepaliveDetectsHalfOpenPeerAndPreservesOutput(t *testing.T) {
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &ssh.ServerConfig{NoClientAuth: true}
+	cfg.AddHostKey(signer)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	// Simulate a router whose sysupgrade prints the commencement marker and then
+	// goes completely silent (ignoring keepalive@openssh.com without sending TCP FIN).
+	release := make(chan struct{})
+	defer close(release)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		sc, chans, reqs, err := ssh.NewServerConn(conn, cfg)
+		if err != nil {
+			return
+		}
+		defer sc.Close()
+		// Intentionally do NOT reply to global keepalive requests to mimic a half-open peer.
+		go func() {
+			for range reqs {
+				<-release
+				return
+			}
+		}()
+		for newChan := range chans {
+			ch, chReqs, err := newChan.Accept()
+			if err != nil {
+				return
+			}
+			go func(channel ssh.Channel, in <-chan *ssh.Request) {
+				defer channel.Close()
+				for req := range in {
+					if req.Type == "exec" {
+						_ = req.Reply(true, nil)
+						_, _ = io.WriteString(channel.Stderr(), "Commencing upgrade. Closing all shell sessions.\n")
+						<-release
+						return
+					}
+				}
+			}(ch, chReqs)
+		}
+	}()
+
+	addr := ln.Addr().(*net.TCPAddr)
+	r := NewSSHRunner(SSHConfig{
+		Host:              addr.IP.String(),
+		Port:              addr.Port,
+		User:              "root",
+		ConnectTimeout:    2 * time.Second,
+		CommandTimeout:    10 * time.Second,
+		KeepAliveInterval: 40 * time.Millisecond,
+		KeepAliveCountMax: 2,
+	})
+
+	start := time.Now()
+	res, runErr := r.Run(context.Background(), "sysupgrade -n /tmp/openwrt-sysupgrade.bin")
+	elapsed := time.Since(start)
+	if runErr == nil {
+		t.Fatal("expected keepalive disconnect error on silent peer")
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("keepalive took too long (%v); should not wait for CommandTimeout", elapsed)
+	}
+	if res == nil || !strings.Contains(res.Stderr, "Commencing upgrade. Closing all shell sessions.") {
+		t.Fatalf("captured stderr was lost on keepalive disconnect: res=%+v err=%v", res, runErr)
+	}
+}
+
 func TestLANRelayServer(t *testing.T) {
 	srv, err := NewLANRelayServer("127.0.0.1", "127.0.0.1")
 	if err != nil {

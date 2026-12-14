@@ -186,13 +186,22 @@ func TestRelaySessionLifecycleAndWrapperSyntax(t *testing.T) {
 	}
 	defer sess.Close()
 
-	// Verify wrapper syntax with sh -n
+	// Verify wrapper syntax with sh -n and confirm DONE_URL is delivered before cat (SIGPIPE-safe)
 	resp, err := http.Get(sess.ScriptURL)
 	if err != nil {
 		t.Fatal(err)
 	}
 	wrapper, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
+	wrapperText := string(wrapper)
+	donePos := strings.Index(wrapperText, `"${DONE_URL}?rc=${RC}"`)
+	catPos := strings.Index(wrapperText, `(cat "$LOG_FILE")`)
+	if donePos < 0 || catPos < 0 || donePos > catPos {
+		t.Fatalf("wrapper must POST DONE_URL before cat'ing LOG_FILE (SIGPIPE safety): donePos=%d catPos=%d", donePos, catPos)
+	}
+	if !strings.Contains(wrapperText, "--connect-timeout 15") {
+		t.Fatalf("wrapper curl calls missing --connect-timeout 15")
+	}
 	if shPath, err := exec.LookPath("sh"); err == nil {
 		cmd := exec.Command(shPath, "-n")
 		cmd.Stdin = bytes.NewReader(wrapper)

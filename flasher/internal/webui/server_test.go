@@ -391,9 +391,11 @@ func TestStockRootProbeAndAutomaticStage1API(t *testing.T) {
 }
 
 type fakeStage2Exec struct {
-	permanent      bool
-	hasStockRootfs bool
-	uploaded       map[string][]byte
+	permanent            bool
+	hasStockRootfs       bool
+	pendingDefaultsCalls int
+	postCalls            int
+	uploaded             map[string][]byte
 }
 
 func (f *fakeStage2Exec) Mode() string { return "mock" }
@@ -424,7 +426,14 @@ func (f *fakeStage2Exec) Run(ctx context.Context, cmd string) (*transport.ShellR
 		out := fmt.Sprintf("===UNAME===\nLinux OpenWrt 6.6.144 armv7l\n===RELEASE===\nDISTRIB_RELEASE='24.10.8'\nDISTRIB_REVISION='r29233'\n===BOARD===\nzte,mf289f\n===MOUNTS===\n%s===TMPFREE===\n100000\n===MTD===\n%s===RADIOS===\nphy0\nphy1\n===MODEM===\n/dev/cdc-wdm0\n===USBID===\n19d2:1432\n===DMESG===\n", mounts, testdata.OpenWrtMTD)
 		return &transport.ShellResult{Stdout: out}, nil
 	case strings.Contains(cmd, "===OVERLAY==="):
-		out := fmt.Sprintf("===UNAME===\nLinux MF289F 6.6.144 armv7l\n===BOARD===\nzte,mf289f\n===RELEASE===\nDISTRIB_RELEASE='24.10.8'\nDISTRIB_REVISION='r29233'\n===MOUNTS===\n%s===MTD===\n%s===OVERLAY===\n/dev/ubi0_2 13.3M 0.7M 12.6M 5%% /overlay\n===WIFI===\n{\"radio0\":{\"up\":true,\"config\":{\"band\":\"2g\",\"channel\":1}},\"radio1\":{\"up\":true,\"config\":{\"band\":\"5g\",\"channel\":36}}}\n===MODEM===\n/dev/cdc-wdm0\n===CRASHES===\n", mounts, testdata.OpenWrtMTD)
+		f.postCalls++
+		defaultsOut := ""
+		tuningOut := "flow=1\nirq=1\n"
+		if f.pendingDefaultsCalls > 0 && f.postCalls <= f.pendingDefaultsCalls {
+			defaultsOut = "99-asu-defaults\n"
+			tuningOut = "flow=0\nirq=0\n"
+		}
+		out := fmt.Sprintf("===UNAME===\nLinux MF289F 6.6.144 armv7l\n===BOARD===\nzte,mf289f\n===RELEASE===\nDISTRIB_RELEASE='24.10.8'\nDISTRIB_REVISION='r29233'\n===MOUNTS===\n%s===MTD===\n%s===OVERLAY===\n/dev/ubi0_2 13.3M 0.7M 12.6M 5%% /overlay\n===WIFI===\n{\"radio0\":{\"up\":true,\"config\":{\"band\":\"2g\",\"channel\":1}},\"radio1\":{\"up\":true,\"config\":{\"band\":\"5g\",\"channel\":36}}}\n===MODEM===\n/dev/cdc-wdm0\n===TUNING===\n%s===DEFAULTS===\n%s===CRASHES===\n", mounts, testdata.OpenWrtMTD, tuningOut, defaultsOut)
 		return &transport.ShellResult{Stdout: out}, nil
 	case strings.Contains(cmd, "===UBINFO==="):
 		if f.permanent {
@@ -534,14 +543,17 @@ func TestEndToEndStage2AndPostInstallAPI(t *testing.T) {
 		t.Fatalf("stale Stage 2 status after failed preflight: %+v, error=%q", snap.Stage2Result, snap.LastError)
 	}
 
-	// Verify permanent OpenWrt.
+	// Verify permanent OpenWrt (including settling while /etc/uci-defaults is still running).
+	srv.postInstallRetryDelay = 10 * time.Millisecond
+	fake.pendingDefaultsCalls = 2
+	fake.postCalls = 0
 	rec = doAuthedJSON(t, srv, http.MethodPost, "/api/postinstall/verify", map[string]any{"host": "192.168.1.1"})
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("postinstall verify failed: %d %s", rec.Code, rec.Body.String())
 	}
 	snap = waitIdle(t, st)
-	if snap.PostInstall == nil || !snap.PostInstall.AllHealthy || !snap.PostInstall.UBILayoutOK {
-		t.Fatalf("expected PostInstall.AllHealthy=true, got: %+v", snap.PostInstall)
+	if snap.PostInstall == nil || !snap.PostInstall.AllHealthy || !snap.PostInstall.UBILayoutOK || snap.PostInstall.FirstBootPending || !snap.PostInstall.MultiCoreTuningActive || fake.postCalls != 3 {
+		t.Fatalf("expected settled PostInstall after FirstBootPending cleared, got: postCalls=%d rep=%+v", fake.postCalls, snap.PostInstall)
 	}
 }
 

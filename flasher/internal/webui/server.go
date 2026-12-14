@@ -34,14 +34,15 @@ type SSHExecutorFactory func(cfg transport.SSHConfig) stage2.SSHExecutor
 
 // Server exposes the localhost-only Web UI and JSON/SSE API.
 type Server struct {
-	State        *AppState
-	ImagesClient *images.Client
-	SSHFactory   SSHExecutorFactory
-	StockFactory func(cfg stockroot.Config) stockroot.Executor
-	sessionToken string
-	mux          *http.ServeMux
-	staticSub    fs.FS
-	indexHTML    string
+	State                 *AppState
+	ImagesClient          *images.Client
+	SSHFactory            SSHExecutorFactory
+	StockFactory          func(cfg stockroot.Config) stockroot.Executor
+	postInstallRetryDelay time.Duration
+	sessionToken          string
+	mux                   *http.ServeMux
+	staticSub             fs.FS
+	indexHTML             string
 }
 
 // NewServer creates a localhost Web UI server backed by state.
@@ -60,8 +61,9 @@ func NewServer(state *AppState) (*Server, error) {
 	}
 
 	s := &Server{
-		State:        state,
-		ImagesClient: images.NewClient(),
+		State:                 state,
+		ImagesClient:          images.NewClient(),
+		postInstallRetryDelay: 5 * time.Second,
 		SSHFactory: func(cfg transport.SSHConfig) stage2.SSHExecutor {
 			return transport.NewSSHRunner(cfg)
 		},
@@ -1745,14 +1747,38 @@ func (s *Server) handlePostInstallVerify(w http.ResponseWriter, r *http.Request)
 	s.State.broadcastState()
 
 	exec := s.SSHFactory(req.toConfig("192.168.1.1"))
+	retryDelay := s.postInstallRetryDelay
+	if retryDelay <= 0 {
+		retryDelay = 5 * time.Second
+	}
 	go func() {
-		rep, vErr := stage2.VerifyPostInstall(ctx, exec, func(msg string) {
-			s.State.Log("info", "postinstall", msg)
-		})
-		if vErr != nil {
-			s.State.Log("error", "postinstall", tr(en, "Post-Install-Prüfung fehlgeschlagen: ", "Post-install verification failed: ")+vErr.Error())
-			s.State.finishTask(vErr)
-			return
+		var (
+			rep  *stage2.PostInstallReport
+			vErr error
+		)
+		const maxSettlingRetries = 4
+		for attempt := 0; attempt <= maxSettlingRetries; attempt++ {
+			rep, vErr = stage2.VerifyPostInstall(ctx, exec, func(msg string) {
+				s.State.Log("info", "postinstall", msg)
+			})
+			if vErr != nil {
+				s.State.Log("error", "postinstall", tr(en, "Post-Install-Prüfung fehlgeschlagen: ", "Post-install verification failed: ")+vErr.Error())
+				s.State.finishTask(vErr)
+				return
+			}
+			if !rep.AllHealthy || !rep.FirstBootPending || attempt == maxSettlingRetries {
+				break
+			}
+			s.State.Log("info", "postinstall", tr(en,
+				"Erster Start schließt Erstkonfiguration (/etc/uci-defaults) noch ab, prüfe in 5 Sekunden erneut...",
+				"First boot is still finishing initial setup (/etc/uci-defaults), re-checking in 5 seconds...",
+			))
+			select {
+			case <-ctx.Done():
+				s.State.finishTask(ctx.Err())
+				return
+			case <-time.After(retryDelay):
+			}
 		}
 		s.State.mu.Lock()
 		s.State.postInstall = rep

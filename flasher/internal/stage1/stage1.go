@@ -449,18 +449,21 @@ func buildRelayStage1Wrapper(profileID, mode, scriptURL, scriptMD5, imageURL, im
 	b.WriteString("DONE_URL=" + transport.ShellQuote(doneURL) + "\n")
 	b.WriteString("SCRIPT_DST=" + transport.ShellQuote(RemoteScriptPath) + "\n")
 	b.WriteString("IMAGE_DST=" + transport.ShellQuote(RemoteImagePath) + "\n")
-	b.WriteString(`report() { printf '%s\n' "$1"; printf '%s' "$1" | curl -fsSL -X POST --data-binary @- "$REPORT_URL" >/dev/null 2>&1 || true; }
+	b.WriteString(`report() {
+  printf '%s' "$1" | curl -fsSL --connect-timeout 15 -X POST --data-binary @- "$REPORT_URL" >/dev/null 2>&1 || true
+  (printf '%s\n' "$1") 2>/dev/null || true
+}
 fail_early() {
   rc="$1"; msg="$2"
-  printf '%s\n' "$msg" >&2
-  printf '%s\n' "$msg" | curl -fsSL -X POST --data-binary @- "${DONE_URL}?rc=${rc}" >/dev/null 2>&1 || true
+  printf '%s\n' "$msg" | curl -fsSL --connect-timeout 15 -X POST --data-binary @- "${DONE_URL}?rc=${rc}" >/dev/null 2>&1 || true
+  (printf '%s\n' "$msg" >&2) 2>/dev/null || true
   exit "$rc"
 }
 for tool in curl md5sum awk sh rm mv cat; do
   which "$tool" >/dev/null 2>&1 || fail_early 14 "FAIL: missing required tool on router: ${tool}"
 done
 report "Downloading verified router_stage1_initramfs.sh into /tmp/..."
-curl -fsSL -o "${SCRIPT_DST}.tmp" "$SCRIPT_URL" || fail_early 10 "FAIL: failed to download router_stage1_initramfs.sh"
+curl -fsSL --connect-timeout 15 -o "${SCRIPT_DST}.tmp" "$SCRIPT_URL" || fail_early 10 "FAIL: failed to download router_stage1_initramfs.sh"
 GOT_SCRIPT_MD5="$(md5sum "${SCRIPT_DST}.tmp" | awk '{print $1}')"
 [ "$GOT_SCRIPT_MD5" = "$SCRIPT_MD5" ] || { rm -f "${SCRIPT_DST}.tmp"; fail_early 15 "FAIL: router_stage1_initramfs.sh MD5 mismatch (${GOT_SCRIPT_MD5} != ${SCRIPT_MD5})"; }
 mv "${SCRIPT_DST}.tmp" "$SCRIPT_DST"
@@ -476,7 +479,7 @@ if [ -f "$IMAGE_DST" ]; then
 fi
 if [ "$NEED_DL" = "1" ]; then
   report "Downloading verified OpenWrt initramfs into /tmp/..."
-  curl -fsSL -o "${IMAGE_DST}.tmp" "$IMAGE_URL" || fail_early 10 "FAIL: failed to download initramfs.itb"
+  curl -fsSL --connect-timeout 15 -o "${IMAGE_DST}.tmp" "$IMAGE_URL" || fail_early 10 "FAIL: failed to download initramfs.itb"
   GOT_IMG_MD5="$(md5sum "${IMAGE_DST}.tmp" | awk '{print $1}')"
   [ "$GOT_IMG_MD5" = "$IMAGE_MD5" ] || { rm -f "${IMAGE_DST}.tmp"; fail_early 15 "FAIL: downloaded initramfs MD5 mismatch (${GOT_IMG_MD5} != ${IMAGE_MD5})"; }
   mv "${IMAGE_DST}.tmp" "$IMAGE_DST"
@@ -490,10 +493,14 @@ report "Executing router_stage1_initramfs.sh --${MODE} (SIGPIPE-safe local log).
 set +e
 sh "$SCRIPT_DST" --profile "$PROFILE" "--${MODE}" --md5 "$IMAGE_MD5" "$IMAGE_DST" > "$LOG_FILE" 2>&1
 RC=$?
-set -e
-cat "$LOG_FILE"
-curl -fsSL -X POST --data-binary @"$LOG_FILE" "${DONE_URL}?rc=${RC}" >/dev/null 2>&1 || true
-rm -f "$LOG_FILE"
+# Deliver DONE_URL BEFORE writing to stdout so a broken outer chkSvr/SSH pipe (SIGPIPE on cat)
+# can never suppress the verified relay result. Keep LOG_FILE on disk if DONE_URL upload fails.
+if curl -fsSL --connect-timeout 15 -X POST --data-binary @"$LOG_FILE" "${DONE_URL}?rc=${RC}" >/dev/null 2>&1; then
+  (cat "$LOG_FILE") 2>/dev/null || true
+  rm -f "$LOG_FILE"
+else
+  (cat "$LOG_FILE") 2>/dev/null || true
+fi
 exit "$RC"
 `)
 	return b.String()

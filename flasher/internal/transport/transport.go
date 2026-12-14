@@ -44,14 +44,41 @@ type Runner interface {
 
 // SSHConfig configures a pure-Go SSH connection to OpenWrt (Dropbear) or stock SSH.
 type SSHConfig struct {
-	Host           string
-	Port           int
-	User           string
-	Password       string
-	PrivateKeyPath string
-	ConnectTimeout time.Duration
-	CommandTimeout time.Duration
-	OnHostKey      func(fingerprint string)
+	Host              string
+	Port              int
+	User              string
+	Password          string
+	PrivateKeyPath    string
+	ConnectTimeout    time.Duration
+	CommandTimeout    time.Duration
+	KeepAliveInterval time.Duration
+	KeepAliveCountMax int
+	OnHostKey         func(fingerprint string)
+}
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) Bytes() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make([]byte, b.buf.Len())
+	copy(out, b.buf.Bytes())
+	return out
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 // SSHRunner implements Runner over golang.org/x/crypto/ssh.
@@ -80,7 +107,63 @@ func NewSSHRunner(cfg SSHConfig) *SSHRunner {
 	if cfg.CommandTimeout <= 0 {
 		cfg.CommandTimeout = 120 * time.Second
 	}
+	if cfg.KeepAliveInterval == 0 {
+		cfg.KeepAliveInterval = 5 * time.Second
+	}
+	if cfg.KeepAliveCountMax == 0 {
+		cfg.KeepAliveCountMax = 3
+	}
 	return &SSHRunner{cfg: cfg}
+}
+
+// startKeepalive sends RFC 4254 keepalive@openssh.com global requests at
+// KeepAliveInterval and closes client if the peer fails to reply within
+// KeepAliveCountMax * KeepAliveInterval (mirroring OpenSSH ServerAliveInterval=5
+// and ServerAliveCountMax=3). This detects half-open TCP sockets promptly when
+// sysupgrade reboots the router without delivering a TCP FIN.
+func (r *SSHRunner) startKeepalive(client *ssh.Client) func() {
+	interval := r.cfg.KeepAliveInterval
+	maxMissed := r.cfg.KeepAliveCountMax
+	if interval <= 0 || maxMissed <= 0 {
+		return func() {}
+	}
+	stopCh := make(chan struct{})
+	var once sync.Once
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		replyTimeout := time.Duration(maxMissed) * interval
+		for {
+			select {
+			case <-stopCh:
+				return
+			case <-ticker.C:
+				replyCh := make(chan error, 1)
+				go func() {
+					_, _, err := client.SendRequest("keepalive@openssh.com", true, nil)
+					replyCh <- err
+				}()
+				timer := time.NewTimer(replyTimeout)
+				select {
+				case <-stopCh:
+					timer.Stop()
+					return
+				case err := <-replyCh:
+					timer.Stop()
+					if err != nil {
+						_ = client.Close()
+						return
+					}
+				case <-timer.C:
+					_ = client.Close()
+					return
+				}
+			}
+		}
+	}()
+	return func() {
+		once.Do(func() { close(stopCh) })
+	}
 }
 
 func (r *SSHRunner) Mode() string { return "ssh" }
@@ -214,34 +297,47 @@ func (r *SSHRunner) Run(ctx context.Context, cmd string) (*ShellResult, error) {
 	}
 	defer sess.Close()
 
-	var stdoutBuf, stderrBuf bytes.Buffer
+	var stdoutBuf, stderrBuf lockedBuffer
 	sess.Stdout = &stdoutBuf
 	sess.Stderr = &stderrBuf
+
+	stopKeepalive := r.startKeepalive(client)
+	defer stopKeepalive()
 
 	done := make(chan error, 1)
 	go func() {
 		done <- sess.Run(cmd)
 	}()
 
+	var canceledErr error
 	select {
 	case <-ctx.Done():
+		canceledErr = ctx.Err()
 		_ = sess.Close()
 		_ = client.Close()
-		return nil, ctx.Err()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+		}
 	case err = <-done:
 	}
 
+	stdoutBytes := stdoutBuf.Bytes()
 	res := &ShellResult{
-		Stdout:   stdoutBuf.String(),
+		Stdout:   string(stdoutBytes),
 		Stderr:   stderrBuf.String(),
-		Bytes:    int64(stdoutBuf.Len()),
+		Bytes:    int64(len(stdoutBytes)),
 		Duration: time.Since(start),
 	}
-	m := md5.Sum(stdoutBuf.Bytes())
-	s := sha256.Sum256(stdoutBuf.Bytes())
+	m := md5.Sum(stdoutBytes)
+	s := sha256.Sum256(stdoutBytes)
 	res.MD5 = hex.EncodeToString(m[:])
 	res.SHA256 = hex.EncodeToString(s[:])
 
+	if canceledErr != nil {
+		res.ExitCode = -1
+		return res, canceledErr
+	}
 	if err != nil {
 		var exitErr *ssh.ExitError
 		if errors.As(err, &exitErr) {
@@ -253,6 +349,7 @@ func (r *SSHRunner) Run(ctx context.Context, cmd string) (*ShellResult, error) {
 			res.ExitCode = -1
 			return res, err
 		}
+		res.ExitCode = -1
 		return res, err
 	}
 	return res, nil
@@ -283,8 +380,11 @@ func (r *SSHRunner) Stream(ctx context.Context, cmd string, dst io.Writer) (*She
 	if err != nil {
 		return nil, fmt.Errorf("SSH stdout pipe: %w", err)
 	}
-	var stderrBuf bytes.Buffer
+	var stderrBuf lockedBuffer
 	sess.Stderr = &stderrBuf
+
+	stopKeepalive := r.startKeepalive(client)
+	defer stopKeepalive()
 
 	if err := sess.Start(cmd); err != nil {
 		return nil, fmt.Errorf("SSH start command: %w", err)
@@ -375,8 +475,11 @@ func (r *SSHRunner) UploadFile(ctx context.Context, localPath, remotePath string
 	if err != nil {
 		return 0, "", "", fmt.Errorf("SSH stdin pipe: %w", err)
 	}
-	var stderrBuf bytes.Buffer
+	var stderrBuf lockedBuffer
 	sess.Stderr = &stderrBuf
+
+	stopKeepalive := r.startKeepalive(client)
+	defer stopKeepalive()
 
 	cmd := fmt.Sprintf("cat > %s", ShellQuote(remotePath))
 	if err := sess.Start(cmd); err != nil {
@@ -457,8 +560,11 @@ func (r *SSHRunner) UploadBytes(ctx context.Context, data []byte, remotePath str
 	if err != nil {
 		return 0, "", "", fmt.Errorf("SSH stdin pipe: %w", err)
 	}
-	var stderrBuf bytes.Buffer
+	var stderrBuf lockedBuffer
 	sess.Stderr = &stderrBuf
+
+	stopKeepalive := r.startKeepalive(client)
+	defer stopKeepalive()
 
 	cmd := fmt.Sprintf("cat > %s", ShellQuote(remotePath))
 	if err := sess.Start(cmd); err != nil {
