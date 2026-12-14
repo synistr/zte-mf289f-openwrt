@@ -34,6 +34,13 @@ jobs:
           go vet ./...
           go test -race -count=1 ./...
 
+      - name: Run static analysis and vulnerability scan
+        working-directory: flasher
+        run: |
+          set -euo pipefail
+          go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+          go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
       - name: Verify shell, Python, and JS syntax
         run: |
           set -euo pipefail

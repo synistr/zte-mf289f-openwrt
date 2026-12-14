@@ -10,9 +10,11 @@ Verifies before transferring anything to the router:
    - Only crc32 / sha1 / md5 hash nodes (NO sha256!)
    - Load/Entry address == 0x80208000
    - Default config == config@ap.dk04.1-c1
-4. root is a valid SquashFS ('hsqs') image
+   - Recomputes every selected kernel/FDT hash value
+4. root is a valid SquashFS ('hsqs') image containing the required LAN, SSH,
+   Wi-Fi, sysupgrade and QMI packages and critical files
 5. Sizes fit safely inside mtd17 (29 MiB) with >= 10 MiB headroom for UBI + rootfs_data
-6. Checks whether custom /etc/uci-defaults/99-asu-defaults is included (if unsquashfs is installed)
+6. Checks whether custom /etc/uci-defaults/99-asu-defaults is included
    and warns if the placeholder password was left unchanged.
 """
 
@@ -26,6 +28,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import zlib
 from pathlib import Path
 
 ALLOWED_UBOOT_HASHES = {"crc32", "sha1", "md5"}
@@ -33,6 +36,51 @@ EXPECTED_LOAD_ENTRY = "0x80208000"
 EXPECTED_DEFAULT_CONFIG = "config@ap.dk04.1-c1"
 MTD17_SIZE = 0x1D00000  # 30,408,704 bytes (29 MiB)
 MIN_HEADROOM = 10 * 1024 * 1024  # 10 MiB
+MAX_IMAGE_BYTES = 32 * 1024 * 1024
+MAX_EXPANDED_ARCHIVE_BYTES = 64 * 1024 * 1024
+CRITICAL_ROOTFS_FILES = {
+    "etc/board.d/02_network",
+    "etc/init.d/network",
+    "etc/init.d/dropbear",
+    "etc/init.d/dnsmasq",
+    "lib/upgrade/platform.sh",
+    "sbin/sysupgrade",
+    "usr/libexec/validate_firmware_image",
+}
+REQUIRED_PACKAGES = (
+    ("base-files", {"base-files"}, None),
+    ("busybox", {"busybox"}, None),
+    ("kernel", {"kernel"}, None),
+    ("libc", {"libc"}, None),
+    ("logd", {"logd"}, None),
+    ("netifd", {"netifd"}, None),
+    ("dnsmasq", {"dnsmasq"}, None),
+    ("dropbear", {"dropbear"}, None),
+    ("firewall4", {"firewall4"}, None),
+    ("fstools", {"fstools"}, None),
+    ("mtd", {"mtd"}, None),
+    ("procd", {"procd"}, None),
+    ("procd-ujail", {"procd-ujail"}, None),
+    ("ubus", {"ubus"}, None),
+    ("ubusd", {"ubusd"}, None),
+    ("uci", {"uci"}, None),
+    ("uclient-fetch", {"uclient-fetch"}, None),
+    ("nftables", {"nftables", "nftables-json"}, None),
+    ("odhcp6c", {"odhcp6c"}, None),
+    ("odhcpd-ipv6only", {"odhcpd-ipv6only"}, None),
+    ("ath10k-board-qca4019", {"ath10k-board-qca4019"}, None),
+    ("ath10k driver", {"kmod-ath10k-ct", "kmod-ath10k"}, None),
+    ("QCA4019 firmware", {"ath10k-firmware-qca4019-ct", "ath10k-firmware-qca4019"}, None),
+    ("QCA9984 firmware", {"ath10k-firmware-qca9984-ct", "ath10k-firmware-qca9984"}, None),
+    ("WPA access-point service", set(), "wpad-"),
+    ("kmod-gpio-button-hotplug", {"kmod-gpio-button-hotplug"}, None),
+    ("kmod-usb-dwc3", {"kmod-usb-dwc3"}, None),
+    ("kmod-usb-dwc3-qcom", {"kmod-usb-dwc3-qcom"}, None),
+    ("kmod-usb3", {"kmod-usb3"}, None),
+    ("kmod-usb-net-qmi-wwan", {"kmod-usb-net-qmi-wwan"}, None),
+    ("kmod-usb-serial-option", {"kmod-usb-serial-option"}, None),
+    ("uqmi", {"uqmi"}, None),
+)
 
 
 def md5_bytes(data: bytes) -> str:
@@ -43,9 +91,21 @@ def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def check_fit_with_dumpimage(kernel_path: Path) -> None:
+def _digest_hex(algo: str, data: bytes) -> str:
+    if algo == "crc32":
+        return f"{zlib.crc32(data) & 0xFFFFFFFF:08x}"
+    if algo == "sha1":
+        return hashlib.sha1(data).hexdigest()
+    if algo == "md5":
+        return hashlib.md5(data).hexdigest()
+    raise RuntimeError(f"Unsupported FIT hash algorithm: {algo}")
+
+
+def check_fit_with_dumpimage(kernel_path: Path, work_dir: Path) -> None:
     if not shutil.which("dumpimage"):
         raise RuntimeError("dumpimage not found on host; install 'u-boot-tools'")
+    if not shutil.which("fdtget"):
+        raise RuntimeError("fdtget not found on host; install 'device-tree-compiler'")
 
     proc = subprocess.run(
         ["dumpimage", "-l", str(kernel_path)],
@@ -77,10 +137,139 @@ def check_fit_with_dumpimage(kernel_path: Path) -> None:
             f"Unexpected Default Configuration: {m_cfg.group(1) if m_cfg else None}, expected={EXPECTED_DEFAULT_CONFIG}"
         )
 
+    images: dict[str, dict[str, object]] = {}
+    current: dict[str, object] | None = None
+    pending_algo: str | None = None
+    for line in out.splitlines():
+        image_match = re.match(r"^ Image ([0-9]+) \(([^)]+)\)$", line)
+        if image_match:
+            current = {
+                "index": int(image_match.group(1)),
+                "name": image_match.group(2),
+                "type": "",
+                "hashes": [],
+            }
+            images[image_match.group(2)] = current
+            pending_algo = None
+            continue
+        if current is None:
+            continue
+        type_match = re.match(r"^  Type:\s+(.+)$", line)
+        if type_match:
+            current["type"] = type_match.group(1).strip()
+            continue
+        algo_match = re.match(r"^  Hash algo:\s+(\S+)$", line)
+        if algo_match:
+            pending_algo = algo_match.group(1).lower()
+            continue
+        value_match = re.match(r"^  Hash value:\s+([0-9a-fA-F]+)$", line)
+        if value_match and pending_algo:
+            hashes = current["hashes"]
+            assert isinstance(hashes, list)
+            hashes.append((pending_algo, value_match.group(1).lower()))
+            pending_algo = None
+
+    configurations: dict[str, dict[str, str]] = {}
+    current_config: dict[str, str] | None = None
+    for line in out.splitlines():
+        config_match = re.match(r"^ Configuration [0-9]+ \(([^)]+)\)$", line)
+        if config_match:
+            current_config = {}
+            configurations[config_match.group(1)] = current_config
+            continue
+        if current_config is None:
+            continue
+        ref_match = re.match(r"^  (Kernel|FDT|Init Ramdisk):\s+(\S+)$", line)
+        if ref_match:
+            current_config[ref_match.group(1)] = ref_match.group(2)
+
+    selected = configurations.get(EXPECTED_DEFAULT_CONFIG)
+    if selected is None:
+        raise RuntimeError("Default FIT configuration details are missing")
+    expected_types = {"Kernel": "Kernel Image", "FDT": "Flat Device Tree"}
+    verified_hashes = 0
+    selected_compatibles: set[str] = set()
+    for role, expected_type in expected_types.items():
+        name = selected.get(role)
+        image = images.get(name or "")
+        if not name or image is None or image["type"] != expected_type:
+            raise RuntimeError(f"Default FIT configuration has invalid {role} reference: {name!r}")
+        hashes = image["hashes"]
+        assert isinstance(hashes, list)
+        if not hashes:
+            raise RuntimeError(f"Selected FIT {role} image {name!r} has no hash")
+        payload_path = work_dir / f"fit-payload-{image['index']}"
+        subprocess.run(
+            ["dumpimage", "-T", "flat_dt", "-p", str(image["index"]), "-o", str(payload_path), str(kernel_path)],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        payload = payload_path.read_bytes()
+        if role == "FDT":
+            compat_proc = subprocess.run(
+                ["fdtget", str(payload_path), "/", "compatible"],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            selected_compatibles = set(compat_proc.stdout.split())
+            supported = selected_compatibles.intersection({"zte,mf289f", "zte,mf286d"})
+            if supported != {"zte,mf289f"}:
+                raise RuntimeError(
+                    f"Default FIT FDT identifies {sorted(selected_compatibles)}, expected exactly zte,mf289f"
+                )
+        for algo, expected in hashes:
+            actual = _digest_hex(algo, payload)
+            if actual != expected:
+                raise RuntimeError(
+                    f"FIT {role} image {name!r} {algo} digest mismatch: got {actual}, expected {expected}"
+                )
+            verified_hashes += 1
+
     print(
-        f"  [OK] FIT check passed: hashes={sorted(algos)}, "
-        f"load/entry={EXPECTED_LOAD_ENTRY}, config={EXPECTED_DEFAULT_CONFIG}"
+        f"  [OK] FIT check passed: hashes={sorted(algos)} ({verified_hashes} selected payload hashes verified), "
+        f"load/entry={EXPECTED_LOAD_ENTRY}, config={EXPECTED_DEFAULT_CONFIG}, compatible={sorted(selected_compatibles)}"
     )
+
+
+def audit_rootfs(root_path: Path, work_dir: Path) -> tuple[str, set[str], Path]:
+    if not shutil.which("unsquashfs"):
+        raise RuntimeError("unsquashfs not found on host; install 'squashfs-tools'")
+    out_dir = work_dir / "squashfs-root"
+    subprocess.run(
+        ["unsquashfs", "-no-progress", "-no-xattrs", "-no-exit-code", "-d", str(out_dir), str(root_path)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    package_locations = (
+        ("apk", out_dir / "lib/apk/packages"),
+        ("opkg", out_dir / "usr/lib/opkg/info"),
+    )
+    manager = ""
+    packages: set[str] = set()
+    for candidate_manager, package_dir in package_locations:
+        if package_dir.is_dir():
+            manager = candidate_manager
+            packages = {entry.name.removesuffix(".list") for entry in package_dir.glob("*.list")}
+            break
+    if not manager or not packages:
+        raise RuntimeError("Installed apk/opkg package metadata is missing from the root filesystem")
+
+    missing_packages = []
+    for label, alternatives, prefix in REQUIRED_PACKAGES:
+        if packages.intersection(alternatives) or (prefix and any(name.startswith(prefix) for name in packages)):
+            continue
+        missing_packages.append(label)
+    if missing_packages:
+        raise RuntimeError(f"Root filesystem is missing required packages: {', '.join(sorted(missing_packages))}")
+
+    missing_files = sorted(path for path in CRITICAL_ROOTFS_FILES if not (out_dir / path).is_file())
+    if missing_files:
+        raise RuntimeError(f"Root filesystem is missing critical files: {', '.join(missing_files)}")
+    print(f"  [OK] rootfs : {manager}, {len(packages)} installed packages; required package/file set verified")
+    return manager, packages, out_dir
 
 
 def verify_sysupgrade(image_path: Path) -> None:
@@ -88,6 +277,8 @@ def verify_sysupgrade(image_path: Path) -> None:
         raise FileNotFoundError(f"Image not found: {image_path}")
 
     raw = image_path.read_bytes()
+    if len(raw) > MAX_IMAGE_BYTES:
+        raise RuntimeError(f"Image exceeds strict {MAX_IMAGE_BYTES}-byte size cap")
     img_md5 = md5_bytes(raw)
     img_sha256 = sha256_bytes(raw)
     print(f"Image: {image_path}")
@@ -98,14 +289,27 @@ def verify_sysupgrade(image_path: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="mf289f_verify_") as tmp:
         tmp_path = Path(tmp)
         with tarfile.open(image_path, "r:*") as tf:
-            names = tf.getnames()
-            for req in [
+            members = tf.getmembers()
+            names = [member.name for member in members]
+            expanded_size = sum(member.size for member in members if member.isfile())
+            if expanded_size > MAX_EXPANDED_ARCHIVE_BYTES:
+                raise RuntimeError(
+                    f"Expanded archive members exceed {MAX_EXPANDED_ARCHIVE_BYTES}-byte verification limit"
+                )
+            if any(name.startswith("sysupgrade-zte_mf286d/") for name in names):
+                raise RuntimeError("Archive mixes MF289F and MF286D profiles")
+            required_members = [
                 "sysupgrade-zte_mf289f/CONTROL",
                 "sysupgrade-zte_mf289f/kernel",
                 "sysupgrade-zte_mf289f/root",
-            ]:
-                if req not in names:
-                    raise RuntimeError(f"Missing required archive member: {req}")
+            ]
+            for req in required_members:
+                count = names.count(req)
+                if count != 1:
+                    raise RuntimeError(f"Required archive member must occur exactly once: {req} (found {count})")
+                member = tf.getmember(req)
+                if not member.isfile() or member.size > MAX_IMAGE_BYTES:
+                    raise RuntimeError(f"Required archive member is not a bounded regular file: {req}")
 
             control_f = tf.extractfile("sysupgrade-zte_mf289f/CONTROL")
             kernel_f = tf.extractfile("sysupgrade-zte_mf289f/kernel")
@@ -126,7 +330,7 @@ def verify_sysupgrade(image_path: Path) -> None:
 
         kpath = tmp_path / "kernel"
         kpath.write_bytes(kernel)
-        check_fit_with_dumpimage(kpath)
+        check_fit_with_dumpimage(kpath, tmp_path)
 
         total_image_size = len(kernel) + len(root)
         margin = MTD17_SIZE - total_image_size
@@ -137,39 +341,22 @@ def verify_sysupgrade(image_path: Path) -> None:
         print(f"  [OK] root   : {len(root):,} bytes ({len(root) / 1048576:.2f} MiB), md5={md5_bytes(root)}")
         print(f"  [OK] mtd17  : {margin / 1048576:.2f} MiB headroom remaining for UBI overhead + rootfs_data")
 
-        if shutil.which("unsquashfs"):
-            rpath = tmp_path / "root"
-            rpath.write_bytes(root)
-            listing = subprocess.run(
-                ["unsquashfs", "-l", str(rpath)],
-                capture_output=True,
-                text=True,
-                check=True,
-            ).stdout
-            has_defaults = "etc/uci-defaults/99-asu-defaults" in listing
-            print(
-                f"  [INFO] Custom Wi-Fi uci-defaults present: "
-                f"{'YES (99-asu-defaults)' if has_defaults else 'NO (stock Wi-Fi off by default)'}"
-            )
-            if has_defaults:
-                out_dir = tmp_path / "sq"
-                subprocess.run(
-                    ["unsquashfs", "-d", str(out_dir), str(rpath), "etc/uci-defaults/99-asu-defaults"],
-                    capture_output=True,
-                    text=True,
-                    check=True,
-                )
-                script_text = (out_dir / "etc/uci-defaults/99-asu-defaults").read_text(
-                    encoding="utf-8", errors="replace"
-                )
-                if "CHANGE-ME-STRONG-WPA2-KEY" in script_text:
-                    print("  [WARN] Placeholder WPA2 key 'CHANGE-ME-STRONG-WPA2-KEY' is still present in 99-asu-defaults!")
-                if shutil.which("sh"):
-                    subprocess.run(
-                        ["sh", "-n", str(out_dir / "etc/uci-defaults/99-asu-defaults")],
-                        check=True,
-                    )
-                    print("  [OK] 99-asu-defaults passed 'sh -n' syntax check")
+        rpath = tmp_path / "root"
+        rpath.write_bytes(root)
+        _, _, out_dir = audit_rootfs(rpath, tmp_path)
+        defaults_path = out_dir / "etc/uci-defaults/99-asu-defaults"
+        has_defaults = defaults_path.is_file()
+        print(
+            f"  [INFO] Custom Wi-Fi uci-defaults present: "
+            f"{'YES (99-asu-defaults)' if has_defaults else 'NO (stock Wi-Fi off by default)'}"
+        )
+        if has_defaults:
+            script_text = defaults_path.read_text(encoding="utf-8", errors="replace")
+            if "CHANGE-ME-STRONG-WPA2-KEY" in script_text:
+                print("  [WARN] Placeholder WPA2 key 'CHANGE-ME-STRONG-WPA2-KEY' is still present in 99-asu-defaults!")
+            if shutil.which("sh"):
+                subprocess.run(["sh", "-n", str(defaults_path)], check=True)
+                print("  [OK] 99-asu-defaults passed 'sh -n' syntax check")
 
     print("\nALL OFFLINE CHECKS PASSED.")
 

@@ -31,6 +31,7 @@ var EmbeddedTuneIRQScript []byte
 const (
 	RemoteSysupgradePath = "/tmp/openwrt-sysupgrade.bin"
 	MinTmpFreeKiB        = int64(24576) // 24 MiB
+	sysupgradeHandoffLog = "Commencing upgrade. Closing all shell sessions."
 )
 
 // SSHExecutor combines Runner + Uploader for Stage-2 and Post-Install operations over OpenWrt Dropbear SSH.
@@ -357,8 +358,8 @@ func ExecuteSysupgrade(
 	if err != nil {
 		return nil, fmt.Errorf("local sysupgrade verification failed: %w", err)
 	}
-	emit(fmt.Sprintf("Local image OK: %d B, md5=%s, kernel=%d B, root=%d B, headroom=%.2f MiB, hashes=%v",
-		sysRep.Size, sysRep.MD5, sysRep.KernelSize, sysRep.RootSize, float64(sysRep.HeadroomBytes)/1048576.0, sysRep.FIT.HashAlgos))
+	emit(fmt.Sprintf("Local image OK: %d B, md5=%s, kernel=%d B, root=%d B, %s_packages=%d, FIT_hashes_verified=%d, headroom=%.2f MiB, hashes=%v",
+		sysRep.Size, sysRep.MD5, sysRep.KernelSize, sysRep.RootSize, sysRep.RootfsPackageManager, sysRep.RootfsPackageCount, sysRep.FIT.VerifiedHashNodes, float64(sysRep.HeadroomBytes)/1048576.0, sysRep.FIT.HashAlgos))
 
 	// 2. Live initramfs preflight check
 	inspect, err := InspectInitramfs(ctx, exec, onLog)
@@ -492,24 +493,46 @@ func ExecuteSysupgrade(
 		}
 	}
 
+	if isExpectedSysupgradeHandoff(flashRes, flashErr) {
+		out.FlashInitiated = true
+		out.Message = "sysupgrade -n handed control to procd and closed SSH as expected. The router is flashing NAND and will reboot in about 60 to 90 seconds. Do not unplug power."
+		emit(out.Message)
+		return out, nil
+	}
 	if flashErr != nil {
-		if isExpectedSysupgradeDisconnect(flashErr) {
-			out.FlashInitiated = true
-			out.Message = "sysupgrade -n started and SSH closed as expected. The router is flashing NAND and will reboot in about 60 to 90 seconds. Do not unplug power."
-			emit(out.Message)
-			return out, nil
-		}
 		return out, fmt.Errorf("sysupgrade -n error: %w (output=%s)", flashErr, out.FlashOutput)
 	}
 
 	if flashRes.ExitCode != 0 {
 		return out, fmt.Errorf("sysupgrade -n aborted synchronously with exit %d: %s", flashRes.ExitCode, out.FlashOutput)
 	}
+	if !strings.Contains(flashRes.Stdout+"\n"+flashRes.Stderr, sysupgradeHandoffLog) {
+		return out, errors.New("sysupgrade -n returned success without the OpenWrt commencement marker; flash state is unconfirmed, do not unplug power and inspect the router")
+	}
 
 	out.FlashInitiated = true
 	out.Message = "sysupgrade -n started. The router is flashing NAND and will reboot in about 60 to 90 seconds. Do not unplug power."
 	emit(out.Message)
 	return out, nil
+}
+
+// OpenWrt 25.12 hands the upgrade to procd over ubus. procd replaces itself
+// with the stage2 process before replying, so ubus reports connection failure
+// and sysupgrade can exit as 10 (or 246 through an 8-bit shell/SSH status).
+// The exact handoff log distinguishes that successful transition from an
+// ordinary synchronous sysupgrade failure with the same status.
+func isExpectedSysupgradeHandoff(result *transport.ShellResult, err error) bool {
+	if result == nil {
+		return false
+	}
+	output := result.Stdout + "\n" + result.Stderr
+	if !strings.Contains(output, sysupgradeHandoffLog) {
+		return false
+	}
+	if err != nil {
+		return isExpectedSysupgradeDisconnect(err)
+	}
+	return result.ExitCode == 10 || result.ExitCode == 246
 }
 
 func isExpectedSysupgradeDisconnect(err error) bool {

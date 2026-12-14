@@ -33,27 +33,29 @@ const (
 	StatusStage1VerifiedOK       = "stage1_verified_ok"
 	StatusRollbackVerifiedOK     = "rollback_verified_ok"
 	StatusCriticalRollbackFailed = "critical_rollback_failed"
+	StatusCriticalUBIState       = "critical_ubi_state"
 	StatusFailed                 = "failed"
 )
 
 // Result is the structured outcome of running router_stage1_initramfs.sh (via LAN Relay or SSH).
 type Result struct {
-	DeviceID       string   `json:"device_id"`
-	Mode           string   `json:"mode"`
-	ExitCode       int      `json:"exit_code"`
-	Status         string   `json:"status"` // preflight_ok | stage1_verified_ok | rollback_verified_ok | critical_rollback_failed | failed
-	Summary        string   `json:"summary"`
-	DoNotReboot    bool     `json:"do_not_reboot,omitempty"`
-	BadPEBs        int      `json:"bad_pebs"`
-	Warnings       []string `json:"warnings,omitempty"`
-	ImageMD5       string   `json:"image_md5"`
-	StockFITMagic  string   `json:"stock_fit_magic,omitempty"`
-	StockBackupMD5 string   `json:"stock_backup_md5,omitempty"`
-	VerifiedMD5    string   `json:"verified_md5,omitempty"`
-	PreflightLine  string   `json:"preflight_line,omitempty"`
-	VerifiedLine   string   `json:"verified_line,omitempty"`
-	RawOutput      string   `json:"raw_output"`
-	CompletedAt    string   `json:"completed_at"`
+	DeviceID           string   `json:"device_id"`
+	Mode               string   `json:"mode"`
+	ExitCode           int      `json:"exit_code"`
+	Status             string   `json:"status"` // preflight_ok | stage1_verified_ok | rollback_verified_ok | critical_rollback_failed | critical_ubi_state | failed
+	Summary            string   `json:"summary"`
+	DoNotReboot        bool     `json:"do_not_reboot,omitempty"`
+	BadPEBs            int      `json:"bad_pebs"`
+	Warnings           []string `json:"warnings,omitempty"`
+	ImageMD5           string   `json:"image_md5"`
+	StockFITMagic      string   `json:"stock_fit_magic,omitempty"`
+	StockBackupMD5     string   `json:"stock_backup_md5,omitempty"`
+	OriginalKernelLEBs int      `json:"original_kernel_lebs,omitempty"`
+	VerifiedMD5        string   `json:"verified_md5,omitempty"`
+	PreflightLine      string   `json:"preflight_line,omitempty"`
+	VerifiedLine       string   `json:"verified_line,omitempty"`
+	RawOutput          string   `json:"raw_output"`
+	CompletedAt        string   `json:"completed_at"`
 }
 
 // ScriptMD5 returns the lowercase hex MD5 of the embedded router_stage1_initramfs.sh.
@@ -107,12 +109,18 @@ func ExitCodeExplanation(rc int) string {
 		return "Stock kernel guard: running ubi0_0 does not start with raw FIT magic d00dfeed."
 	case 28:
 		return "RAM backup of stock kernel failed validation. Aborted before any flash write."
+	case 29:
+		return "Unexpected UBI volume count: Stage 1 requires exactly kernel and stock ubi_rootfs."
 	case 30:
 		return "ubirsvol could not resize ubi0_0 to the target size."
 	case 31:
-		return "Stage 1 write verification failed; automatic RAM rollback restored and verified the stock kernel byte-for-byte. Your router is safely back on stock firmware."
+		return "Stage 1 write verification failed; automatic RAM rollback restored the original kernel allocation and bytes, verified the untouched stock rootfs, and completed sync. Your router is safely back on stock firmware."
 	case 32:
-		return "CRITICAL: automatic rollback failed! Do NOT reboot or unplug power. Restore /tmp/stock_kernel_backup.bin into /dev/ubi0_0 and verify upd_marker=0 and corrupted=0 before rebooting."
+		return "CRITICAL: automatic rollback failed! Do NOT reboot or unplug power. Restore the original kernel volume allocation before writing /tmp/stock_kernel_backup.bin, then verify its MD5, UBI state, and sync before rebooting."
+	case 33:
+		return "CRITICAL: the initramfs write verified, but the untouched stock ubi_rootfs volume changed. Do NOT reboot or restore the stock kernel; keep the shell open and inspect UBI."
+	case 34:
+		return "CRITICAL: the initramfs read-back verified, but sync failed. Do NOT reboot; keep the shell open and inspect UBI."
 	default:
 		return fmt.Sprintf("Unexpected exit code %d", rc)
 	}
@@ -121,6 +129,7 @@ func ExitCodeExplanation(rc int) string {
 var (
 	reStockFIT    = regexp.MustCompile(`stock_fit=([0-9a-fA-F]{8})`)
 	reBadPEBs     = regexp.MustCompile(`bad_pebs=([0-9]+)`)
+	reKernelLEBs  = regexp.MustCompile(`ubi0_0=kernel\(([0-9]+) LEBs\)`)
 	reStockBakMD5 = regexp.MustCompile(`STOCK_BACKUP_MD5=([0-9a-fA-F]{32})`)
 	reStage1MD5   = regexp.MustCompile(`STAGE1_VERIFIED_OK:.*md5=([0-9a-fA-F]{32})`)
 	reHex32       = regexp.MustCompile(`\b([0-9a-fA-F]{32})\b`)
@@ -166,6 +175,11 @@ func ParseResult(mode string, exitCode int, imageMD5, rawOutput string) *Result 
 			res.BadPEBs = n
 		}
 	}
+	if m := reKernelLEBs.FindStringSubmatch(rawOutput); m != nil {
+		if n, err := strconv.Atoi(m[1]); err == nil {
+			res.OriginalKernelLEBs = n
+		}
+	}
 	if res.BadPEBs > 0 {
 		hasBadPEBWarn := false
 		for _, w := range res.Warnings {
@@ -190,6 +204,14 @@ func ParseResult(mode string, exitCode int, imageMD5, rawOutput string) *Result 
 		res.Status = StatusCriticalRollbackFailed
 		res.DoNotReboot = true
 		res.Summary = ExitCodeExplanation(32)
+	case exitCode == 33 || strings.Contains(rawOutput, "untouched UBI state changed"):
+		res.Status = StatusCriticalUBIState
+		res.DoNotReboot = true
+		res.Summary = ExitCodeExplanation(33)
+	case exitCode == 34 || strings.Contains(rawOutput, "sync failed"):
+		res.Status = StatusCriticalUBIState
+		res.DoNotReboot = true
+		res.Summary = ExitCodeExplanation(34)
 	case exitCode == 31 && strings.Contains(rawOutput, "ROLLBACK_VERIFIED_OK"):
 		res.Status = StatusRollbackVerifiedOK
 		res.Summary = ExitCodeExplanation(31)
@@ -347,7 +369,7 @@ func RunRelay(
 	onLog func(string),
 ) (*Result, error) {
 	if runner == nil {
-		return nil, errors.New("Stage 1 root runner is nil")
+		return nil, errors.New("stage 1 root runner is nil")
 	}
 	sess, err := StartRelaySession(localIP, routerIP, mode, initramfsPath, expectedMD5, onLog, nil)
 	if err != nil {

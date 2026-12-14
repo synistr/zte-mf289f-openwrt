@@ -13,7 +13,8 @@ This document summarizes the main traps encountered or prevented during live tes
 
 - Context: earlier OpenWrt 25.12.x releases on ipq40xx had upstream ath10k_ahb crash reports in GitHub issues #22793 and #27032. OpenWrt 25.12 also switches from opkg to apk and moves Wi-Fi `disabled='1'` from wifi-device to wifi-iface.
 - Current status: OpenWrt 25.12.6 is live-tested on MF289F Ver.A(T2) and is the current default in mf289f-flasher, while OpenWrt 24.10.8 on Linux 6.6.144 remains supported as a conservative fallback.
-- Protection: mf289f-flasher handles both versions automatically, passing `diff_packages=true` on 25.12+, using the exact package profile on 24.10.x, and applying a version-agnostic 99-asu-defaults Wi-Fi script.
+- ASU package-list trap: `diff_packages=true` makes the submitted list absolute. Supplying only add-on packages in that mode removes profile defaults, including the network, SSH, and Wi-Fi stack, while still producing a structurally valid and correctly checksummed image. That caused the 25.12 image in issue #2 to contain a 2.75 MiB root instead of the roughly 4.85 MiB official root.
+- Protection: mf289f-flasher verifies OpenWrt's `profiles.json` checksum, requests curated additions with `diff_packages=false`, and treats the manifest's release-native defaults and device packages as mandatory output. After download it opens SquashFS and refuses images missing any manifest/requested package metadata or critical boot/network/upgrade files. Removal-style custom package tokens are rejected.
 
 ## 3. Why direct single-stage flashing from stock Linux 3.14.77 fails
 
@@ -27,7 +28,7 @@ This document summarizes the main traps encountered or prevented during live tes
 
 Disassembling mtd06.bin, which holds U-Boot 2012.07 build "jenkins-Soft4_MF289F1_VDFDE_CPE-115", and testing live revealed five bootloader facts:
 
-1. No sha256 FIT hash support: `fit_image_check_hashes()` only accepts crc32, sha1, and md5. Any FIT containing a sha256 hash node fails to boot. Official OpenWrt images use crc32 and sha1 only, with configuration `config@ap.dk04.1-c1` and load and entry address 0x80208000.
+1. No sha256 FIT hash support: `fit_image_check_hashes()` only accepts crc32, sha1, and md5. Any FIT containing a sha256 hash node fails to boot. Official OpenWrt images use crc32 and sha1 only, with configuration `config@ap.dk04.1-c1` and load and entry address 0x80208000. The flasher recalculates and compares the embedded FIT digest values; checking algorithm names alone does not detect a corrupt payload.
 2. Stock boot-format check: `do_boot_signedimg()` expects a 40-byte (0x28) Qualcomm MBN header for `bootm 0x84000028` and panics if `scm_call(1, 19, ...)` fails. The verified DE B08 stock ubi0_0 instead starts with raw FIT magic 0xd00dfeed. That establishes the expected Stage 1 format but does not, by itself, prove the SoC Secure Boot fuse or enforcement state.
 3. No `CONFIG_KEXEC`: stock Linux 3.14.77 has `# CONFIG_KEXEC is not set`, ruling out direct kexec from stock Linux.
 4. Destructive `lr` auto-TFTP macro: if ubi0_0 kernel is missing, U-Boot runs `serverip=192.0.0.1; run lr`, which erases and overwrites mtd16 web and mtd17 rootfs. Never delete kernel to trigger `lr`.

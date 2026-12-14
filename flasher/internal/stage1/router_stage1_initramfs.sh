@@ -164,7 +164,9 @@ V1_NAME="$(cat /sys/class/ubi/ubi0_1/name)"
 V1_LEBS="$(cat /sys/class/ubi/ubi0_1/reserved_ebs)"
 V1_CORR="$(cat /sys/class/ubi/ubi0_1/corrupted)"
 AVAIL_LEBS="$(cat /sys/class/ubi/ubi0/avail_eraseblocks)"
+VOLUME_COUNT="$(cat /sys/class/ubi/ubi0/volumes_count)"
 
+[ "$VOLUME_COUNT" = "2" ] || { echo "FAIL: ubi0 has ${VOLUME_COUNT} volumes (expected exactly kernel + ubi_rootfs)" >&2; exit 29; }
 [ "$V0_NAME" = "kernel" ] || { echo "FAIL: ubi0_0 name=$V0_NAME (expected kernel)" >&2; exit 19; }
 [ "$V0_CORR" = "0" ] || { echo "FAIL: ubi0_0 corrupted=$V0_CORR" >&2; exit 20; }
 [ "$V1_NAME" = "ubi_rootfs" ] || { echo "FAIL: ubi0_1 name=$V1_NAME (expected ubi_rootfs)" >&2; exit 21; }
@@ -196,7 +198,7 @@ STOCK_FIT_HEX="$(head -c 4 /dev/ubi0_0 | hexdump -v -e '1/1 "%02x"')"
 TMP_AVAIL_KB="$(df -k /tmp | awk 'NR==2 {print $4}')"
 [ "$TMP_AVAIL_KB" -ge 20000 ] || { echo "FAIL: /tmp free ${TMP_AVAIL_KB} KiB < 20000 KiB" >&2; exit 25; }
 
-echo "PREFLIGHT_OK: device=${PROFILE} art=mtd${ART_MTD} mac=mtd${MAC_MTD} rootfs=mtd${ROOTFS_MTD}(ubi0) stock_fit=${STOCK_FIT_HEX} ubi0_0=kernel(${V0_LEBS} LEBs) ubi0_1=ubi_rootfs(${V1_LEBS} LEBs) avail=${AVAIL_LEBS} LEBs need=${NEED_LEBS} LEBs bad_pebs=${BAD_PEBS} tmp_free=${TMP_AVAIL_KB}KiB"
+echo "PREFLIGHT_OK: device=${PROFILE} art=mtd${ART_MTD} mac=mtd${MAC_MTD} rootfs=mtd${ROOTFS_MTD}(ubi0) stock_fit=${STOCK_FIT_HEX} volumes=${VOLUME_COUNT} ubi0_0=kernel(${V0_LEBS} LEBs) ubi0_1=ubi_rootfs(${V1_LEBS} LEBs) avail=${AVAIL_LEBS} LEBs need=${NEED_LEBS} LEBs bad_pebs=${BAD_PEBS} tmp_free=${TMP_AVAIL_KB}KiB"
 
 if [ "$MODE" = "preflight" ]; then
 	echo "Preflight passed (read-only; zero flash writes performed)."
@@ -223,18 +225,58 @@ BAK_FIT="$(head -c 4 "$BACKUP" | hexdump -v -e '1/1 "%02x"')"
 BAK_MD5="$(md5sum "$BACKUP" | awk '{print $1}')"
 echo "STOCK_BACKUP_MD5=${BAK_MD5}"
 
+rollback_stock_kernel() {
+	reason="$1"
+	echo "ERROR: ${reason} Rolling back stock kernel from RAM..." >&2
+	set +e
+	RB_OK=0
+	REST_MD5=""
+	RB_LEBS=""
+	for rb_attempt in 1 2 3; do
+		echo "Rollback attempt ${rb_attempt}/3: restoring kernel allocation to ${V0_LEBS} LEBs, then writing ${BACKUP}..." >&2
+		RB_LEBS="$(cat /sys/class/ubi/ubi0_0/reserved_ebs 2>/dev/null || true)"
+		if [ "$RB_LEBS" != "$V0_LEBS" ]; then
+			ubirsvol /dev/ubi0 -N kernel -S "$V0_LEBS" >/dev/null 2>&1 || continue
+		fi
+		RB_LEBS="$(cat /sys/class/ubi/ubi0_0/reserved_ebs 2>/dev/null || true)"
+		[ "$RB_LEBS" = "$V0_LEBS" ] || continue
+		if ubiupdatevol /dev/ubi0_0 "$BACKUP"; then
+			RB_UPD="$(cat /sys/class/ubi/ubi0_0/upd_marker 2>/dev/null || echo 1)"
+			RB_CORR="$(cat /sys/class/ubi/ubi0_0/corrupted 2>/dev/null || echo 1)"
+			REST_MD5="$(head -c "$ORIG_BYTES" /dev/ubi0_0 2>/dev/null | md5sum | awk '{print $1}' || true)"
+			RB_VOLUMES="$(cat /sys/class/ubi/ubi0/volumes_count 2>/dev/null || true)"
+			RB_V1_NAME="$(cat /sys/class/ubi/ubi0_1/name 2>/dev/null || true)"
+			RB_V1_LEBS="$(cat /sys/class/ubi/ubi0_1/reserved_ebs 2>/dev/null || true)"
+			RB_V1_CORR="$(cat /sys/class/ubi/ubi0_1/corrupted 2>/dev/null || true)"
+			echo "Rollback attempt ${rb_attempt}: kernel_LEBs=${RB_LEBS:-unknown}/${V0_LEBS} upd_marker=${RB_UPD} corrupted=${RB_CORR} md5=${REST_MD5} (expected ${BAK_MD5}); volumes=${RB_VOLUMES:-unknown}/2 ubi_rootfs=${RB_V1_NAME:-unknown} LEBs=${RB_V1_LEBS:-unknown}/${V1_LEBS} corrupted=${RB_V1_CORR:-unknown}" >&2
+			if [ "$RB_UPD" = "0" ] && [ "$RB_CORR" = "0" ] && [ "$REST_MD5" = "$BAK_MD5" ] && [ "$RB_VOLUMES" = "2" ] && [ "$RB_V1_NAME" = "ubi_rootfs" ] && [ "$RB_V1_LEBS" = "$V1_LEBS" ] && [ "$RB_V1_CORR" = "0" ] && sync; then
+				RB_OK=1
+				break
+			fi
+		fi
+	done
+	if [ "$RB_OK" = "1" ]; then
+		echo "ROLLBACK_VERIFIED_OK: stock kernel allocation and bytes restored (${REST_MD5}); untouched ubi_rootfs and sync verified. Safe to inspect and reboot." >&2
+		exit 31
+	fi
+	echo "CRITICAL: ROLLBACK FAILED! DO NOT REBOOT! Keep this shell open. Before writing ${BACKUP}, restore the kernel volume to ${V0_LEBS} LEBs, then verify its bytes and the untouched ubi_rootfs." >&2
+	exit 32
+}
+
 echo "Resizing /dev/ubi0 -N kernel from ${V0_LEBS} to ${NEED_LEBS} LEBs..."
-ubirsvol /dev/ubi0 -N kernel -S "$NEED_LEBS"
-NEW_LEBS="$(cat /sys/class/ubi/ubi0_0/reserved_ebs)"
-[ "$NEW_LEBS" = "$NEED_LEBS" ] || { echo "FAIL: resize resulted in ${NEW_LEBS} LEBs (expected ${NEED_LEBS})" >&2; exit 30; }
+if ! ubirsvol /dev/ubi0 -N kernel -S "$NEED_LEBS"; then
+	rollback_stock_kernel "ubirsvol could not resize ubi0_0."
+fi
+NEW_LEBS="$(cat /sys/class/ubi/ubi0_0/reserved_ebs 2>/dev/null || true)"
+[ "$NEW_LEBS" = "$NEED_LEBS" ] || rollback_stock_kernel "Resize resulted in ${NEW_LEBS:-unknown} LEBs (expected ${NEED_LEBS})."
 
 VERIFIED=0
 for attempt in 1 2 3; do
 	echo "Attempt ${attempt}/3: ubiupdatevol /dev/ubi0_0 ${IMG_PATH}..."
 	if ubiupdatevol /dev/ubi0_0 "$IMG_PATH"; then
-		UPD_MARK="$(cat /sys/class/ubi/ubi0_0/upd_marker)"
-		CORR="$(cat /sys/class/ubi/ubi0_0/corrupted)"
-		READ_MD5="$(head -c "$IMG_SZ" /dev/ubi0_0 | md5sum | awk '{print $1}')"
+		UPD_MARK="$(cat /sys/class/ubi/ubi0_0/upd_marker 2>/dev/null || true)"
+		CORR="$(cat /sys/class/ubi/ubi0_0/corrupted 2>/dev/null || true)"
+		READ_MD5="$(head -c "$IMG_SZ" /dev/ubi0_0 2>/dev/null | md5sum | awk '{print $1}' || true)"
 		echo "Attempt ${attempt}: upd_marker=${UPD_MARK} corrupted=${CORR} read_md5=${READ_MD5}"
 		if [ "$UPD_MARK" = "0" ] && [ "$CORR" = "0" ] && [ "$READ_MD5" = "$EXPECTED_MD5" ]; then
 			VERIFIED=1
@@ -244,41 +286,22 @@ for attempt in 1 2 3; do
 done
 
 if [ "$VERIFIED" != "1" ]; then
-	echo "ERROR: ubi0_0 verification failed after 3 attempts! Rolling back stock kernel from RAM..." >&2
-	set +e
-	RB_OK=0
-	REST_MD5=""
-	for rb_attempt in 1 2 3; do
-		echo "Rollback attempt ${rb_attempt}/3: restoring ${BACKUP} into /dev/ubi0_0..." >&2
-		if ubiupdatevol /dev/ubi0_0 "$BACKUP"; then
-			ubirsvol /dev/ubi0 -N kernel -S "$V0_LEBS" || true
-			RB_UPD="$(cat /sys/class/ubi/ubi0_0/upd_marker 2>/dev/null || echo 1)"
-			RB_CORR="$(cat /sys/class/ubi/ubi0_0/corrupted 2>/dev/null || echo 1)"
-			REST_MD5="$(head -c "$ORIG_BYTES" /dev/ubi0_0 | md5sum | awk '{print $1}')"
-			echo "Rollback attempt ${rb_attempt}: upd_marker=${RB_UPD} corrupted=${RB_CORR} md5=${REST_MD5} (expected ${BAK_MD5})" >&2
-			if [ "$RB_UPD" = "0" ] && [ "$RB_CORR" = "0" ] && [ "$REST_MD5" = "$BAK_MD5" ]; then
-				RB_OK=1
-				break
-			fi
-		fi
-	done
-	sync
-	if [ "$RB_OK" = "1" ]; then
-		echo "ROLLBACK_VERIFIED_OK: stock kernel restored byte-for-byte (${REST_MD5}). Safe to inspect and reboot." >&2
-		exit 31
-	else
-		echo "CRITICAL: ROLLBACK FAILED! DO NOT REBOOT! Keep this shell open and manually restore ${BACKUP} to /dev/ubi0_0!" >&2
-		exit 32
-	fi
+	rollback_stock_kernel "ubi0_0 verification failed after 3 attempts!"
 fi
 
-V1_NAME_POST="$(cat /sys/class/ubi/ubi0_1/name)"
-V1_CORR_POST="$(cat /sys/class/ubi/ubi0_1/corrupted)"
-[ "$V1_NAME_POST" = "ubi_rootfs" ] && [ "$V1_CORR_POST" = "0" ] || {
-	echo "WARN: unexpected ubi0_1 state: name=${V1_NAME_POST} corrupted=${V1_CORR_POST}" >&2
+V1_NAME_POST="$(cat /sys/class/ubi/ubi0_1/name 2>/dev/null || true)"
+V1_LEBS_POST="$(cat /sys/class/ubi/ubi0_1/reserved_ebs 2>/dev/null || true)"
+V1_CORR_POST="$(cat /sys/class/ubi/ubi0_1/corrupted 2>/dev/null || true)"
+VOLUME_COUNT_POST="$(cat /sys/class/ubi/ubi0/volumes_count 2>/dev/null || true)"
+[ "$VOLUME_COUNT_POST" = "2" ] && [ "$V1_NAME_POST" = "ubi_rootfs" ] && [ "$V1_LEBS_POST" = "$V1_LEBS" ] && [ "$V1_CORR_POST" = "0" ] || {
+	echo "CRITICAL: initramfs write verified, but untouched UBI state changed: volumes=${VOLUME_COUNT_POST:-unknown}/2 ubi0_1_name=${V1_NAME_POST:-unknown} LEBs=${V1_LEBS_POST:-unknown}/${V1_LEBS} corrupted=${V1_CORR_POST:-unknown}. Do not reboot or restore the stock kernel; keep this shell open and inspect UBI." >&2
+	exit 33
 }
 
-sync
-ubinfo -a
+if ! sync; then
+	echo "CRITICAL: initramfs read-back verified, but sync failed. Do not reboot; keep this shell open and inspect UBI." >&2
+	exit 34
+fi
+ubinfo -a || echo "WARN: ubinfo -a diagnostic failed after all strict UBI checks passed." >&2
 echo "STAGE1_VERIFIED_OK: ubi0_0=kernel(${NEW_LEBS} LEBs) md5=${EXPECTED_MD5}"
 echo "Next step: run 'sync && reboot', wait 60-90s, then connect via Ethernet LAN port to ssh root@192.168.1.1"

@@ -3,7 +3,17 @@ package testdata
 import (
 	"archive/tar"
 	"bytes"
+	"crypto/md5"
+	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/binary"
+	"hash/crc32"
+	"io"
+	"os"
+	"path/filepath"
+
+	backendfile "github.com/diskfs/go-diskfs/backend/file"
+	"github.com/diskfs/go-diskfs/filesystem/squashfs"
 )
 
 const (
@@ -57,22 +67,35 @@ func BuildFIT(profile, compatible, model, kernelDesc, hashAlgo string, ramdisk b
 	begin("")
 	begin("images")
 	begin("kernel-1")
+	kernelData := []byte("synthetic OpenWrt kernel fixture")
 	propString("description", kernelDesc)
 	propString("type", "kernel")
 	propU32("load", loadEntry)
 	propU32("entry", loadEntry)
+	prop("data", kernelData)
 	begin("hash-1")
 	propString("algo", hashAlgo)
+	prop("value", fitHash(hashAlgo, kernelData))
 	end()
 	end()
 	begin("fdt-1")
 	propString("description", "ARM OpenWrt "+profile+" device tree blob")
 	propString("type", "flat_dt")
 	prop("data", dtb)
+	begin("hash-1")
+	propString("algo", hashAlgo)
+	prop("value", fitHash(hashAlgo, dtb))
+	end()
 	end()
 	if ramdisk {
+		ramdiskData := []byte("synthetic OpenWrt ramdisk fixture")
 		begin("ramdisk-1")
 		propString("type", "ramdisk")
+		prop("data", ramdiskData)
+		begin("hash-1")
+		propString("algo", hashAlgo)
+		prop("value", fitHash(hashAlgo, ramdiskData))
+		end()
 		end()
 	}
 	end()
@@ -89,6 +112,24 @@ func BuildFIT(profile, compatible, model, kernelDesc, hashAlgo string, ramdisk b
 	end()
 	writeU32(fdtEnd)
 	return finishFDT(structure.Bytes(), stringsBlock.Bytes())
+}
+
+func fitHash(algo string, data []byte) []byte {
+	switch algo {
+	case "crc32":
+		var out [4]byte
+		binary.BigEndian.PutUint32(out[:], crc32.ChecksumIEEE(data))
+		return out[:]
+	case "md5":
+		sum := md5.Sum(data)
+		return sum[:]
+	case "sha256":
+		sum := sha256.Sum256(data)
+		return sum[:]
+	default:
+		sum := sha1.Sum(data)
+		return sum[:]
+	}
 }
 
 func buildDTB(compatible, model string) []byte {
@@ -145,7 +186,84 @@ func BuildSysupgrade(profile string, kernel []byte) []byte {
 	prefix := "sysupgrade-" + profile + "/"
 	add(prefix+"CONTROL", []byte("BOARD="+profile+"\n"))
 	add(prefix+"kernel", kernel)
-	add(prefix+"root", append([]byte("hsqs"), make([]byte, 4096)...))
+	add(prefix+"root", BuildRootFS(profile))
 	_ = tw.Close()
 	return out.Bytes()
+}
+
+// BuildRootFS returns a minimal valid OpenWrt-like SquashFS fixture with the
+// packages and files required by the production verifier.
+func BuildRootFS(profile string) []byte {
+	return BuildRootFSWithExtraPackages(profile, nil)
+}
+
+// BuildRootFSWithExtraPackages adds package markers to the standard fixture.
+func BuildRootFSWithExtraPackages(profile string, extra []string) []byte {
+	packages := []string{
+		"base-files", "busybox", "kernel", "libc", "logd", "netifd", "dnsmasq", "dropbear", "firewall4", "fstools", "mtd",
+		"procd", "procd-ujail", "ubus", "ubusd", "uci", "uclient-fetch", "nftables-json", "odhcp6c", "odhcpd-ipv6only",
+		"ath10k-board-qca4019", "kmod-ath10k-ct", "ath10k-firmware-qca4019-ct", "wpad-basic-mbedtls", "kmod-gpio-button-hotplug",
+		"kmod-usb-dwc3", "kmod-usb-dwc3-qcom", "kmod-usb3", "kmod-usb-net-qmi-wwan", "kmod-usb-serial-option", "uqmi",
+	}
+	if profile == "zte_mf289f" {
+		packages = append(packages, "ath10k-firmware-qca9984-ct")
+	}
+	packages = append(packages, extra...)
+	return BuildRootFSWithPackages(packages)
+}
+
+// BuildRootFSWithPackages returns a structurally valid fixture containing the
+// exact package metadata requested by a verifier regression test.
+func BuildRootFSWithPackages(packages []string) []byte {
+	tmp, err := os.CreateTemp("", "mf289f-test-rootfs-*.squashfs")
+	if err != nil {
+		panic(err)
+	}
+	defer func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmp.Name())
+	}()
+	sqfs, err := squashfs.Create(backendfile.New(tmp, false), 0, 0, 4096)
+	if err != nil {
+		panic(err)
+	}
+	defer os.RemoveAll(sqfs.Workspace())
+
+	for _, pkg := range packages {
+		writeTestRootFile(sqfs.Workspace(), filepath.Join("lib/apk/packages", pkg+".list"), []byte("fixture\n"))
+	}
+	for _, name := range []string{
+		"etc/board.d/02_network",
+		"etc/init.d/network",
+		"etc/init.d/dropbear",
+		"etc/init.d/dnsmasq",
+		"lib/upgrade/platform.sh",
+		"sbin/sysupgrade",
+		"usr/libexec/validate_firmware_image",
+	} {
+		writeTestRootFile(sqfs.Workspace(), name, []byte("#!/bin/sh\n"))
+	}
+	if err := sqfs.Finalize(squashfs.FinalizeOptions{
+		Compression: &squashfs.CompressorGzip{CompressionLevel: 9, WindowSize: 15},
+	}); err != nil {
+		panic(err)
+	}
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		panic(err)
+	}
+	root, err := io.ReadAll(tmp)
+	if err != nil {
+		panic(err)
+	}
+	return root
+}
+
+func writeTestRootFile(root, name string, data []byte) {
+	path := filepath.Join(root, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		panic(err)
+	}
+	if err := os.WriteFile(path, data, 0o755); err != nil {
+		panic(err)
+	}
 }

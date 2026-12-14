@@ -6,7 +6,7 @@ The manual commands below document the live-verified MF289F path and therefore u
 
 ## 1. Choosing the OpenWrt version
 
-- OpenWrt 25.12.6 on Linux 6.12 with apk: current default in mf289f-flasher and live-tested on MF289F Ver.A(T2). When building custom images with mf289f-flasher, it automatically passes `diff_packages=true` so 25.12's native apk package set resolves cleanly, and enables both wifi-device and wifi-iface in first-boot Wi-Fi defaults.
+- OpenWrt 25.12.6 on Linux 6.12 with apk: current default in mf289f-flasher and live-tested on MF289F Ver.A(T2). For custom builds, mf289f-flasher verifies `profiles.json` against OpenWrt's published SHA-256, submits only requested additions with `diff_packages=false`, then requires the returned image to contain the complete release-native default, device, and requested package set. It also enables both wifi-device and wifi-iface in first-boot Wi-Fi defaults.
 - OpenWrt 24.10.8 build r29233-443ec4032a on Linux 6.6.144 with opkg: verified conservative fallback on Ver.A(T2) with kmod-ath10k-ct, ath10k-firmware-qca4019-ct, native board-2.bin calibration for both 2.4 GHz at `bmi-board-id=20` and 5 GHz at `bmi-board-id=21`, and Snapdragon X24 QMI, MBIM, and NCM support on USB ID 19d2:1432. Earlier 25.12.x builds had upstream ath10k_ahb reports on ipq40xx in OpenWrt GitHub issues #22793 and #27032, so 24.10.8 remains selectable in mf289f-flasher if you prefer Linux 6.6.
 
 ## 2. Prepare both OpenWrt images
@@ -19,7 +19,7 @@ Download the official unmodified release image from [downloads.openwrt.org](http
 
 - openwrt-25.12.6-ipq40xx-generic-zte_mf289f-initramfs-zImage.itb (or the 24.10.8 equivalent)
 
-Verify its SHA-256 against upstream sha256sums, then check U-Boot 2012.07 compatibility locally. Both [scripts/verify_initramfs.sh](../scripts/verify_initramfs.sh) and `mf289f-flasher verify-initramfs` reject sha256 hash nodes and any external FIT ramdisk-1 overlay:
+Verify its SHA-256 against upstream sha256sums, then check U-Boot 2012.07 compatibility locally. Both [scripts/verify_initramfs.sh](../scripts/verify_initramfs.sh) and `mf289f-flasher verify-initramfs` bind the default configuration to the MF289F kernel/device tree, recompute its hashes, and reject unsupported hash algorithms or any external FIT ramdisk-1 overlay. The standalone shell verifier requires `u-boot-tools` and `device-tree-compiler`:
 
 ```bash
 ./scripts/verify_initramfs.sh openwrt-25.12.6-ipq40xx-generic-zte_mf289f-initramfs-zImage.itb
@@ -48,13 +48,17 @@ Verify your custom sysupgrade.bin offline before copying it to the router:
 python3 ./scripts/verify_sysupgrade.py openwrt-25.12.6-*-ipq40xx-generic-zte_mf289f-squashfs-sysupgrade.bin
 ```
 
+The standalone verifier requires Python 3, `u-boot-tools`, `device-tree-compiler`, and `squashfs-tools`. It and the pure-Go verifier in mf289f-flasher both open SquashFS, inspect the installed apk/opkg package metadata, require the base network, SSH, Wi-Fi, modem, and upgrade packages and files, bind the default FIT configuration to its kernel/device tree, verify the MF289F device-tree identity, and verify the actual digest values. An ASU checksum proves only that the downloaded artifact matches the server response; it does not prove that the requested package set was complete.
+
 Confirm all checks report "[OK]":
 
 - `BOARD=zte_mf289f`
 - FIT hashes: crc32 and sha1 only, with no sha256
+- Selected kernel and MF289F device-tree digest values verified
 - Load and Entry: 0x80208000
 - Default Config: `config@ap.dk04.1-c1`
 - SquashFS magic "hsqs"
+- Required LAN, SSH, Wi-Fi, modem, and sysupgrade packages and files present
 - At least 10 MiB free headroom in mtd17
 - 99-asu-defaults present and passes `sh -n`
 
@@ -115,14 +119,14 @@ For Stage 1, the same root transport invokes the normal relay wrapper. It downlo
    ./scripts/mf289f_root.py \
      'sh /tmp/router_stage1_initramfs.sh --profile mf289f --preflight --md5 <EXPECTED_MD5> /tmp/openwrt-initramfs.itb'
    ```
-   Confirm "PREFLIGHT_OK" before continuing. It checks that mtd9 is "0:ART", mtd10 is "mac", mtd17 is "rootfs" with size 0x01d00000, ubi0_0 is "kernel", ubi0_1 is "ubi_rootfs", `bad_peb_count` is readable (if > 0, it prints a warning while still allowing you to continue as long as free UBI LEBs are sufficient), mtdblock20 is idle, and free UBI LEBs, free /tmp RAM, FIT magic 0xd00dfeed, and exact file MD5 all pass.
+   Confirm "PREFLIGHT_OK" before continuing. It checks that mtd9 is "0:ART", mtd10 is "mac", mtd17 is "rootfs" with size 0x01d00000, ubi0 contains exactly `kernel` and `ubi_rootfs`, `bad_peb_count` is readable (if > 0, it prints a warning while still allowing you to continue as long as free UBI LEBs are sufficient), mtdblock20 is idle, and free UBI LEBs, free /tmp RAM, FIT magic 0xd00dfeed, and exact file MD5 all pass.
 4. Execute Stage 1 to write only ubi0_0 while leaving ubi0_1 and all other MTDs untouched. Redirect output to a local `/tmp` log first so a transient network drop cannot send SIGPIPE to `ubiupdatevol` or the rollback handler:
    ```bash
    # Via mf289f_root.py (SIGPIPE-safe local RAM log):
    ./scripts/mf289f_root.py --timeout 300 \
      'sh /tmp/router_stage1_initramfs.sh --profile mf289f --execute --md5 <EXPECTED_MD5> /tmp/openwrt-initramfs.itb > /tmp/stage1.log 2>&1; rc=$?; cat /tmp/stage1.log; exit $rc'
    ```
-   The script backs up stock ubi0_0 into `/tmp/stock_kernel_backup.bin`, resizes ubi0_0 to fit initramfs at roughly 60 LEBs, writes via ubiupdatevol with up to 3 attempts, and verifies `upd_marker=0`, `corrupted=0`, and exact read-back MD5. If verification fails, it restores `/tmp/stock_kernel_backup.bin` automatically before any reboot.
+   The script backs up stock ubi0_0 into `/tmp/stock_kernel_backup.bin`, resizes ubi0_0 to fit initramfs at roughly 60 LEBs, writes via ubiupdatevol with up to 3 attempts, and verifies `upd_marker=0`, `corrupted=0`, exact read-back MD5, unchanged `ubi_rootfs`, and final sync. If resize/write verification fails, it restores `/tmp/stock_kernel_backup.bin` and the original kernel LEB allocation automatically before any reboot.
 5. Only after seeing "STAGE1_VERIFIED_OK", reboot manually:
    ```bash
    # Via mf289f_root.py (or run `sync && reboot` directly in an open root shell):
@@ -184,6 +188,8 @@ Wait 60 to 90 seconds after reboot. Power and Network LEDs will stay solid while
    sysupgrade -T -n /tmp/openwrt-sysupgrade.bin &&
      sysupgrade -n /tmp/openwrt-sysupgrade.bin
    ```
+
+   On OpenWrt 25.12, a successful handoff to procd can print `Commencing upgrade. Closing all shell sessions.` and then return an ubus connection failure (often exit 10 or 246) because procd replaces itself with the upgrade process before replying. Once the exact handoff marker appears after a successful `sysupgrade -T`, treat that as installation in progress, not as a synchronous failure or a reason to interrupt power.
 
 > [!CAUTION]
 > Do not unplug power while sysupgrade is running. Without a 3.3 V UART adapter, interrupting NAND flashing will leave the router unbootable. Wait 60 to 90 seconds until the router reboots automatically.

@@ -28,15 +28,15 @@
 
   <div id="criticalBanner" class="critical-banner hidden">
     <div class="critical-content">
-      <h2 data-i18n="critical.title">Wichtig: Rücksicherung fehlgeschlagen, Router jetzt nicht neu starten!</h2>
-      <p data-i18n-html="critical.body">
+      <h2 id="criticalTitle" data-i18n="critical.title">Wichtig: Rücksicherung fehlgeschlagen, Router jetzt nicht neu starten!</h2>
+      <p id="criticalBody" data-i18n-html="critical.body">
         Lass den Router unbedingt <strong>eingeschaltet</strong> und trenne nicht den Strom. Das Original-Kernel-Backup liegt noch im Arbeitsspeicher unter <code>/tmp/stock_kernel_backup.bin</code> und geht bei einem Neustart verloren. Stelle es sofort über ein Terminal auf diesem PC wieder her (oder führe den inneren Befehl direkt in deiner offenen Root-Shell aus):
       </p>
-      <pre class="codebox">./mf289f-flasher root 'ubiupdatevol /dev/ubi0_0 /tmp/stock_kernel_backup.bin &amp;&amp; sync &amp;&amp; cat /sys/class/ubi/ubi0_0/upd_marker /sys/class/ubi/ubi0_0/corrupted'</pre>
-      <p id="criticalVerifyNote" data-i18n-html="critical.verify">Beide Werte müssen <code>0</code> sein. Prüfe danach <code>ubinfo -a</code>. Schlägt die Rücksicherung fehl, lass den Router eingeschaltet, sichere Geräteprofil und Log und hol dir Hilfe.</p>
+      <pre id="criticalRestoreCommand" class="codebox hidden"></pre>
+      <p id="criticalVerifyNote" data-i18n-html="critical.verify">Die ursprüngliche LEB-Zahl, Backup-MD5, <code>upd_marker=0</code>, <code>corrupted=0</code> und der unveränderte <code>ubi_rootfs</code>-Zustand müssen bestätigt sein.</p>
       <label class="check-row">
         <input id="criticalResetChk" type="checkbox" />
-        <span data-i18n="critical.confirm">Ich habe den Original-Kernel manuell wiederhergestellt und geprüft (upd_marker=0, corrupted=0).</span>
+        <span id="criticalConfirmText" data-i18n="critical.confirm">Ich habe Kernel-LEBs, Originaldaten und den vollständigen UBI-Zustand wiederhergestellt und geprüft.</span>
       </label>
       <button id="criticalResetBtn" class="btn btn-danger" data-i18n="critical.btn">Sperre aufheben</button>
     </div>
@@ -252,7 +252,7 @@
 
           <details class="tech-details">
             <summary><svg class="details-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg><span data-i18n="common.moreDetails">Weitere Details</span></summary>
-            <p class="muted small" data-i18n-html="s1b.details">Erstellt über den offiziellen OpenWrt-Build-Server <code>sysupgrade.openwrt.org</code> ein passendes <code>squashfs-sysupgrade.bin</code> und prüft danach Geräteidentität, SquashFS, FIT-Header und freien Platz in der rootfs-Partition.</p>
+            <p class="muted small" data-i18n-html="s1b.details">Fordert Zusatzpakete beim offiziellen OpenWrt-Build-Server im additiven Modus an und verlangt anschließend die vollständige Profil-Paketliste im geprüften <code>squashfs-sysupgrade.bin</code>.</p>
           </details>
 
           <div id="sysupgradeReport" class="report-box hidden"></div>

@@ -89,8 +89,10 @@ func FirmwareSelectorURLForDevice(version, deviceID string) (string, error) {
 	return fmt.Sprintf("https://firmware-selector.openwrt.org/?version=%s&target=ipq40xx%%2Fgeneric&id=%s", version, profile.OpenWrtProfile), nil
 }
 
-// AddedPackages returns the curated MF289F add-on packages (LuCI SSL, LTE QMI/MBIM/NCM, Watchcat, utilities)
-// that work across both OpenWrt 24.10 (opkg) and 25.12+ (apk) when combined with diff_packages=true.
+// AddedPackages returns the curated add-on packages (LuCI SSL, LTE QMI/MBIM/NCM,
+// Watchcat, utilities) that work across OpenWrt 24.10 (opkg) and 25.12+ (apk).
+// Manual and automated ASU requests use these as additions. Automated builds
+// separately require the checksum-verified profile package set in the result.
 func AddedPackages() []string {
 	return []string{
 		"luci",
@@ -118,19 +120,14 @@ func AddedPackages() []string {
 	}
 }
 
-// PackagesForVersion returns the appropriate package list and diff_packages flag for OpenWrt ASU.
-// On 24.10.x it uses the exact verified 24.10.8 package profile; on 25.12+ it uses diff_packages=true
-// so release-native defaults (such as apk-mbedtls instead of opkg) are resolved automatically.
-func PackagesForVersion(version string) (pkgs []string, diffPackages bool) {
-	return PackagesForDeviceVersion(version, device.MF289F)
-}
-
-// PackagesForDeviceVersion selects release-native additions and exact 24.10 defaults.
-func PackagesForDeviceVersion(version, deviceID string) (pkgs []string, diffPackages bool) {
+// ManualPackagesForDevice returns the package text shown for manual Firmware
+// Selector entry. It deliberately exposes no diff_packages flag; automated ASU
+// builds use asuAbsolutePackages instead.
+func ManualPackagesForDevice(version, deviceID string) []string {
 	if strings.HasPrefix(version, "24.10.") {
-		return DefaultPackagesForDevice(deviceID), false
+		return DefaultPackagesForDevice(deviceID)
 	}
-	return AddedPackages(), true
+	return AddedPackages()
 }
 
 // DefaultPackages returns the verified OpenWrt 24.10.8 package profile for ZTE MF289F Ver.A(T2)

@@ -449,19 +449,20 @@ func TestWizardStage1RollbackGuidance(t *testing.T) {
 			return &stage1.Result{Mode: mode, ExitCode: 0, Status: stage1.StatusPreflightOK, Summary: "ok"}, nil
 		}
 		return &stage1.Result{
-			Mode:           mode,
-			ExitCode:       32,
-			Status:         stage1.StatusCriticalRollbackFailed,
-			DoNotReboot:    true,
-			StockBackupMD5: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-			Summary:        stage1.ExitCodeExplanation(32),
+			Mode:               mode,
+			ExitCode:           32,
+			Status:             stage1.StatusCriticalRollbackFailed,
+			DoNotReboot:        true,
+			StockBackupMD5:     "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+			OriginalKernelLEBs: 34,
+			Summary:            stage1.ExitCodeExplanation(32),
 		}, nil
 	}
 	if err := trFail.app.execute(context.Background()); err == nil || !strings.Contains(err.Error(), "KRITISCH") {
 		t.Fatalf("expected critical error on Exit 32, got: %v", err)
 	}
 	if errOut := trFail.stderr.String(); !strings.Contains(errOut, "ROUTER NICHT NEU STARTEN") ||
-		!strings.Contains(errOut, "./mf289f-flasher root 'ubiupdatevol /dev/ubi0_0 /tmp/stock_kernel_backup.bin") ||
+		!strings.Contains(errOut, "./mf289f-flasher root 'ubirsvol /dev/ubi0 -N kernel -S 34 && ubiupdatevol /dev/ubi0_0 /tmp/stock_kernel_backup.bin") ||
 		!strings.Contains(errOut, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb") {
 		t.Fatalf("expected critical manual restore guidance on stderr, got:\n%s", errOut)
 	}

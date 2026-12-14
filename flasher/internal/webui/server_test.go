@@ -448,7 +448,7 @@ func (f *fakeStage2Exec) Run(ctx context.Context, cmd string) (*transport.ShellR
 		}
 		return &transport.ShellResult{Stdout: "OK\n"}, nil
 	case strings.HasPrefix(cmd, "sysupgrade -n "):
-		return &transport.ShellResult{ExitCode: -1, Stdout: "Commencing upgrade\n"}, io.EOF
+		return &transport.ShellResult{ExitCode: -1, Stdout: "Commencing upgrade. Closing all shell sessions.\n"}, io.EOF
 	default:
 		return &transport.ShellResult{}, nil
 	}

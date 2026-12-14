@@ -471,7 +471,7 @@ func (s *Server) handleRenderDefaults(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	pkgs, _ := images.PackagesForDeviceVersion(ver, req.DeviceID)
+	pkgs := images.ManualPackagesForDevice(ver, req.DeviceID)
 	selectorURL, _ := images.FirmwareSelectorURLForDevice(ver, req.DeviceID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version":               ver,
@@ -1497,10 +1497,18 @@ func (s *Server) handleStage1AckCriticalReset(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if !req.Confirm && strings.ToUpper(strings.TrimSpace(req.ConfirmText)) != "RECOVERED" {
-		writeJSONError(w, http.StatusBadRequest, tr(en,
-			"Bitte zuerst bestätigen, dass der Stock-Kernel manuell wiederhergestellt wurde.",
-			"Please confirm that you manually restored and verified the stock kernel first.",
-		))
+		snap := s.State.Snapshot()
+		if snap.Stage1Execute != nil && snap.Stage1Execute.Status == stage1.StatusCriticalRollbackFailed {
+			writeJSONError(w, http.StatusBadRequest, tr(en,
+				"Bitte zuerst bestätigen, dass der Stock-Kernel manuell wiederhergestellt wurde.",
+				"Please confirm that you manually restored and verified the stock kernel first.",
+			))
+		} else {
+			writeJSONError(w, http.StatusBadRequest, tr(en,
+				"Bitte zuerst bestätigen, dass der kritische UBI-Zustand geprüft und behoben wurde.",
+				"Please confirm that the critical UBI state was inspected and resolved first.",
+			))
+		}
 		return
 	}
 	s.State.mu.Lock()
@@ -1509,8 +1517,8 @@ func (s *Server) handleStage1AckCriticalReset(w http.ResponseWriter, r *http.Req
 	s.State.savePersistedLocked()
 	s.State.mu.Unlock()
 	s.State.Log("warn", "stage1", tr(en,
-		"Kritische Rollback-Sperre aufgehoben. Preflight muss vor einem neuen Versuch erneut laufen.",
-		"Critical rollback hold cleared. Safety check must be re-run before another attempt.",
+		"Kritische Stage-1-Sperre aufgehoben. Preflight muss vor einem neuen Versuch erneut laufen.",
+		"Critical Stage 1 hold cleared. The preflight check must be re-run before another attempt.",
 	))
 	s.State.broadcastState()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})

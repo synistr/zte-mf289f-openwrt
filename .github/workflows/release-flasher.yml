@@ -72,6 +72,19 @@ jobs:
           go vet ./...
           go test -race -count=1 ./...
 
+      - name: Run static analysis and vulnerability scan
+        working-directory: flasher
+        run: |
+          set -euo pipefail
+          go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+          go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+      - name: Build and audit a real custom image with OpenWrt ASU
+        working-directory: flasher
+        env:
+          MF289F_RUN_ASU_INTEGRATION: "1"
+        run: go test -count=1 -run TestRealASUCustomBuildIfEnabled -v ./internal/images
+
       - name: Build static release binaries
         working-directory: flasher
         run: |

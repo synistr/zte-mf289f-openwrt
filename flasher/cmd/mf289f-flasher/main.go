@@ -178,7 +178,7 @@ func cmdVerifyInitramfs(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "Config  : %s\n", rep.FIT.DefaultConfig)
 	fmt.Fprintf(stdout, "Load/Ent: %v / %v\n", rep.FIT.KernelLoads, rep.FIT.KernelEntries)
-	fmt.Fprintf(stdout, "Hashes  : %v\n", rep.FIT.HashAlgos)
+	fmt.Fprintf(stdout, "Hashes  : %v (%d verified)\n", rep.FIT.HashAlgos, rep.FIT.VerifiedHashNodes)
 	fmt.Fprintf(stdout, "MD5     : %s\n", rep.MD5)
 	fmt.Fprintf(stdout, "SHA-256 : %s\n", rep.SHA256)
 	for _, w := range rep.Warnings {
@@ -221,6 +221,7 @@ func cmdVerifySysupgrade(args []string, stdout, stderr io.Writer) int {
 		"Root     : %d Bytes (md5=%s)\n",
 		"Root     : %d bytes (md5=%s)\n"),
 		rep.RootSize, rep.RootMD5)
+	fmt.Fprintf(stdout, "Packages : %s (%d installed; required set verified)\n", rep.RootfsPackageManager, rep.RootfsPackageCount)
 	profile, _ := device.ByID(rep.DeviceID)
 	fmt.Fprintf(stdout, trLang(lang,
 		"Headroom : %.2f MiB frei in mtd%d rootfs (29 MiB)\n",
@@ -229,7 +230,7 @@ func cmdVerifySysupgrade(args []string, stdout, stderr io.Writer) int {
 	if rep.FIT.KernelDescription != "" {
 		fmt.Fprintf(stdout, "Version  : %s\n", rep.FIT.KernelDescription)
 	}
-	fmt.Fprintf(stdout, "FIT      : config=%s load=%v hashes=%v\n", rep.FIT.DefaultConfig, rep.FIT.KernelLoads, rep.FIT.HashAlgos)
+	fmt.Fprintf(stdout, "FIT      : config=%s load=%v hashes=%v (%d verified)\n", rep.FIT.DefaultConfig, rep.FIT.KernelLoads, rep.FIT.HashAlgos, rep.FIT.VerifiedHashNodes)
 	fmt.Fprintf(stdout, "MD5      : %s\n", rep.MD5)
 	fmt.Fprintf(stdout, "SHA-256  : %s\n", rep.SHA256)
 	fmt.Fprintln(stdout, "Status   : PASS")
@@ -549,8 +550,8 @@ func printStage1RollbackGuidance(w io.Writer, lang string, res *stage1.Result) {
 			"  1. Dein Router ist sicher: Der Original-Kernel (ubi0_0) wurde Byte-für-Byte aus dem RAM",
 			"  1. Your router is safe: the stock kernel (ubi0_0) was restored byte-for-byte from RAM"))
 		fmt.Fprintln(w, trLang(lang,
-			"     wiederhergestellt und geprüft (upd_marker=0, corrupted=0). ubi0_1 blieb unberührt.",
-			"     and verified (upd_marker=0, corrupted=0). Stock rootfs (ubi0_1) was never touched."))
+			"     wiederhergestellt und geprüft (ursprüngliche LEB-Zahl, MD5, upd_marker=0, corrupted=0). ubi0_1 wurde ebenfalls geprüft.",
+			"     and verified (original LEB count, MD5, upd_marker=0, corrupted=0). Stock rootfs (ubi0_1) was verified too."))
 		if res.StockBackupMD5 != "" {
 			fmt.Fprintf(w, trLang(lang,
 				"     Wiederhergestellte Kernel-MD5: %s\n",
@@ -584,12 +585,18 @@ func printStage1RollbackGuidance(w io.Writer, lang string, res *stage1.Result) {
 			"  1. Lass den Router eingeschaltet! /tmp/stock_kernel_backup.bin liegt im RAM und geht bei Neustart verloren.",
 			"  1. Keep the router powered on! /tmp/stock_kernel_backup.bin lives in RAM and is lost on reboot."))
 		fmt.Fprintln(w, trLang(lang,
-			"  2. Stelle den Original-Kernel sofort über chkSvr (oder eine offene Root-Shell) manuell wieder her:",
-			"  2. Restore the stock kernel manually right now via chkSvr (or your open root shell):"))
-		fmt.Fprintln(w, "     ./mf289f-flasher root 'ubiupdatevol /dev/ubi0_0 /tmp/stock_kernel_backup.bin && sync && cat /sys/class/ubi/ubi0_0/upd_marker /sys/class/ubi/ubi0_0/corrupted'")
+			"  2. Stelle zuerst die ursprüngliche Kernel-LEB-Zahl wieder her und schreibe erst danach das RAM-Backup:",
+			"  2. Restore the original kernel LEB allocation first, and only then write the RAM backup:"))
+		if res.OriginalKernelLEBs > 0 {
+			fmt.Fprintf(w, "     ./mf289f-flasher root 'ubirsvol /dev/ubi0 -N kernel -S %d && ubiupdatevol /dev/ubi0_0 /tmp/stock_kernel_backup.bin && sync && printf \"LEBs=\" && cat /sys/class/ubi/ubi0_0/reserved_ebs && printf \"upd_marker/corrupted=\" && cat /sys/class/ubi/ubi0_0/upd_marker /sys/class/ubi/ubi0_0/corrupted && head -c \"$(wc -c < /tmp/stock_kernel_backup.bin)\" /dev/ubi0_0 | md5sum && ubinfo -a'\n", res.OriginalKernelLEBs)
+		} else {
+			fmt.Fprintln(w, trLang(lang,
+				"     Die ursprüngliche LEB-Zahl fehlt im Ergebnis. Nicht blind schreiben: im PREFLIGHT_OK-Log kernel(<N> LEBs) ermitteln und zuerst ubirsvol mit exakt N ausführen.",
+				"     The original LEB count is missing from this result. Do not write blindly: find kernel(<N> LEBs) in the PREFLIGHT_OK log and run ubirsvol with exactly N first."))
+		}
 		fmt.Fprintln(w, trLang(lang,
-			"  3. Beide Werte (upd_marker und corrupted) müssen 0 sein. Prüfe außerdem: ./mf289f-flasher root 'ubinfo -a'",
-			"  3. Both values (upd_marker and corrupted) must be 0. Also check: ./mf289f-flasher root 'ubinfo -a'"))
+			"  3. LEB-Zahl, Backup-MD5, upd_marker=0, corrupted=0 und der unveränderte ubi_rootfs-Zustand müssen übereinstimmen.",
+			"  3. The LEB count, backup MD5, upd_marker=0, corrupted=0, and unchanged ubi_rootfs state must all match."))
 		if res.StockBackupMD5 != "" {
 			fmt.Fprintf(w, trLang(lang,
 				"     Erwartete Stock-Kernel-MD5: %s\n",
@@ -607,6 +614,14 @@ func printStage1RollbackGuidance(w io.Writer, lang string, res *stage1.Result) {
 		fmt.Fprintln(w, trLang(lang,
 			"     Oder Logs und erkanntes Geräteprofil gemeinsam auswerten; jeden Schreibbefehl und sein Ziel selbst prüfen.",
 			"     Or review the logs together with the detected device profile; verify every write command and target yourself."))
+	case stage1.StatusCriticalUBIState:
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, trLang(lang,
+			"=== KRITISCH: UBI-Zustand nach dem Schreiben nicht vollständig bestätigt — NICHT NEU STARTEN! ===",
+			"=== CRITICAL: UBI state was not fully confirmed after the write — DO NOT REBOOT! ==="))
+		fmt.Fprintln(w, trLang(lang,
+			"  Der Initramfs-Readback war korrekt, aber ubi_rootfs/Volume-Anzahl oder sync war unerwartet. Den Stock-Kernel nicht blind zurückschreiben: Router eingeschaltet lassen, 'ubinfo -a' und dmesg sichern und den Zustand zuerst prüfen.",
+			"  The initramfs read-back was correct, but ubi_rootfs/volume count or sync was unexpected. Do not blindly restore the stock kernel: keep the router powered on, capture 'ubinfo -a' and dmesg, and inspect the state first."))
 	}
 }
 

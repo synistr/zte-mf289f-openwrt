@@ -72,6 +72,24 @@ func TestEmbeddedScriptMatchesCanonicalCommunityScript(t *testing.T) {
 	if !bytes.Equal(EmbeddedStage1Script, canonical) {
 		t.Fatalf("EmbeddedStage1Script drifted from %s — keep them byte-for-byte identical!", canonicalPath)
 	}
+	rollbackDef := bytes.Index(EmbeddedStage1Script, []byte("rollback_stock_kernel()"))
+	resize := bytes.Index(EmbeddedStage1Script, []byte("if ! ubirsvol /dev/ubi0 -N kernel"))
+	if rollbackDef < 0 || resize < 0 || rollbackDef > resize || !bytes.Contains(EmbeddedStage1Script, []byte("rollback_stock_kernel \"Resize resulted")) {
+		t.Fatal("Stage 1 must arm the verified stock-kernel rollback before resizing ubi0_0")
+	}
+	if !bytes.Contains(EmbeddedStage1Script, []byte("upd_marker 2>/dev/null || true")) ||
+		!bytes.Contains(EmbeddedStage1Script, []byte("V1_NAME_POST=\"$(cat /sys/class/ubi/ubi0_1/name 2>/dev/null || true)\"")) {
+		t.Fatal("post-write sysfs reads must route failures through rollback or the strict do-not-reboot guard")
+	}
+	rollbackResize := bytes.Index(EmbeddedStage1Script[rollbackDef:], []byte(`ubirsvol /dev/ubi0 -N kernel -S "$V0_LEBS"`))
+	rollbackWrite := bytes.Index(EmbeddedStage1Script[rollbackDef:], []byte(`if ubiupdatevol /dev/ubi0_0 "$BACKUP"`))
+	if rollbackResize < 0 || rollbackWrite < 0 || rollbackResize > rollbackWrite {
+		t.Fatal("rollback must restore the original kernel allocation before writing the stock backup")
+	}
+	if !bytes.Contains(EmbeddedStage1Script, []byte(`RB_V1_LEBS="$(cat /sys/class/ubi/ubi0_1/reserved_ebs`)) ||
+		!bytes.Contains(EmbeddedStage1Script, []byte(`&& [ "$RB_V1_CORR" = "0" ] && sync`)) {
+		t.Fatal("rollback must verify untouched ubi_rootfs and sync before reporting success")
+	}
 	if shPath, err := exec.LookPath("sh"); err == nil {
 		cmd := exec.Command(shPath, "-n")
 		cmd.Stdin = bytes.NewReader(EmbeddedStage1Script)
@@ -81,12 +99,19 @@ func TestEmbeddedScriptMatchesCanonicalCommunityScript(t *testing.T) {
 	}
 }
 
+func TestParseCriticalUntouchedVolumeChange(t *testing.T) {
+	r := ParseResult(ModeExecute, 33, "", "CRITICAL: initramfs write verified, but untouched UBI state changed")
+	if r.Status != StatusCriticalUBIState || !r.DoNotReboot || !strings.Contains(r.Summary, "ubi_rootfs") {
+		t.Fatalf("expected strict do-not-reboot UBI state, got %+v", r)
+	}
+}
+
 func TestParseResultAllCriticalStates(t *testing.T) {
 	const wantMD5 = "0123456789abcdef0123456789abcdef"
 
 	// 1. Preflight OK
 	r := ParseResult(ModePreflight, 0, wantMD5, "PREFLIGHT_OK: mtd9=0:ART mtd17=rootfs(ubi0) stock_fit=d00dfeed ubi0_0=kernel(34 LEBs) ubi0_1=ubi_rootfs(124 LEBs) avail=50 LEBs need=60 LEBs bad_pebs=0 tmp_free=110000KiB\n")
-	if r.Status != StatusPreflightOK || r.StockFITMagic != "d00dfeed" || r.DoNotReboot {
+	if r.Status != StatusPreflightOK || r.StockFITMagic != "d00dfeed" || r.OriginalKernelLEBs != 34 || r.DoNotReboot {
 		t.Fatalf("unexpected preflight OK result: %+v", r)
 	}
 

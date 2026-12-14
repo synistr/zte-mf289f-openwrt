@@ -64,6 +64,7 @@ type fakeRouter struct {
 	failTestRC      int
 	disconnectFlash bool
 	flashSyncFailRC int
+	flashHandoffRC  int
 	uploaded        map[string][]byte
 }
 
@@ -203,13 +204,20 @@ func (f *fakeRouter) Run(ctx context.Context, cmd string) (*transport.ShellResul
 
 	case strings.HasPrefix(cmd, "sysupgrade -n "):
 		f.steps = append(f.steps, "flash")
+		if f.flashHandoffRC != 0 {
+			return &transport.ShellResult{
+				ExitCode: f.flashHandoffRC,
+				Stdout:   sysupgradeHandoffLog + "\n",
+				Stderr:   "Command failed: ubus call system sysupgrade (Connection failed)",
+			}, nil
+		}
 		if f.flashSyncFailRC != 0 {
 			return &transport.ShellResult{ExitCode: f.flashSyncFailRC, Stderr: "Cannot flash"}, nil
 		}
 		if f.disconnectFlash {
 			return &transport.ShellResult{ExitCode: -1, Stdout: "Commencing upgrade. Closing all shell sessions.\n"}, io.EOF
 		}
-		return &transport.ShellResult{ExitCode: 0, Stdout: "Commencing upgrade.\n"}, nil
+		return &transport.ShellResult{ExitCode: 0, Stdout: sysupgradeHandoffLog + "\n"}, nil
 
 	default:
 		return &transport.ShellResult{ExitCode: 0}, nil
@@ -398,6 +406,38 @@ func TestExecuteSysupgradeOrder(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStage2RecognizesProcdHandoff(t *testing.T) {
+	path := writeValidSysupgradeFixture(t)
+	for _, exitCode := range []int{10, 246} {
+		t.Run(fmt.Sprintf("exit-%d", exitCode), func(t *testing.T) {
+			r := newInitramfsRouter()
+			r.disconnectFlash = false
+			r.flashHandoffRC = exitCode
+			res, err := ExecuteSysupgrade(t.Context(), r, path, nil, nil)
+			if err != nil || !res.FlashInitiated || !strings.Contains(res.FlashOutput, sysupgradeHandoffLog) {
+				t.Fatalf("expected successful procd handoff: result=%+v err=%v", res, err)
+			}
+		})
+	}
+
+	t.Run("same-exit-without-handoff-marker", func(t *testing.T) {
+		r := newInitramfsRouter()
+		r.disconnectFlash = false
+		r.flashSyncFailRC = 246
+		res, err := ExecuteSysupgrade(t.Context(), r, path, nil, nil)
+		if err == nil || res.FlashInitiated || !strings.Contains(err.Error(), "aborted synchronously") {
+			t.Fatalf("unmarked exit 246 must remain a failure: result=%+v err=%v", res, err)
+		}
+	})
+
+	t.Run("disconnect-without-handoff-marker", func(t *testing.T) {
+		result := &transport.ShellResult{ExitCode: -1, Stderr: "connection reset by peer"}
+		if isExpectedSysupgradeHandoff(result, io.EOF) {
+			t.Fatal("an unmarked network disconnect must not be reported as a confirmed sysupgrade handoff")
+		}
+	})
 }
 
 func TestStage2PreservesStockOnPreflightError(t *testing.T) {

@@ -683,7 +683,7 @@ func (w *wizardApp) runStage1(ctx context.Context, initRep *fit.InitramfsReport,
 	}
 	result, err := w.hooks.runStage1(ctx, client, w.opts.stock.localIP, w.opts.stock.routerIP, stage1.ModeExecute, initRep.Path, initRep.MD5)
 	if err != nil {
-		return fmt.Errorf("Stage 1: %w", err)
+		return fmt.Errorf("stage 1: %w", err)
 	}
 	if result.Status != stage1.StatusStage1VerifiedOK {
 		printStage1RollbackGuidance(w.stderr, w.lang, result)
@@ -852,7 +852,7 @@ func (w *wizardApp) runStage2(ctx context.Context, sysRep *fit.SysupgradeReport,
 	}
 	result, err := w.hooks.executeStage2(ctx, w.ssh(), sysRep.Path)
 	if err != nil {
-		return fmt.Errorf("Stage 2: %w", err)
+		return fmt.Errorf("stage 2: %w", err)
 	}
 	if !result.FlashInitiated {
 		return errors.New(w.tr("sysupgrade wurde nicht gestartet", "sysupgrade did not start"))

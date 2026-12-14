@@ -340,8 +340,8 @@ func (c *Client) DownloadOfficialSysupgradeForDeviceVersion(ctx context.Context,
 		return nil, err
 	}
 	rep.Path = dstPath
-	emit(fmt.Sprintf("sysupgrade VERIFIED_OK: %d B, kernel=%d B, root=%d B, headroom=%.2f MiB",
-		rep.Size, rep.KernelSize, rep.RootSize, float64(rep.HeadroomBytes)/1048576.0))
+	emit(fmt.Sprintf("sysupgrade VERIFIED_OK: %d B, kernel=%d B, root=%d B, %s_packages=%d, FIT_hashes_verified=%d, headroom=%.2f MiB",
+		rep.Size, rep.KernelSize, rep.RootSize, rep.RootfsPackageManager, rep.RootfsPackageCount, rep.FIT.VerifiedHashNodes, float64(rep.HeadroomBytes)/1048576.0))
 	return rep, nil
 }
 
@@ -375,7 +375,97 @@ type asuBuildResponse struct {
 	Stderr             string          `json:"stderr"`
 }
 
-var safePkgRe = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,64}$`)
+var safePkgRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`)
+var safeASUPathPartRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+
+type openWrtProfilesManifest struct {
+	DefaultPackages []string `json:"default_packages"`
+	Profiles        map[string]struct {
+		DevicePackages []string `json:"device_packages"`
+	} `json:"profiles"`
+}
+
+// asuPackagePlan obtains the release-native default and device packages from
+// OpenWrt's profiles.json. The request itself contains only additions and uses
+// diff_packages=false, while required contains everything that must be present
+// in the returned rootfs. Sending additions with absolute mode is what produced
+// the unusable issue #2 image.
+func (c *Client) asuPackagePlan(ctx context.Context, version string, profile device.Profile, extraPackages []string) (requested, required []string, err error) {
+	baseURL := c.releaseBaseFor(version)
+	manifestURL := baseURL + "/profiles.json"
+	raw, err := c.fetchText(ctx, manifestURL, 8*1024*1024)
+	if err != nil {
+		return nil, nil, fmt.Errorf("fetch OpenWrt profile package manifest: %w", err)
+	}
+	sums, err := c.fetchText(ctx, baseURL+"/sha256sums", 512*1024)
+	if err != nil {
+		return nil, nil, fmt.Errorf("fetch checksum for OpenWrt profile package manifest: %w", err)
+	}
+	wantSHA, err := ParseSHA256Sums(sums, "profiles.json")
+	if err != nil {
+		return nil, nil, fmt.Errorf("verify OpenWrt profile package manifest: %w", err)
+	}
+	gotSHA := sha256.Sum256([]byte(raw))
+	if !strings.EqualFold(hex.EncodeToString(gotSHA[:]), wantSHA) {
+		return nil, nil, fmt.Errorf("OpenWrt profiles.json SHA-256 mismatch: got %s, expected %s", hex.EncodeToString(gotSHA[:]), wantSHA)
+	}
+	var manifest openWrtProfilesManifest
+	if err := json.Unmarshal([]byte(raw), &manifest); err != nil {
+		return nil, nil, fmt.Errorf("decode OpenWrt profile package manifest: %w", err)
+	}
+	profileManifest, ok := manifest.Profiles[profile.OpenWrtProfile]
+	if !ok {
+		return nil, nil, fmt.Errorf("OpenWrt %s profiles.json has no %s profile", version, profile.OpenWrtProfile)
+	}
+	if len(manifest.DefaultPackages) == 0 {
+		return nil, nil, fmt.Errorf("OpenWrt %s profiles.json has no default package set", version)
+	}
+
+	seenRequired := make(map[string]bool)
+	seenRequested := make(map[string]bool)
+	add := func(raw string, callerSupplied bool, includeInRequest bool) error {
+		pkg := strings.TrimSpace(raw)
+		if pkg == "" && !callerSupplied {
+			return errors.New("OpenWrt profiles.json contains an empty package name")
+		}
+		if pkg == "" {
+			return nil
+		}
+		if !safePkgRe.MatchString(pkg) {
+			if callerSupplied {
+				return fmt.Errorf("invalid extra package name %q", pkg)
+			}
+			return fmt.Errorf("unsafe package name %q in OpenWrt profiles.json", pkg)
+		}
+		if !seenRequired[pkg] {
+			seenRequired[pkg] = true
+			required = append(required, pkg)
+		}
+		if includeInRequest && !seenRequested[pkg] {
+			seenRequested[pkg] = true
+			requested = append(requested, pkg)
+		}
+		return nil
+	}
+	for _, source := range [][]string{manifest.DefaultPackages, profileManifest.DevicePackages} {
+		for _, pkg := range source {
+			if err := add(pkg, false, false); err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+	for _, source := range []struct {
+		packages       []string
+		callerSupplied bool
+	}{{AddedPackages(), false}, {extraPackages, true}} {
+		for _, pkg := range source.packages {
+			if err := add(pkg, source.callerSupplied, true); err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+	return requested, required, nil
+}
 
 // BuildCustomSysupgradeASU builds a personalized squashfs-sysupgrade.bin for the default OpenWrt version.
 func (c *Client) BuildCustomSysupgradeASU(
@@ -437,27 +527,9 @@ func (c *Client) BuildCustomSysupgradeASUForDeviceVersion(
 		return nil, fmt.Errorf("invalid Wi-Fi defaults config: %w", err)
 	}
 
-	basePkgs, diffPkgs := PackagesForDeviceVersion(ver, deviceID)
-	pkgSeen := make(map[string]bool)
-	var pkgs []string
-	for _, p := range basePkgs {
-		if !pkgSeen[p] {
-			pkgSeen[p] = true
-			pkgs = append(pkgs, p)
-		}
-	}
-	for _, raw := range extraPackages {
-		p := strings.TrimSpace(raw)
-		if p == "" {
-			continue
-		}
-		if !safePkgRe.MatchString(p) {
-			return nil, fmt.Errorf("invalid extra package name %q", p)
-		}
-		if !pkgSeen[p] {
-			pkgSeen[p] = true
-			pkgs = append(pkgs, p)
-		}
+	pkgs, requiredPkgs, err := c.asuPackagePlan(ctx, ver, profile, extraPackages)
+	if err != nil {
+		return nil, err
 	}
 
 	payload := asuBuildRequest{
@@ -466,7 +538,7 @@ func (c *Client) BuildCustomSysupgradeASUForDeviceVersion(
 		Target:       TargetPlatform,
 		Profile:      profile.OpenWrtProfile,
 		Packages:     pkgs,
-		DiffPackages: diffPkgs,
+		DiffPackages: false,
 		Defaults:     defaultsScript,
 		Client:       "mf289f-flasher/1.0",
 	}
@@ -505,6 +577,10 @@ func (c *Client) BuildCustomSysupgradeASUForDeviceVersion(
 	if parsed.RequestHash == "" {
 		return nil, errors.New("ASU response missing request_hash")
 	}
+	if !safeASUPathPartRe.MatchString(parsed.RequestHash) {
+		return nil, fmt.Errorf("ASU response has unsafe request_hash %q", parsed.RequestHash)
+	}
+	requestHash := parsed.RequestHash
 
 	// Poll until HTTP 200 build complete
 	pollCount := 0
@@ -513,14 +589,14 @@ func (c *Client) BuildCustomSysupgradeASUForDeviceVersion(
 		if pollCount > 120 {
 			return nil, errors.New("ASU build timed out waiting for completion")
 		}
-		emit(fmt.Sprintf("ASU Build %s: status=%s (%s)...", parsed.RequestHash[:min(12, len(parsed.RequestHash))], parsed.ImageBuilderStatus, parsed.Detail))
+		emit(fmt.Sprintf("ASU Build %s: status=%s (%s)...", requestHash[:min(12, len(requestHash))], parsed.ImageBuilderStatus, parsed.Detail))
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-time.After(c.pollInterval()):
 		}
 
-		pollURL := buildURL + "/" + parsed.RequestHash
+		pollURL := buildURL + "/" + requestHash
 		preq, err := http.NewRequestWithContext(ctx, http.MethodGet, pollURL, nil)
 		if err != nil {
 			return nil, err
@@ -543,15 +619,21 @@ func (c *Client) BuildCustomSysupgradeASUForDeviceVersion(
 		if err := json.Unmarshal(pbody, &parsed); err != nil {
 			return nil, fmt.Errorf("decode ASU poll response: %w", err)
 		}
+		if parsed.ImageBuilderStatus == "failed" {
+			return nil, fmt.Errorf("ASU image build failed: %s", strings.TrimSpace(parsed.Detail+" "+parsed.Stderr))
+		}
 		if presp.StatusCode == http.StatusOK && len(parsed.Images) > 0 {
 			break
 		}
 	}
 
-	if parsed.VersionNumber != "" && parsed.VersionNumber != ver {
+	if parsed.ImageBuilderStatus != "done" {
+		return nil, fmt.Errorf("ASU returned images without a completed build status: %q", parsed.ImageBuilderStatus)
+	}
+	if parsed.VersionNumber != ver {
 		return nil, fmt.Errorf("ASU returned unexpected OpenWrt version %q (expected %q)", parsed.VersionNumber, ver)
 	}
-	if parsed.Target != "" && parsed.Target != TargetPlatform {
+	if parsed.Target != TargetPlatform {
 		return nil, fmt.Errorf("ASU returned unexpected target %q (expected %q)", parsed.Target, TargetPlatform)
 	}
 
@@ -565,6 +647,9 @@ func (c *Client) BuildCustomSysupgradeASUForDeviceVersion(
 	if sysImg == nil {
 		return nil, errors.New("ASU build succeeded but no squashfs sysupgrade image found in manifest")
 	}
+	if !sha256HexRe.MatchString(sysImg.SHA256) {
+		return nil, fmt.Errorf("ASU image manifest has invalid SHA-256 %q", sysImg.SHA256)
+	}
 
 	cleanName := filepath.Base(sysImg.Name)
 	if cleanName == "." || cleanName == "/" || cleanName != sysImg.Name || !strings.HasSuffix(cleanName, ".bin") {
@@ -572,7 +657,7 @@ func (c *Client) BuildCustomSysupgradeASUForDeviceVersion(
 	}
 	binDir := parsed.BinDir
 	if binDir == "" {
-		binDir = parsed.RequestHash
+		binDir = requestHash
 	}
 	cleanBinDir := filepath.Base(binDir)
 	if cleanBinDir != binDir || cleanBinDir == "." || cleanBinDir == ".." {
@@ -593,14 +678,50 @@ func (c *Client) BuildCustomSysupgradeASUForDeviceVersion(
 		_ = os.Remove(tmpPath)
 		return nil, fmt.Errorf("ASU sysupgrade failed offline verification: %w", err)
 	}
+	installed := make(map[string]bool, len(rep.RootfsPackages))
+	for _, pkg := range rep.RootfsPackages {
+		installed[pkg] = true
+	}
+	var missingRequired []string
+	for _, pkg := range requiredPkgs {
+		if !asuSelectionInstalled(installed, pkg) {
+			missingRequired = append(missingRequired, pkg)
+		}
+	}
+	if len(missingRequired) > 0 {
+		_ = os.Remove(tmpPath)
+		return nil, fmt.Errorf("ASU sysupgrade omitted required profile or requested packages: %s", strings.Join(missingRequired, ", "))
+	}
 	if err := os.Rename(tmpPath, dstPath); err != nil {
 		_ = os.Remove(tmpPath)
 		return nil, err
 	}
 	rep.Path = dstPath
-	emit(fmt.Sprintf("Custom-sysupgrade VERIFIED_OK: %s (%d B, headroom=%.2f MiB, hashes=%v)",
-		cleanName, rep.Size, float64(rep.HeadroomBytes)/1048576.0, rep.FIT.HashAlgos))
+	emit(fmt.Sprintf("Custom-sysupgrade VERIFIED_OK: %s (%d B, %s_packages=%d, FIT_hashes_verified=%d, headroom=%.2f MiB, hashes=%v)",
+		cleanName, rep.Size, rep.RootfsPackageManager, rep.RootfsPackageCount, rep.FIT.VerifiedHashNodes, float64(rep.HeadroomBytes)/1048576.0, rep.FIT.HashAlgos))
 	return rep, nil
+}
+
+// Some 24.10 ImageBuilder selection names resolve to versioned or provider
+// package names in opkg's installed-file metadata. Keep this explicit: broad
+// fuzzy matching could hide a genuinely omitted package.
+func asuSelectionInstalled(installed map[string]bool, selection string) bool {
+	if installed[selection] {
+		return true
+	}
+	switch selection {
+	case "libgcc":
+		return installed["libgcc1"]
+	case "nftables":
+		return installed["nftables-json"]
+	case "libustream-mbedtls":
+		for pkg := range installed {
+			if strings.HasPrefix(pkg, "libustream-mbedtls") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // SaveUploadedImage safely saves an uploaded firmware image into destDir with size limits and filename sanitization.

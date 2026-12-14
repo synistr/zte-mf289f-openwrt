@@ -5,11 +5,13 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/md5"
+	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"os"
 	"path/filepath"
@@ -34,6 +36,8 @@ const (
 	ExpectedLEBSize       = device.ExpectedLEBSize
 	MTD17Size             = device.RootfsSize // Kept for API compatibility.
 	MinMTD17Headroom      = device.MinRootfsHeadroom
+	maxFirmwareFileBytes  = int64(32 * 1024 * 1024)
+	maxExpandedTarBytes   = int64(64 * 1024 * 1024)
 )
 
 var allowedUBootHashes = map[string]bool{
@@ -49,9 +53,11 @@ type FITImageInfo struct {
 	KernelLoads           []string `json:"kernel_loads"`
 	KernelEntries         []string `json:"kernel_entries"`
 	HashAlgos             []string `json:"hash_algos"`
+	VerifiedHashNodes     int      `json:"verified_hash_nodes"`
 	HasRamdisk            bool     `json:"has_ramdisk"`
 	RamdiskNodes          []string `json:"ramdisk_nodes,omitempty"`
 	ImageNodes            []string `json:"image_nodes"`
+	DefaultKernel         string   `json:"default_kernel,omitempty"`
 	DefaultFDT            string   `json:"default_fdt,omitempty"`
 	DeviceTreeModel       string   `json:"device_tree_model,omitempty"`
 	DeviceTreeCompatibles []string `json:"device_tree_compatibles,omitempty"`
@@ -74,19 +80,23 @@ type InitramfsReport struct {
 
 // SysupgradeReport is the complete offline verification result for a Stage-2 sysupgrade .bin.
 type SysupgradeReport struct {
-	Path          string       `json:"path"`
-	Size          int64        `json:"size"`
-	MD5           string       `json:"md5"`
-	SHA256        string       `json:"sha256"`
-	Board         string       `json:"board"`
-	KernelSize    int64        `json:"kernel_size"`
-	KernelMD5     string       `json:"kernel_md5"`
-	RootSize      int64        `json:"root_size"`
-	RootMD5       string       `json:"root_md5"`
-	HeadroomBytes int64        `json:"headroom_bytes"`
-	FIT           FITImageInfo `json:"fit"`
-	Warnings      []string     `json:"warnings,omitempty"`
-	DeviceID      string       `json:"device_id"`
+	Path                 string       `json:"path"`
+	Size                 int64        `json:"size"`
+	MD5                  string       `json:"md5"`
+	SHA256               string       `json:"sha256"`
+	Board                string       `json:"board"`
+	KernelSize           int64        `json:"kernel_size"`
+	KernelMD5            string       `json:"kernel_md5"`
+	RootSize             int64        `json:"root_size"`
+	RootMD5              string       `json:"root_md5"`
+	RootfsPackageManager string       `json:"rootfs_package_manager"`
+	RootfsPackageCount   int          `json:"rootfs_package_count"`
+	RootfsPackages       []string     `json:"rootfs_packages,omitempty"`
+	RootfsVerifiedFiles  []string     `json:"rootfs_verified_files"`
+	HeadroomBytes        int64        `json:"headroom_bytes"`
+	FIT                  FITImageInfo `json:"fit"`
+	Warnings             []string     `json:"warnings,omitempty"`
+	DeviceID             string       `json:"device_id"`
 }
 
 func align4(n int) int {
@@ -152,12 +162,18 @@ func ParseFIT(data []byte) (*FITImageInfo, error) {
 		entry    uint64
 		data     []byte
 	}
+	type hashMeta struct {
+		algo  string
+		value []byte
+	}
 
 	info := &FITImageInfo{TotalFDTSize: totalSize}
 	images := map[string]*imageMeta{}
+	hashes := map[string]map[string]*hashMeta{}
 	hashSet := map[string]bool{}
 	ramdiskSet := map[string]bool{}
 	cfgRamdisk := map[string]string{}
+	cfgKernel := map[string]string{}
 	cfgFDT := map[string]string{}
 
 	var stack []string
@@ -222,7 +238,10 @@ func ParseFIT(data []byte) (*FITImageInfo, error) {
 			if len(stack) == 2 && stack[1] == "configurations" && propName == "default" {
 				info.DefaultConfig = strings.TrimRight(string(propVal), "\x00")
 			}
-			// /configurations/<cfg> -> ramdisk
+			// /configurations/<cfg> -> selected payloads
+			if len(stack) == 3 && stack[1] == "configurations" && propName == "kernel" {
+				cfgKernel[stack[2]] = strings.TrimRight(string(propVal), "\x00")
+			}
 			if len(stack) == 3 && stack[1] == "configurations" && propName == "ramdisk" {
 				rd := strings.TrimRight(string(propVal), "\x00")
 				if rd != "" {
@@ -253,11 +272,24 @@ func ParseFIT(data []byte) (*FITImageInfo, error) {
 					}
 				}
 			}
-			// /images/<imgName>/hash* -> algo
-			if len(stack) == 4 && stack[1] == "images" && strings.HasPrefix(stack[3], "hash") && propName == "algo" {
-				algo := strings.TrimRight(string(propVal), "\x00")
-				if algo != "" {
-					hashSet[algo] = true
+			// /images/<imgName>/hash* -> algorithm and expected digest.
+			if len(stack) == 4 && stack[1] == "images" && strings.HasPrefix(stack[3], "hash") {
+				if hashes[stack[2]] == nil {
+					hashes[stack[2]] = make(map[string]*hashMeta)
+				}
+				hash := hashes[stack[2]][stack[3]]
+				if hash == nil {
+					hash = &hashMeta{}
+					hashes[stack[2]][stack[3]] = hash
+				}
+				switch propName {
+				case "algo":
+					hash.algo = strings.TrimRight(string(propVal), "\x00")
+					if hash.algo != "" {
+						hashSet[hash.algo] = true
+					}
+				case "value":
+					hash.value = append([]byte(nil), propVal...)
 				}
 			}
 
@@ -277,6 +309,31 @@ func ParseFIT(data []byte) (*FITImageInfo, error) {
 		return nil, errors.New("missing FDT_END token")
 	}
 
+	verifiedByImage := make(map[string]int)
+	for imageName, imageHashes := range hashes {
+		image := images[imageName]
+		if image == nil {
+			return nil, fmt.Errorf("hash node references missing image %q", imageName)
+		}
+		for nodeName, hash := range imageHashes {
+			if hash.algo == "" || len(hash.value) == 0 {
+				return nil, fmt.Errorf("FIT image %s/%s has incomplete hash metadata", imageName, nodeName)
+			}
+			if len(image.data) == 0 {
+				return nil, fmt.Errorf("FIT image %s/%s hashes missing embedded data", imageName, nodeName)
+			}
+			got, supported := calculateFITHash(hash.algo, image.data)
+			if !supported {
+				continue // ValidateUBoot reports unsupported algorithms with device context.
+			}
+			if !bytes.Equal(got, hash.value) {
+				return nil, fmt.Errorf("FIT image %s/%s %s digest mismatch", imageName, nodeName, hash.algo)
+			}
+			verifiedByImage[imageName]++
+			info.VerifiedHashNodes++
+		}
+	}
+
 	loadSet := map[string]bool{}
 	entrySet := map[string]bool{}
 	for name, im := range images {
@@ -285,6 +342,9 @@ func ParseFIT(data []byte) (*FITImageInfo, error) {
 			ramdiskSet[name] = true
 		}
 		if im.imgType == "kernel" {
+			if verifiedByImage[name] == 0 {
+				return nil, fmt.Errorf("FIT kernel image %s has no verified hash", name)
+			}
 			if im.desc != "" && info.KernelDescription == "" {
 				info.KernelDescription = im.desc
 			}
@@ -314,21 +374,66 @@ func ParseFIT(data []byte) (*FITImageInfo, error) {
 	}
 	sort.Strings(info.RamdiskNodes)
 	info.HasRamdisk = len(info.RamdiskNodes) > 0 || cfgRamdisk[info.DefaultConfig] != ""
+	info.DefaultKernel = cfgKernel[info.DefaultConfig]
+	if info.DefaultKernel == "" {
+		return nil, fmt.Errorf("default configuration %q has no kernel reference", info.DefaultConfig)
+	}
+	defaultKernel, ok := images[info.DefaultKernel]
+	if !ok || defaultKernel.imgType != "kernel" || len(defaultKernel.data) == 0 {
+		return nil, fmt.Errorf("default configuration references invalid kernel image %q", info.DefaultKernel)
+	}
+	if verifiedByImage[info.DefaultKernel] == 0 {
+		return nil, fmt.Errorf("default kernel image %q has no verified hash", info.DefaultKernel)
+	}
 	info.DefaultFDT = cfgFDT[info.DefaultConfig]
-	if info.DefaultFDT != "" {
-		im, ok := images[info.DefaultFDT]
-		if !ok || im.imgType != "flat_dt" || len(im.data) == 0 {
-			return nil, fmt.Errorf("default configuration references invalid FDT image %q", info.DefaultFDT)
+	if info.DefaultFDT == "" {
+		return nil, fmt.Errorf("default configuration %q has no FDT reference", info.DefaultConfig)
+	}
+	defaultFDT, ok := images[info.DefaultFDT]
+	if !ok || defaultFDT.imgType != "flat_dt" || len(defaultFDT.data) == 0 {
+		return nil, fmt.Errorf("default configuration references invalid FDT image %q", info.DefaultFDT)
+	}
+	if verifiedByImage[info.DefaultFDT] == 0 {
+		return nil, fmt.Errorf("default FDT image %q has no verified hash", info.DefaultFDT)
+	}
+	model, compatibles, err := parseRootIdentity(defaultFDT.data)
+	if err != nil {
+		return nil, fmt.Errorf("parse embedded device tree %q: %w", info.DefaultFDT, err)
+	}
+	info.DeviceTreeModel = model
+	info.DeviceTreeCompatibles = compatibles
+
+	if defaultRamdisk := cfgRamdisk[info.DefaultConfig]; defaultRamdisk != "" {
+		im, ok := images[defaultRamdisk]
+		if !ok || im.imgType != "ramdisk" || len(im.data) == 0 {
+			return nil, fmt.Errorf("default configuration references invalid ramdisk image %q", defaultRamdisk)
 		}
-		model, compatibles, err := parseRootIdentity(im.data)
-		if err != nil {
-			return nil, fmt.Errorf("parse embedded device tree %q: %w", info.DefaultFDT, err)
+		if verifiedByImage[defaultRamdisk] == 0 {
+			return nil, fmt.Errorf("default ramdisk image %q has no verified hash", defaultRamdisk)
 		}
-		info.DeviceTreeModel = model
-		info.DeviceTreeCompatibles = compatibles
 	}
 
 	return info, nil
+}
+
+func calculateFITHash(algo string, data []byte) ([]byte, bool) {
+	switch strings.ToLower(algo) {
+	case "crc32":
+		var out [4]byte
+		binary.BigEndian.PutUint32(out[:], crc32.ChecksumIEEE(data))
+		return out[:], true
+	case "sha1":
+		sum := sha1.Sum(data)
+		return sum[:], true
+	case "md5":
+		sum := md5.Sum(data)
+		return sum[:], true
+	case "sha256":
+		sum := sha256.Sum256(data)
+		return sum[:], true
+	default:
+		return nil, false
+	}
 }
 
 func parseRootIdentity(data []byte) (string, []string, error) {
@@ -449,7 +554,7 @@ func ValidateUBoot(info *FITImageInfo, profile device.Profile, allowRamdisk bool
 		return fmt.Errorf("unsupported FIT hash algorithm(s) %v for the supported U-Boot 2012.07 builds (only crc32/sha1/md5 supported)", unsupported)
 	}
 	if info.HasRamdisk {
-		msg := "FIT contains an external ramdisk node. The supported U-Boot 2012.07 builds can overwrite tail bytes of small ramdisk-1 overlays with their stack. Use the unmodified official OpenWrt initramfs or a Buildroot initramfs without FIT ramdisk-1."
+		msg := "fit contains an external ramdisk node; the supported U-Boot 2012.07 builds can overwrite tail bytes of small ramdisk-1 overlays with their stack; use the unmodified official OpenWrt initramfs or a Buildroot initramfs without FIT ramdisk-1"
 		info.Warnings = append(info.Warnings, msg)
 		if !allowRamdisk {
 			return errors.New(msg)
@@ -467,6 +572,13 @@ func ValidateUBoot(info *FITImageInfo, profile device.Profile, allowRamdisk bool
 
 // VerifyInitramfs verifies a Stage-1 initramfs-zImage.itb file on disk.
 func VerifyInitramfs(path string, allowRamdisk bool) (*InitramfsReport, error) {
+	stat, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("stat initramfs: %w", err)
+	}
+	if stat.Size() > maxFirmwareFileBytes {
+		return nil, fmt.Errorf("initramfs exceeds %d-byte verification limit", maxFirmwareFileBytes)
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read initramfs: %w", err)
@@ -516,6 +628,13 @@ func VerifyInitramfsForProfile(path, profileID string, allowRamdisk bool) (*Init
 
 // VerifySysupgrade verifies a Stage-2 squashfs-sysupgrade.bin tar archive offline.
 func VerifySysupgrade(path string) (*SysupgradeReport, error) {
+	stat, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("stat sysupgrade: %w", err)
+	}
+	if stat.Size() > maxFirmwareFileBytes {
+		return nil, fmt.Errorf("sysupgrade exceeds %d-byte verification limit", maxFirmwareFileBytes)
+	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read sysupgrade: %w", err)
@@ -533,9 +652,11 @@ func VerifySysupgrade(path string) (*SysupgradeReport, error) {
 		reader = gz
 	}
 
-	tr := tar.NewReader(reader)
+	expandedReader := &io.LimitedReader{R: reader, N: maxExpandedTarBytes + 1}
+	tr := tar.NewReader(expandedReader)
 	type archiveParts struct{ control, kernel, root []byte }
 	parts := make(map[string]*archiveParts)
+	seenParts := make(map[string]bool)
 	for _, profile := range device.Profiles() {
 		parts[profile.ID] = &archiveParts{}
 	}
@@ -555,13 +676,27 @@ func VerifySysupgrade(path string) (*SysupgradeReport, error) {
 				continue
 			}
 			matched = true
-			switch strings.TrimPrefix(name, prefix) {
+			partName := strings.TrimPrefix(name, prefix)
+			partKey := profile.ID + "/" + partName
+			switch partName {
 			case "CONTROL":
-				parts[profile.ID].control, err = io.ReadAll(tr)
+				if seenParts[partKey] {
+					return nil, fmt.Errorf("duplicate sysupgrade tar entry %s", name)
+				}
+				seenParts[partKey] = true
+				parts[profile.ID].control, err = readFirmwareTarPart(tr, name)
 			case "kernel":
-				parts[profile.ID].kernel, err = io.ReadAll(tr)
+				if seenParts[partKey] {
+					return nil, fmt.Errorf("duplicate sysupgrade tar entry %s", name)
+				}
+				seenParts[partKey] = true
+				parts[profile.ID].kernel, err = readFirmwareTarPart(tr, name)
 			case "root":
-				parts[profile.ID].root, err = io.ReadAll(tr)
+				if seenParts[partKey] {
+					return nil, fmt.Errorf("duplicate sysupgrade tar entry %s", name)
+				}
+				seenParts[partKey] = true
+				parts[profile.ID].root, err = readFirmwareTarPart(tr, name)
 			default:
 				matched = false
 			}
@@ -573,6 +708,15 @@ func VerifySysupgrade(path string) (*SysupgradeReport, error) {
 		if err != nil {
 			return nil, fmt.Errorf("read tar entry %s: %w", name, err)
 		}
+	}
+	// tar.Reader stops at the archive end marker, before gzip necessarily
+	// verifies its trailer. Drain the bounded stream so truncated/corrupt gzip
+	// data and expansion beyond the cap cannot be accepted as a valid archive.
+	if _, err := io.Copy(io.Discard, expandedReader); err != nil {
+		return nil, fmt.Errorf("invalid compressed sysupgrade stream: %w", err)
+	}
+	if expandedReader.N == 0 {
+		return nil, fmt.Errorf("expanded sysupgrade archive exceeds %d-byte verification limit", maxExpandedTarBytes)
 	}
 
 	var profile device.Profile
@@ -610,6 +754,10 @@ func VerifySysupgrade(path string) (*SysupgradeReport, error) {
 	if len(rootBytes) < 4 || string(rootBytes[:4]) != "hsqs" {
 		return nil, fmt.Errorf("root is not a valid SquashFS image (magic=%x)", rootBytes[:min(4, len(rootBytes))])
 	}
+	rootAudit, err := auditRootFS(rootBytes, profile)
+	if err != nil {
+		return nil, fmt.Errorf("root filesystem audit failed: %w", err)
+	}
 
 	fitInfo, err := ParseFIT(kernelBytes)
 	if err != nil {
@@ -628,20 +776,35 @@ func VerifySysupgrade(path string) (*SysupgradeReport, error) {
 	rMD5 := md5.Sum(rootBytes)
 
 	return &SysupgradeReport{
-		Path:          path,
-		Size:          int64(len(raw)),
-		MD5:           hex.EncodeToString(imgMD5[:]),
-		SHA256:        hex.EncodeToString(imgSHA[:]),
-		Board:         profile.OpenWrtProfile,
-		DeviceID:      profile.ID,
-		KernelSize:    int64(len(kernelBytes)),
-		KernelMD5:     hex.EncodeToString(kMD5[:]),
-		RootSize:      int64(len(rootBytes)),
-		RootMD5:       hex.EncodeToString(rMD5[:]),
-		HeadroomBytes: headroom,
-		FIT:           *fitInfo,
-		Warnings:      append([]string(nil), fitInfo.Warnings...),
+		Path:                 path,
+		Size:                 int64(len(raw)),
+		MD5:                  hex.EncodeToString(imgMD5[:]),
+		SHA256:               hex.EncodeToString(imgSHA[:]),
+		Board:                profile.OpenWrtProfile,
+		DeviceID:             profile.ID,
+		KernelSize:           int64(len(kernelBytes)),
+		KernelMD5:            hex.EncodeToString(kMD5[:]),
+		RootSize:             int64(len(rootBytes)),
+		RootMD5:              hex.EncodeToString(rMD5[:]),
+		RootfsPackageManager: rootAudit.PackageManager,
+		RootfsPackageCount:   rootAudit.PackageCount,
+		RootfsPackages:       rootAudit.Packages,
+		RootfsVerifiedFiles:  rootAudit.VerifiedFiles,
+		HeadroomBytes:        headroom,
+		FIT:                  *fitInfo,
+		Warnings:             append([]string(nil), fitInfo.Warnings...),
 	}, nil
+}
+
+func readFirmwareTarPart(r io.Reader, name string) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, maxFirmwareFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxFirmwareFileBytes {
+		return nil, fmt.Errorf("tar entry %s exceeds %d-byte verification limit", name, maxFirmwareFileBytes)
+	}
+	return data, nil
 }
 
 // VerifySysupgradeForProfile also requires one caller-selected device.

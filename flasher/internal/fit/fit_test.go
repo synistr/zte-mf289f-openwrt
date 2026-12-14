@@ -3,7 +3,12 @@ package fit
 import (
 	"archive/tar"
 	"bytes"
+	"compress/gzip"
+	"crypto/md5"
+	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/binary"
+	"hash/crc32"
 	"os"
 	"path/filepath"
 	"strings"
@@ -131,25 +136,39 @@ func buildSyntheticFITWithDesc(defaultCfg string, loadAddr, entryAddr uint32, ha
 	begin("")
 	begin("images")
 	begin("kernel-1")
+	kernelData := []byte("synthetic OpenWrt kernel fixture")
 	if kernelDesc != "" {
 		propStr("description", kernelDesc)
 	}
 	propStr("type", "kernel")
 	propU32("load", loadAddr)
 	propU32("entry", entryAddr)
+	propData("data", kernelData)
 	begin("hash-1")
 	propStr("algo", hashAlgo)
+	propData("value", testFITHash(hashAlgo, kernelData))
 	end()
 	end()
 	begin("fdt-1")
+	fdtData := buildSyntheticDTB("zte,mf289f", "ZTE MF289F")
 	propStr("description", "ARM OpenWrt zte_mf289f device tree blob")
 	propStr("type", "flat_dt")
-	propData("data", buildSyntheticDTB("zte,mf289f", "ZTE MF289F"))
+	propData("data", fdtData)
+	begin("hash-1")
+	propStr("algo", hashAlgo)
+	propData("value", testFITHash(hashAlgo, fdtData))
+	end()
 	end()
 	if includeRamdisk {
+		ramdiskData := []byte("synthetic OpenWrt ramdisk fixture")
 		begin("ramdisk-1")
 		propStr("type", "ramdisk")
 		propU32("load", 0x86000000)
+		propData("data", ramdiskData)
+		begin("hash-1")
+		propStr("algo", hashAlgo)
+		propData("value", testFITHash(hashAlgo, ramdiskData))
+		end()
 		end()
 	}
 	end() // images
@@ -184,6 +203,24 @@ func buildSyntheticFITWithDesc(defaultCfg string, loadAddr, entryAddr uint32, ha
 	return hdr.Bytes()
 }
 
+func testFITHash(algo string, data []byte) []byte {
+	switch algo {
+	case "crc32":
+		var out [4]byte
+		binary.BigEndian.PutUint32(out[:], crc32.ChecksumIEEE(data))
+		return out[:]
+	case "md5":
+		sum := md5.Sum(data)
+		return sum[:]
+	case "sha256":
+		sum := sha256.Sum256(data)
+		return sum[:]
+	default:
+		sum := sha1.Sum(data)
+		return sum[:]
+	}
+}
+
 // buildSyntheticFIT creates a minimal valid FDT/FIT binary for unit testing.
 func buildSyntheticFIT(defaultCfg string, loadAddr, entryAddr uint32, hashAlgo string, includeRamdisk bool) []byte {
 	return buildSyntheticFITWithDesc(defaultCfg, loadAddr, entryAddr, hashAlgo, includeRamdisk, "ARM OpenWrt Linux-6.6.144")
@@ -197,6 +234,36 @@ func TestSyntheticFITValidation(t *testing.T) {
 	}
 	if err := ValidateMF289FUBoot(info, false); err != nil {
 		t.Fatalf("ValidateMF289FUBoot good failed: %v", err)
+	}
+	if info.VerifiedHashNodes != 2 {
+		t.Fatalf("expected two verified hash nodes, got %d", info.VerifiedHashNodes)
+	}
+	corrupt := append([]byte(nil), good...)
+	if at := bytes.Index(corrupt, []byte("synthetic OpenWrt kernel fixture")); at >= 0 {
+		corrupt[at] ^= 0x01
+	} else {
+		t.Fatal("synthetic kernel payload not found")
+	}
+	if _, err := ParseFIT(corrupt); err == nil || !strings.Contains(err.Error(), "digest mismatch") {
+		t.Fatalf("expected corrupted FIT payload rejection, got %v", err)
+	}
+	corruptFDT := append([]byte(nil), good...)
+	if at := bytes.Index(corruptFDT, []byte("ZTE MF289F")); at >= 0 {
+		corruptFDT[at] ^= 0x01
+	} else {
+		t.Fatal("synthetic FDT payload not found")
+	}
+	if _, err := ParseFIT(corruptFDT); err == nil || !strings.Contains(err.Error(), "digest mismatch") {
+		t.Fatalf("expected corrupted default FDT rejection, got %v", err)
+	}
+	wrongKernelRef := append([]byte(nil), good...)
+	if at := bytes.LastIndex(wrongKernelRef, []byte("kernel-1\x00")); at >= 0 {
+		copy(wrongKernelRef[at:], []byte("kernel-X\x00"))
+	} else {
+		t.Fatal("synthetic default kernel reference not found")
+	}
+	if _, err := ParseFIT(wrongKernelRef); err == nil || !strings.Contains(err.Error(), "invalid kernel image") {
+		t.Fatalf("expected invalid default kernel reference rejection, got %v", err)
 	}
 
 	// Reject sha256 (U-Boot 2012.07 incompatibility)
@@ -252,7 +319,7 @@ func TestSyntheticFITValidation(t *testing.T) {
 func TestSyntheticSysupgrade(t *testing.T) {
 	dir := t.TempDir()
 	goodKernel := buildSyntheticFIT(ExpectedDefaultConfig, uint32(ExpectedLoadEntry), uint32(ExpectedLoadEntry), "crc32", false)
-	goodRoot := append([]byte("hsqs"), make([]byte, 4096)...)
+	goodRoot := testdata.BuildRootFS("zte_mf289f")
 
 	makeTar := func(name, control string, kernel, root []byte) string {
 		p := filepath.Join(dir, name)
@@ -287,6 +354,41 @@ func TestSyntheticSysupgrade(t *testing.T) {
 		t.Fatalf("unexpected report: %+v", rep)
 	}
 
+	rawTar, err := os.ReadFile(okPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var compressed bytes.Buffer
+	gz := gzip.NewWriter(&compressed)
+	if _, err := gz.Write(rawTar); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	gzipPath := filepath.Join(dir, "ok.bin.gz")
+	if err := os.WriteFile(gzipPath, compressed.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifySysupgrade(gzipPath); err != nil {
+		t.Fatalf("valid gzip sysupgrade failed: %v", err)
+	}
+	corruptGzip := append([]byte(nil), compressed.Bytes()...)
+	corruptGzip[len(corruptGzip)-1] ^= 0xff
+	corruptGzipPath := filepath.Join(dir, "corrupt-gzip.bin")
+	if err := os.WriteFile(corruptGzipPath, corruptGzip, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifySysupgrade(corruptGzipPath); err == nil || !strings.Contains(err.Error(), "compressed sysupgrade stream") {
+		t.Fatalf("expected corrupt gzip trailer rejection, got %v", err)
+	}
+
+	additionsOnly := testdata.BuildRootFSWithPackages([]string{"luci", "curl", "nano", "watchcat"})
+	badPackages := makeTar("missing-default-packages.bin", "BOARD=zte_mf289f\n", goodKernel, additionsOnly)
+	if _, err := VerifySysupgrade(badPackages); err == nil || !strings.Contains(err.Error(), "missing required packages") {
+		t.Fatalf("expected additions-only image rejection, got %v", err)
+	}
+
 	badBoard := makeTar("badboard.bin", "BOARD=zte_mf286d\n", goodKernel, goodRoot)
 	if _, err := VerifySysupgrade(badBoard); err == nil {
 		t.Fatal("expected MF286D board rejection")
@@ -295,6 +397,41 @@ func TestSyntheticSysupgrade(t *testing.T) {
 	badRoot := makeTar("badroot.bin", "BOARD=zte_mf289f\n", goodKernel, []byte("not-squashfs"))
 	if _, err := VerifySysupgrade(badRoot); err == nil {
 		t.Fatal("expected invalid SquashFS rejection")
+	}
+
+	duplicatePath := filepath.Join(dir, "duplicate.bin")
+	var duplicate bytes.Buffer
+	tw := tar.NewWriter(&duplicate)
+	add := func(name string, data []byte) {
+		_ = tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(data))})
+		_, _ = tw.Write(data)
+	}
+	add("sysupgrade-zte_mf289f/CONTROL", []byte("BOARD=zte_mf289f\n"))
+	add("sysupgrade-zte_mf289f/kernel", goodKernel)
+	add("sysupgrade-zte_mf289f/root", goodRoot)
+	add("sysupgrade-zte_mf289f/root", goodRoot)
+	_ = tw.Close()
+	if err := os.WriteFile(duplicatePath, duplicate.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifySysupgrade(duplicatePath); err == nil || !strings.Contains(err.Error(), "duplicate") {
+		t.Fatalf("expected duplicate tar member rejection, got %v", err)
+	}
+
+	oversizePath := filepath.Join(dir, "oversize.bin")
+	oversize, err := os.Create(oversizePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := oversize.Truncate(maxFirmwareFileBytes + 1); err != nil {
+		_ = oversize.Close()
+		t.Fatal(err)
+	}
+	if err := oversize.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifySysupgrade(oversizePath); err == nil || !strings.Contains(err.Error(), "verification limit") {
+		t.Fatalf("expected oversized firmware rejection, got %v", err)
 	}
 }
 

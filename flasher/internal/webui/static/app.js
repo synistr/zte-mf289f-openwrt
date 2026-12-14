@@ -25,8 +25,16 @@
       "critical.body":
         "Lass den Router unbedingt <strong>eingeschaltet</strong> und trenne nicht den Strom. Das Original-Kernel-Backup liegt noch im Arbeitsspeicher unter <code>/tmp/stock_kernel_backup.bin</code> und geht bei einem Neustart verloren. Stelle es sofort über ein Terminal auf diesem PC wieder her (oder führe den inneren Befehl direkt in deiner offenen Root-Shell aus):",
       "critical.verify":
-        'Beide ausgegebenen Werte (<code>upd_marker</code> und <code>corrupted</code>) müssen <code>0</code> sein. Prüfe danach zusätzlich <code>ubinfo -a</code>. Schlägt auch die manuelle Rücksicherung fehl, lass den Router eingeschaltet, sichere das Log und hol dir Hilfe über ein <a href="https://github.com/synistr/zte-mf289f-openwrt/issues" target="_blank" rel="noopener">GitHub-Issue</a> oder das <a href="https://forum.openwrt.org/" target="_blank" rel="noopener">OpenWrt-Forum</a>. Gib das erkannte Geräteprofil und das Log mit und prüfe jeden Schreibbefehl selbst. Hardware-Wiederherstellung per 3,3-V-UART bleibt als letzte Option.',
-      "critical.confirm": "Ich habe den Original-Kernel manuell wiederhergestellt und geprüft (upd_marker=0, corrupted=0).",
+        'Die ursprüngliche LEB-Zahl, Backup-MD5, <code>upd_marker=0</code>, <code>corrupted=0</code> und der unveränderte <code>ubi_rootfs</code>-Zustand müssen bestätigt sein. Schlägt die manuelle Rücksicherung fehl, lass den Router eingeschaltet, sichere das Log und hol dir Hilfe über ein <a href="https://github.com/synistr/zte-mf289f-openwrt/issues" target="_blank" rel="noopener">GitHub-Issue</a> oder das <a href="https://forum.openwrt.org/" target="_blank" rel="noopener">OpenWrt-Forum</a>.',
+      "critical.missingAllocation":
+        "Die ursprüngliche Kernel-LEB-Zahl fehlt im gespeicherten Ergebnis. Schreibe das Backup nicht blind. Ermittle zuerst <code>kernel(&lt;N&gt; LEBs)</code> aus der <code>PREFLIGHT_OK</code>-Zeile im vollständigen Log.",
+      "critical.confirm": "Ich habe Kernel-LEBs, Originaldaten und den vollständigen UBI-Zustand wiederhergestellt und geprüft.",
+      "critical.ubiTitle": "Kritischer UBI-Zustand, Router jetzt nicht neu starten!",
+      "critical.ubiBody":
+        "Lass den Router <strong>eingeschaltet</strong>. Der Initramfs-Readback war korrekt, aber der Zustand des unberührten <code>ubi_rootfs</code>, die Volume-Anzahl oder <code>sync</code> konnte nicht bestätigt werden. Schreibe den Stock-Kernel nicht blind zurück; sichere zuerst Router-Ausgabe, <code>ubinfo -a</code> und <code>dmesg</code>.",
+      "critical.ubiVerify":
+        "Prüfe und behebe den UBI-Zustand bei laufendem Router. Starte erst nach einer eindeutigen Diagnose neu. Wenn du unsicher bist, lass den Router eingeschaltet und hole dir mit dem vollständigen Log Hilfe.",
+      "critical.ubiConfirm": "Ich habe den kritischen UBI-Zustand geprüft und behoben.",
       "critical.btn": "Sperre aufheben",
 
       "busy.working": "Arbeite…",
@@ -54,6 +62,7 @@
       "status.backupCount": "{n} von 20",
       "status.backupSavedCount": "{n} von 20 gesichert",
       "status.rollbackFailed": "Rücksicherung fehlgeschlagen",
+      "status.criticalHold": "Kritischer UBI-Zustand",
       "status.rolledBack": "Zurückgesetzt (Stock OK)",
       "status.preflightOK": "Prüfung OK",
       "status.preflightBadgeOK": "Sicherheitsprüfung OK",
@@ -145,7 +154,7 @@
         "Lädt das unveränderte Standard-Image von OpenWrt. Darin fehlen zunächst LTE-Protokolle, voraktiviertes WLAN und der 4-Kern-Geschwindigkeits-Fix. Du kannst den 4-Kern-Fix später in Schritt 5 mit einem Klick nachrüsten.",
       "s1b.stockBtn": "Standard-Image laden",
       "s1b.details":
-        "Erstellt über den offiziellen OpenWrt-Build-Server ein <code>squashfs-sysupgrade.bin</code> mit LuCI SSL, QMI/MBIM/NCM, Watchcat und race-freiem <code>99-asu-defaults</code>. Der MF289F erhält zusätzlich das geprüfte IRQ-Tuning. Danach werden Geräteidentität, SquashFS, FIT und rootfs-Reserve geprüft.",
+        "Erstellt über den offiziellen OpenWrt-Build-Server ein <code>squashfs-sysupgrade.bin</code>: Zusatzpakete werden im additiven Modus angefordert; die vollständige, prüfsummenverifizierte Profil-Paketliste wird anschließend im Ergebnis verlangt. Danach werden Geräteidentität, installierte Pakete und kritische Dateien, FIT-Hashes und rootfs-Reserve geprüft.",
       "s1b.renderOpen": "Öffne",
       "s1b.renderPackages": "1. Pakete:",
       "s1b.renderScript": "2. First-Boot-Skript:",
@@ -322,6 +331,9 @@
       "rep.rollbackFailTitle": "Sofortmaßnahme (Router nicht neu starten)",
       "rep.rollbackFailSteps":
         "Folge dem roten Hinweisbanner ganz oben auf dieser Seite, um <code>/tmp/stock_kernel_backup.bin</code> manuell wiederherzustellen, bevor du den Router neu startest.",
+      "rep.ubiCriticalTitle": "Sofortmaßnahme (Router nicht neu starten)",
+      "rep.ubiCriticalSteps":
+        "Schreibe den Stock-Kernel nicht blind zurück. Lass den Router eingeschaltet und prüfe die vollständige Router-Ausgabe, <code>ubinfo -a</code> und <code>dmesg</code>, weil der Initramfs-Readback korrekt war, aber der übrige UBI-Zustand nicht bestätigt werden konnte.",
       "rep.mode": "Modus",
       "rep.modeInitramfs": "initramfs, bereit für Stage 2",
       "rep.modePermanent": "Bereits permanentes OpenWrt",
@@ -377,8 +389,16 @@
       "critical.body":
         "Keep the router <strong>powered on</strong> and do not unplug power. The stock kernel backup is still in RAM at <code>/tmp/stock_kernel_backup.bin</code> and will be lost on reboot. Restore it immediately from a terminal on this PC (or run the inner command directly if you have an open root shell):",
       "critical.verify":
-        'Both printed values (<code>upd_marker</code> and <code>corrupted</code>) must be <code>0</code>. Then inspect <code>ubinfo -a</code> as well. If manual restore still fails, keep the router powered on, save the log, and get help via a <a href="https://github.com/synistr/zte-mf289f-openwrt/issues" target="_blank" rel="noopener">GitHub issue</a> or the <a href="https://forum.openwrt.org/" target="_blank" rel="noopener">OpenWrt Forum</a>. Include the detected device profile and log, and verify every write command yourself. A 3.3 V UART adapter remains the final hardware recovery path.',
-      "critical.confirm": "I manually restored and verified the stock kernel (upd_marker=0, corrupted=0).",
+        'The original LEB count, backup MD5, <code>upd_marker=0</code>, <code>corrupted=0</code>, and unchanged <code>ubi_rootfs</code> state must all be confirmed. If manual restore fails, keep the router powered on, save the log, and get help through a <a href="https://github.com/synistr/zte-mf289f-openwrt/issues" target="_blank" rel="noopener">GitHub issue</a> or the <a href="https://forum.openwrt.org/" target="_blank" rel="noopener">OpenWrt Forum</a>.',
+      "critical.missingAllocation":
+        "The original kernel LEB count is missing from the saved result. Do not write the backup blindly. First recover <code>kernel(&lt;N&gt; LEBs)</code> from the <code>PREFLIGHT_OK</code> line in the complete log.",
+      "critical.confirm": "I restored and verified the kernel LEB allocation, original bytes, and complete UBI state.",
+      "critical.ubiTitle": "Critical UBI state, do not reboot the router!",
+      "critical.ubiBody":
+        "Keep the router <strong>powered on</strong>. The initramfs read-back was correct, but the untouched <code>ubi_rootfs</code> state, volume count, or <code>sync</code> could not be confirmed. Do not blindly restore the stock kernel; first capture the router output, <code>ubinfo -a</code>, and <code>dmesg</code>.",
+      "critical.ubiVerify":
+        "Inspect and resolve the UBI state while the router remains running. Reboot only after a conclusive diagnosis. If unsure, keep it powered on and get help with the complete log.",
+      "critical.ubiConfirm": "I inspected and resolved the critical UBI state.",
       "critical.btn": "Clear hold",
 
       "busy.working": "Working…",
@@ -406,6 +426,7 @@
       "status.backupCount": "{n} of 20",
       "status.backupSavedCount": "{n} of 20 saved",
       "status.rollbackFailed": "Rollback failed",
+      "status.criticalHold": "Critical UBI state",
       "status.rolledBack": "Rolled back (stock OK)",
       "status.preflightOK": "Preflight OK",
       "status.preflightBadgeOK": "Safety check OK",
@@ -497,7 +518,7 @@
         "Downloads the unmodified standard OpenWrt image. It does not include LTE protocols, pre-enabled Wi-Fi, or the 4-core speed fix out of the box. You can still apply the 4-core fix with one click in Step 5.",
       "s1b.stockBtn": "Download standard image",
       "s1b.details":
-        "Uses the official OpenWrt build server to create a <code>squashfs-sysupgrade.bin</code> with LuCI SSL, QMI/MBIM/NCM, Watchcat, and race-free <code>99-asu-defaults</code>. MF289F additionally receives the verified IRQ tuning. Device identity, SquashFS, FIT, and rootfs headroom are then verified.",
+        "Uses the official OpenWrt build server to create a <code>squashfs-sysupgrade.bin</code>: add-on packages are requested in additive mode, and the complete checksum-verified profile package set is then required in the result. Device identity, installed packages and critical files, FIT digests, and rootfs headroom are verified.",
       "s1b.renderOpen": "Open",
       "s1b.renderPackages": "1. Packages:",
       "s1b.renderScript": "2. First-boot script:",
@@ -674,6 +695,9 @@
       "rep.rollbackFailTitle": "Immediate action required (do not reboot)",
       "rep.rollbackFailSteps":
         "Follow the red recovery banner at the top of this page to restore <code>/tmp/stock_kernel_backup.bin</code> manually before rebooting the router.",
+      "rep.ubiCriticalTitle": "Immediate action required (do not reboot)",
+      "rep.ubiCriticalSteps":
+        "Do not blindly restore the stock kernel. Keep the router powered on and inspect the complete router output, <code>ubinfo -a</code>, and <code>dmesg</code>: the initramfs read-back was correct, but the remaining UBI state could not be confirmed.",
       "rep.mode": "Mode",
       "rep.modeInitramfs": "initramfs, ready for Stage 2",
       "rep.modePermanent": "Already running permanent OpenWrt",
@@ -1048,6 +1072,17 @@
     }
 
     $("criticalBanner").classList.toggle("hidden", !g.critical_rollback_hold);
+    const criticalUBIState = st.stage1_execute?.status === "critical_ubi_state";
+    const originalKernelLEBs = Number(st.stage1_execute?.original_kernel_lebs || 0);
+    const hasRollbackAllocation = Number.isInteger(originalKernelLEBs) && originalKernelLEBs > 0;
+    $("criticalTitle").textContent = t(criticalUBIState ? "critical.ubiTitle" : "critical.title");
+    $("criticalBody").innerHTML = t(criticalUBIState ? "critical.ubiBody" : "critical.body");
+    $("criticalVerifyNote").innerHTML = t(criticalUBIState ? "critical.ubiVerify" : hasRollbackAllocation ? "critical.verify" : "critical.missingAllocation");
+    $("criticalConfirmText").textContent = t(criticalUBIState ? "critical.ubiConfirm" : "critical.confirm");
+    if (hasRollbackAllocation) {
+      $("criticalRestoreCommand").textContent = `./mf289f-flasher root 'ubirsvol /dev/ubi0 -N kernel -S ${originalKernelLEBs} && ubiupdatevol /dev/ubi0_0 /tmp/stock_kernel_backup.bin && sync && printf "LEBs=" && cat /sys/class/ubi/ubi0_0/reserved_ebs && printf "upd_marker/corrupted=" && cat /sys/class/ubi/ubi0_0/upd_marker /sys/class/ubi/ubi0_0/corrupted && head -c "$(wc -c < /tmp/stock_kernel_backup.bin)" /dev/ubi0_0 | md5sum && ubinfo -a'`;
+    }
+    $("criticalRestoreCommand").classList.toggle("hidden", criticalUBIState || !hasRollbackAllocation);
 
     $("busyBar").classList.toggle("hidden", !st.busy);
     if (st.busy) {
@@ -1086,7 +1121,7 @@
     );
     const s1RolledBack = st.stage1_execute?.status === "rollback_verified_ok";
     const s3Text = g.critical_rollback_hold
-      ? t("status.rollbackFailed")
+      ? t(criticalUBIState ? "status.criticalHold" : "status.rollbackFailed")
       : g.stage1_complete
       ? t("status.done")
       : s1RolledBack
@@ -1262,7 +1297,7 @@
 
     // --- Step 3: Stage 1 ---
     if (g.critical_rollback_hold) {
-      setStatus($("stage1Badge"), t("status.rollbackFailed"), "text-danger");
+      setStatus($("stage1Badge"), t(criticalUBIState ? "status.criticalHold" : "status.rollbackFailed"), "text-danger");
     } else if (g.stage1_complete) {
       setStatus($("stage1Badge"), t("status.stage1Done"), "text-ok", true);
     } else if (s1RolledBack) {
@@ -1479,6 +1514,12 @@
         `<div class="report-guidance">` +
         `<div class="report-guidance-title">${esc(t("rep.rollbackFailTitle"))}</div>` +
         `<div>${t("rep.rollbackFailSteps")}</div>` +
+        `</div>`;
+    } else if (res.status === "critical_ubi_state") {
+      guidanceHTML =
+        `<div class="report-guidance">` +
+        `<div class="report-guidance-title">${esc(t("rep.ubiCriticalTitle"))}</div>` +
+        `<div>${t("rep.ubiCriticalSteps")}</div>` +
         `</div>`;
     }
     el.innerHTML =
