@@ -93,7 +93,7 @@ Three clean, upgrade-safe changes fix this without modifying the modem or patchi
    - Before: ~100 Mbps down, with CPU0 saturated and CPU1 to CPU3 idle at 0 IRQs.
    - After: up to 368.9 Mbps down with balanced load across all 4 cores: CPU0 at ~30%, CPU1 handling the USB 3 modem at ~56%, CPU2 at ~58%, and CPU3 handling 5 GHz Wi-Fi at ~60%.
 
-If you built your custom image with mf289f-flasher, this tuning is already included by default, or you can enable it in Step 5 via the Web UI or `mf289f-flasher wizard`.
+The MF289F flasher includes this tuning by default in custom builds. You can also enable it in Step 5. OpenWrt can reset the RPS masks after network and firewall changes. The flasher installs a [platform hook](../flasher/internal/tuning/install-packet-steering.sh) that runs OpenWrt steering first and reapplies the tuner in mode 2. It preserves any existing custom hook. For a manual installation, run the linked installer on the MF289F after installing the tuner. To undo the hook, remove only the copy marked `Managed by mf289f-flasher` and its entry in the sysupgrade configuration.
 
 ### C. Automatic QMI LTE reconnect with Watchcat
 

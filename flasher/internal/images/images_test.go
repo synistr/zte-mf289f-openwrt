@@ -22,6 +22,7 @@ import (
 
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/fit"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/testdata"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/tuning"
 )
 
 func buildValidTestFIT(kernelDesc, hashAlgo string) []byte {
@@ -193,7 +194,7 @@ func TestRenderFirstBootDefaultsSafety(t *testing.T) {
 	if !strings.Contains(script, "WIFI_COUNTRY='DE'") {
 		t.Fatalf("expected uppercase DE country in script")
 	}
-	if !strings.Contains(script, "mf289f-tune-irq.sh") || !strings.Contains(script, "flow_offloading='1'") {
+	if !strings.Contains(script, tuning.InstallPacketSteering) || !strings.Contains(script, "mf289f-tune-irq.sh") || !strings.Contains(script, "flow_offloading='1'") {
 		t.Fatalf("expected multi-core IRQ/RPS & flow_offloading fix enabled by default")
 	}
 	disable := false
@@ -204,7 +205,7 @@ func TestRenderFirstBootDefaultsSafety(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RenderFirstBootDefaults without tuning failed: %v", err)
 	}
-	if strings.Contains(scriptNoTune, "mf289f-tune-irq.sh") {
+	if strings.Contains(scriptNoTune, "mf289f-tune-irq.sh") || strings.Contains(scriptNoTune, "packet-steering.sh") {
 		t.Fatalf("expected multi-core tuning omitted when EnableMultiCoreTuning=false")
 	}
 	if shPath, err := exec.LookPath("sh"); err == nil {

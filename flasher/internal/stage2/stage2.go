@@ -21,6 +21,7 @@ import (
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/device"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/fit"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/transport"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/tuning"
 )
 
 //go:embed lte-reconnect.sh
@@ -879,9 +880,10 @@ func InstallIRQTuning(ctx context.Context, exec SSHExecutor, expected *Sysupgrad
 		return fmt.Errorf("upload mf289f-tune-irq.sh: %w", err)
 	}
 
-	const setupCmd = `
+	setupCmd := `
 set -e
 chmod 755 /usr/sbin/mf289f-tune-irq.sh
+` + tuning.InstallPacketSteering + `
 uci set firewall.@defaults[0].flow_offloading='1'
 uci set firewall.@defaults[0].flow_offloading_hw='0'
 uci commit firewall

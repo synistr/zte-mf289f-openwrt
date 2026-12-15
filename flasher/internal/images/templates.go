@@ -8,6 +8,7 @@ import (
 
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/device"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/transport"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/tuning"
 )
 
 const (
@@ -460,7 +461,6 @@ uci -q set firewall.@defaults[0].flow_offloading_hw='0'
 uci -q commit firewall
 uci -q set network.globals.packet_steering='2'
 uci -q commit network
-[ -x /etc/init.d/packet_steering ] && /etc/init.d/packet_steering reload >/dev/null 2>&1 || true
 
 cat <<'IRQ_EOF' > /usr/sbin/mf289f-tune-irq.sh
 #!/bin/sh
@@ -497,6 +497,12 @@ done
 exit 0
 IRQ_EOF
 chmod 755 /usr/sbin/mf289f-tune-irq.sh
+if ! `)
+		b.WriteString(tuning.InstallPacketSteering)
+		b.WriteString(`then
+	logger -t mf289f "Could not install packet steering hook. Check custom platform settings."
+fi
+[ -x /etc/init.d/packet_steering ] && /etc/init.d/packet_steering reload >/dev/null 2>&1 || true
 
 mkdir -p /etc/hotplug.d/net
 cat <<'NETHP_EOF' > /etc/hotplug.d/net/30-mf289f-tune-irq

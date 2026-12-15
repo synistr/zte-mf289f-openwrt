@@ -20,6 +20,7 @@ import (
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/fit"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/testdata"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/transport"
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/tuning"
 )
 
 func mustDeviceProfile(t *testing.T, id string) device.Profile {
@@ -683,6 +684,9 @@ func TestInstallIRQTuningReloadsPacketSteeringAndGuardsRcLocal(t *testing.T) {
 	r.permanentUBI = true
 	if err := InstallIRQTuning(context.Background(), r, nil, nil); err != nil {
 		t.Fatalf("InstallIRQTuning failed: %v", err)
+	}
+	if !strings.Contains(r.irqSetupCmd, tuning.InstallPacketSteering) || strings.Index(r.irqSetupCmd, tuning.InstallPacketSteering) > strings.Index(r.irqSetupCmd, "/etc/init.d/packet_steering reload") {
+		t.Fatal("InstallIRQTuning must install the platform hook before reloading")
 	}
 	if !strings.Contains(r.irqSetupCmd, "/etc/init.d/packet_steering reload") {
 		t.Fatalf("InstallIRQTuning missing packet_steering reload: %s", r.irqSetupCmd)
