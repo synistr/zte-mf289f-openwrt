@@ -46,16 +46,20 @@ You can help add support in about one minute:
 
 ## Compatibility
 
-| Model and variant | Installation status | What we know |
+| Model and variant | Status | What we know |
 |---|---|---|
 | **MF289F Vodafone DE B08, Ver.A(T2)** | ✅ **Tested on hardware** | We installed OpenWrt 24.10.8 using the original scripts. The same router later ran 25.12.6. |
 | **MF286D Nordic B14** | ✅ **Confirmed by a user** ([#1](https://github.com/synistr/zte-mf289f-openwrt/issues/1#issuecomment-7711742005)) | The user reported a separate issue with the B14 modem firmware. Official OpenWrt 24.10.8 and 25.12.6 images passed offline checks. |
-| **MF289F Ver.A(T1)** | 🟡 **Unconfirmed** | [T1 and T2 use the same OpenWrt image](guides/01-hardware-mtd-and-backup.md) but have different 5 GHz radios. We tested the installation only on T2. |
-| **MF289F Vodafone IT B01 and T-Mobile PL** | 🟡 **Unconfirmed** | Both firmware builds contain the same access method as Vodafone DE B08. We have no installation reports for either build. |
-| **Other MF289F regional builds** | 🟡 **Unconfirmed** | The MF289F profile is based on Vodafone DE B08. A device report helps us compare the partition layout of each regional build. |
-| **MF286D T-Mobile PL and other regional builds** | 🟡 **Unconfirmed** | The only reported MF286D installation was on Nordic B14, the reference firmware for this profile. |
-| **MF289D, MF297D, MF287 Pro, MF286C, MF282+** | 📋 **Report only** | These models have no installation profile. A [read-only report](#help-add-support-for-another-zte-router) helps us assess the firmware and partition layout. |
+| **MF289F Vodafone IT B01 and T-Mobile PL** | 🔍 **Firmware analyzed**<br>[Installation report wanted][install-report] | Both builds use the same access method as Vodafone DE B08. |
+| **MF286D T-Mobile PL** | 🔍 **Firmware analyzed**<br>[Installation report wanted][install-report] | The T-Mobile build uses the same access method as Nordic B14. |
+| **MF289F Ver.A(T1)** | 🟡 **[Installation report wanted][install-report]** | [T1 and T2 use the same OpenWrt image](guides/01-hardware-mtd-and-backup.md) but have different 5 GHz radios. We tested the installation only on T2. |
+| **Other regional MF289F and MF286D builds** | 📋 **[Device report wanted](#help-add-support-for-another-zte-router)** | We compare each device’s partition layout with Vodafone DE B08 for the MF289F or Nordic B14 for the MF286D. |
+| **MF289D, MF297D, MF287 Pro, MF286C, MF282+** | 📋 **[Device report wanted](#help-add-support-for-another-zte-router)** | These models have no installation profile yet. A read-only report helps us assess the firmware and partition layout. |
 | **MF287+, MF286R, MF286A and MF286** | ⚠️ **Unsupported** | The firmware we checked supports version queries but lacks the function the flasher uses to start installation. |
+
+If you’ve already tried the flasher, [tell us how it went][install-report]. Please include your hardware revision, stock firmware, flasher version, OpenWrt version and whether you used an official or custom image.
+
+[install-report]: https://github.com/synistr/zte-mf289f-openwrt/issues/new
 
 ## Download and run
 
