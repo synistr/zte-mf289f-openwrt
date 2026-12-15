@@ -6,9 +6,7 @@
 
 Install OpenWrt on the Vodafone DE MF289F entirely through its network connection. The process requires no case opening, soldering, UART adapter, stock admin password, or stock SSH server.
 
-The complete migration has been tested on the **ZTE MF289F with Vodafone DE B08, Ver.A(T2)** using OpenWrt 25.12.6 and 24.10.8.
-
-**Live verification marks the completed end-to-end hardware test. Firmware decompilation confirms the exact same `CHANGE_MODE` → `chkSvr` → `0xe6`/`0xd1` root path in other regional MF289F firmware builds and the examined MF286D builds, showing that the method is shared across multiple ZTE models. Other ZTE LTE routers from this factory-firmware family are highly likely to be affected by the same root-access path. The read-only report identifies the exact handler and partition compatibility needed to add full support.**
+Find your hardware revision and stock firmware in the [compatibility table](#compatibility). A check mark indicates a successful OpenWrt installation.
 
 ## Choose your path
 
@@ -48,15 +46,16 @@ You can help add support in about one minute:
 
 ## Compatibility
 
-| Model and firmware | Support status | Evidence |
+| Model and variant | Installation status | What we know |
 |---|---|---|
-| **MF289F Vodafone DE B08, Ver.A(T2)** | ✅ **Live verified** | Complete backup, temporary boot, and permanent OpenWrt installation tested end to end. |
-| **MF289F Vodafone IT B01 and T-Mobile PL** | ✅ **Exact root path confirmed in firmware** | Decompilation confirms the same factory-mode activation, `chkSvr` service, version-read command, and `0xd1` root command handler. Live installation reports are wanted. |
-| **Other MF289F regional builds and Ver.A(T1)** | ⚡ **Highly likely compatible — report wanted** | The analyzed regional builds share the exact path. The flasher permits installation after a warning while retaining all exact device-profile, MTD, UBI, and stock-FIT guards. |
-| **MF286D Nordic B14** | ✅ **Successful installation reported** ([#1](https://github.com/synistr/zte-mf289f-openwrt/issues/1#issuecomment-7711742005)) | The user also reported a problem with the B14 modem firmware under OpenWrt. Official OpenWrt 24.10.8 and 25.12.6 images passed offline checks. |
-| **MF286D T-Mobile PL and other regional builds** | **Untested installation** | The same MF286D profile applies across carriers. Each build needs its own compatibility evidence. Reports welcome. |
-| **MF289D, MF297D, MF287 Pro, MF286C, MF282+**, and other ZTE routers | ⚡ **Highly likely affected — report wanted** | The factory stack is shared across this ZTE router family. The read-only report checks whether each firmware has the same handler and maps its partition layout. |
-| **MF287+, MF286R, MF286A, and MF286** | ⚠️ **Current method unsupported** | Factory mode and version reading are present, while the required `0xd1` command handler is absent. |
+| **MF289F Vodafone DE B08, Ver.A(T2)** | ✅ **Tested on hardware** | We installed OpenWrt 24.10.8 using the original scripts. The same router later ran 25.12.6. |
+| **MF286D Nordic B14** | ✅ **Confirmed by a user** ([#1](https://github.com/synistr/zte-mf289f-openwrt/issues/1#issuecomment-7711742005)) | The user reported a separate issue with the B14 modem firmware. Official OpenWrt 24.10.8 and 25.12.6 images passed offline checks. |
+| **MF289F Ver.A(T1)** | 🟡 **Unconfirmed** | [T1 and T2 use the same OpenWrt image](guides/01-hardware-mtd-and-backup.md) but have different 5 GHz radios. We tested the installation only on T2. |
+| **MF289F Vodafone IT B01 and T-Mobile PL** | 🟡 **Unconfirmed** | Both firmware builds contain the same access method as Vodafone DE B08. We have no installation reports for either build. |
+| **Other MF289F regional builds** | 🟡 **Unconfirmed** | The MF289F profile is based on Vodafone DE B08. A device report helps us compare the partition layout of each regional build. |
+| **MF286D T-Mobile PL and other regional builds** | 🟡 **Unconfirmed** | The only reported MF286D installation was on Nordic B14, the reference firmware for this profile. |
+| **MF289D, MF297D, MF287 Pro, MF286C, MF282+** | 📋 **Report only** | These models have no installation profile. A [read-only report](#help-add-support-for-another-zte-router) helps us assess the firmware and partition layout. |
+| **MF287+, MF286R, MF286A and MF286** | ⚠️ **Unsupported** | The firmware we checked supports version queries but lacks the function the flasher uses to start installation. |
 
 ## Download and run
 
@@ -99,7 +98,7 @@ The flasher handles:
 
 Important requirements:
 
-- The fully verified target is **Vodafone DE B08 `CR_VDFDEMF289FV1.0.0B08` on MF289F Ver.A(T2)**.
+- Our test router was an **MF289F Ver.A(T2) with Vodafone DE B08 `CR_VDFDEMF289FV1.0.0B08`**.
 - Internet access is needed during Step 1 to download and prepare the OpenWrt images.
 - An Ethernet connection is required after the temporary OpenWrt image boots in Stage 1.
 - The flasher creates and verifies a backup of all 20 partitions before writing.
