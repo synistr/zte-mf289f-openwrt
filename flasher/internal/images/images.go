@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -393,7 +394,6 @@ type asuBuildResponse struct {
 	VersionNumber      string          `json:"version_number"`
 	Target             string          `json:"target"`
 	Images             []asuImageEntry `json:"images"`
-	Stderr             string          `json:"stderr"`
 }
 
 var safePkgRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`)
@@ -496,6 +496,118 @@ func (c *Client) asuPackagePlan(ctx context.Context, version string, profile dev
 	return requested, required, nil
 }
 
+const (
+	asuTLSAlias      = "libustream-mbedtls"
+	asuTLSPackage    = "libustream-mbedtls20201210"
+	asuSectionDetail = "Error: Impossible package selection: missing (openwrt:section)"
+)
+
+var errASUSection = errors.New("ASU could not resolve the package selection (openwrt:section)")
+
+// Keep actionable package diagnostics without forwarding arbitrary server output.
+var asuPackageFailure = regexp.MustCompile(`^Error: Impossible package selection:( (missing|conflicts|wget-fails) \([A-Za-z0-9._+:, -]+\))+$`)
+
+// The 25.12.6 ImageBuilder can read the section tag as part of the ABI
+// suffix (openwrt/asu#1684). Only replace the verified profile's alias.
+func (r asuBuildRequest) canRetrySection(required []string) bool {
+	return r.Version == "25.12.6" && r.Target == "ipq40xx/generic" &&
+		(r.Profile == "zte_mf289f" || r.Profile == "zte_mf286d") && !r.DiffPackages &&
+		slices.Contains(required, asuTLSAlias) && !slices.Contains(r.Packages, asuTLSAlias) &&
+		!slices.Contains(required, asuTLSPackage)
+}
+
+// ASU can return a cached failure on submission or a fresh one while polling.
+// Never log the full response. It can echo the first-boot script and Wi-Fi key.
+func readASUResponse(resp *http.Response, requestHash string) (*asuBuildResponse, error) {
+	defer resp.Body.Close()
+	const limit = 4 * 1024 * 1024
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, fmt.Errorf("read ASU response: %w", err)
+	}
+	if len(raw) > limit {
+		return nil, errors.New("ASU response too large")
+	}
+	var result asuBuildResponse
+	code := resp.StatusCode
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, fmt.Errorf("invalid ASU response (HTTP %d): %w", code, err)
+	}
+	if requestHash != "" && result.RequestHash != "" && result.RequestHash != requestHash {
+		return nil, errors.New("ASU poll response returned a different request_hash")
+	}
+	detail := strings.TrimSpace(result.Detail)
+	if result.ImageBuilderStatus == "failed" && len(result.Images) == 0 &&
+		(code == http.StatusInternalServerError || code == http.StatusOK) &&
+		(result.Status == 0 || result.Status == http.StatusInternalServerError) &&
+		detail == asuSectionDetail {
+		return nil, errASUSection
+	}
+	if (code != http.StatusOK && code != http.StatusAccepted) || result.Status >= 400 || result.ImageBuilderStatus == "failed" {
+		if len(detail) <= 512 && asuPackageFailure.MatchString(detail) {
+			return nil, fmt.Errorf("ASU build failed (HTTP %d): %s", code, detail)
+		}
+		return nil, fmt.Errorf("ASU build failed (HTTP %d)", code)
+	}
+	if result.RequestHash == "" {
+		result.RequestHash = requestHash
+	}
+	if result.RequestHash == "" {
+		return nil, errors.New("ASU response missing request_hash")
+	}
+	if !safeASUPathPartRe.MatchString(result.RequestHash) {
+		return nil, fmt.Errorf("ASU response has unsafe request_hash %q", result.RequestHash)
+	}
+	return &result, nil
+}
+
+func (c *Client) requestASUBuild(ctx context.Context, payload asuBuildRequest, emit func(string)) (*asuBuildResponse, error) {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	buildURL := c.asuBase() + "/api/v1/build"
+	emit(fmt.Sprintf("Starting OpenWrt %s custom image build at %s with %d package selections...", payload.Version, buildURL, len(payload.Packages)))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, buildURL, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	var requestHash string
+	for polls := 0; ; polls++ {
+		req.Header.Set("User-Agent", payload.Client)
+		resp, err := c.httpClient().Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("ASU build request failed: %w", err)
+		}
+		result, err := readASUResponse(resp, requestHash)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode == http.StatusOK && (result.ImageBuilderStatus == "done" || len(result.Images) > 0) {
+			return result, nil
+		}
+		if polls >= 120 {
+			return nil, errors.New("ASU build timed out waiting for completion")
+		}
+		requestHash = result.RequestHash
+		status := result.ImageBuilderStatus
+		if status == "" {
+			status = "waiting"
+		}
+		emit(fmt.Sprintf("ASU Build %s: status=%s...", requestHash[:min(12, len(requestHash))], status))
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(c.pollInterval()):
+		}
+		req, err = http.NewRequestWithContext(ctx, http.MethodGet, buildURL+"/"+requestHash, nil)
+		if err != nil {
+			return nil, err
+		}
+	}
+}
+
 // BuildCustomSysupgradeASU builds a personalized squashfs-sysupgrade.bin for the default OpenWrt version.
 func (c *Client) BuildCustomSysupgradeASU(
 	ctx context.Context,
@@ -571,89 +683,17 @@ func (c *Client) BuildCustomSysupgradeASUForDeviceVersion(
 		Defaults:     defaultsScript,
 		Client:       "mf289f-flasher/1.0",
 	}
-	bodyBytes, err := json.Marshal(payload)
+	parsed, err := c.requestASUBuild(ctx, payload, emit)
+	if errors.Is(err, errASUSection) && payload.canRetrySection(requiredPkgs) {
+		// Replace only the manifest's alias. Keep the original requirements and
+		// additionally demand the exact ABI package in the downloaded SquashFS.
+		payload.Packages = append(pkgs, "-"+asuTLSAlias, asuTLSPackage)
+		requiredPkgs = append(requiredPkgs, asuTLSPackage)
+		emit("ASU reported openwrt:section. Retrying once with " + asuTLSPackage + ".")
+		parsed, err = c.requestASUBuild(ctx, payload, emit)
+	}
 	if err != nil {
 		return nil, err
-	}
-
-	buildURL := c.asuBase() + "/api/v1/build"
-	emit(fmt.Sprintf("Starting OpenWrt %s custom image build at %s with %d packages...", ver, buildURL, len(pkgs)))
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, buildURL, bytes.NewReader(bodyBytes))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "mf289f-flasher/1.0")
-
-	resp, err := c.httpClient().Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("ASU build submit failed: %w", err)
-	}
-	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
-	resp.Body.Close()
-	if err != nil {
-		return nil, fmt.Errorf("read ASU submit response: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted {
-		return nil, fmt.Errorf("ASU build rejected (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(rawResp)))
-	}
-
-	var parsed asuBuildResponse
-	if err := json.Unmarshal(rawResp, &parsed); err != nil {
-		return nil, fmt.Errorf("decode ASU response: %w", err)
-	}
-	if parsed.RequestHash == "" {
-		return nil, errors.New("ASU response missing request_hash")
-	}
-	if !safeASUPathPartRe.MatchString(parsed.RequestHash) {
-		return nil, fmt.Errorf("ASU response has unsafe request_hash %q", parsed.RequestHash)
-	}
-	requestHash := parsed.RequestHash
-
-	// Poll until HTTP 200 build complete
-	pollCount := 0
-	for resp.StatusCode == http.StatusAccepted || parsed.ImageBuilderStatus != "done" && len(parsed.Images) == 0 {
-		pollCount++
-		if pollCount > 120 {
-			return nil, errors.New("ASU build timed out waiting for completion")
-		}
-		emit(fmt.Sprintf("ASU Build %s: status=%s (%s)...", requestHash[:min(12, len(requestHash))], parsed.ImageBuilderStatus, parsed.Detail))
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(c.pollInterval()):
-		}
-
-		pollURL := buildURL + "/" + requestHash
-		preq, err := http.NewRequestWithContext(ctx, http.MethodGet, pollURL, nil)
-		if err != nil {
-			return nil, err
-		}
-		preq.Header.Set("User-Agent", "mf289f-flasher/1.0")
-		presp, err := c.httpClient().Do(preq)
-		if err != nil {
-			return nil, fmt.Errorf("ASU poll failed: %w", err)
-		}
-		pbody, err := io.ReadAll(io.LimitReader(presp.Body, 4*1024*1024))
-		presp.Body.Close()
-		if err != nil {
-			return nil, fmt.Errorf("read ASU poll response: %w", err)
-		}
-		resp = presp
-		if presp.StatusCode != http.StatusOK && presp.StatusCode != http.StatusAccepted {
-			return nil, fmt.Errorf("ASU build failed (HTTP %d): %s", presp.StatusCode, strings.TrimSpace(string(pbody)))
-		}
-		parsed = asuBuildResponse{}
-		if err := json.Unmarshal(pbody, &parsed); err != nil {
-			return nil, fmt.Errorf("decode ASU poll response: %w", err)
-		}
-		if parsed.ImageBuilderStatus == "failed" {
-			return nil, fmt.Errorf("ASU image build failed: %s", strings.TrimSpace(parsed.Detail+" "+parsed.Stderr))
-		}
-		if presp.StatusCode == http.StatusOK && len(parsed.Images) > 0 {
-			break
-		}
 	}
 
 	if parsed.ImageBuilderStatus != "done" {
@@ -686,7 +726,7 @@ func (c *Client) BuildCustomSysupgradeASUForDeviceVersion(
 	}
 	binDir := parsed.BinDir
 	if binDir == "" {
-		binDir = requestHash
+		binDir = parsed.RequestHash
 	}
 	cleanBinDir := filepath.Base(binDir)
 	if cleanBinDir != binDir || !safeASUPathPartRe.MatchString(cleanBinDir) || strings.Contains(cleanBinDir, "..") {
@@ -731,8 +771,8 @@ func (c *Client) BuildCustomSysupgradeASUForDeviceVersion(
 	return rep, nil
 }
 
-// Some 24.10 ImageBuilder selection names resolve to versioned or provider
-// package names in opkg's installed-file metadata. Keep this explicit: broad
+// Some ImageBuilder selections resolve to versioned or provider package
+// names in the installed package metadata. Keep this explicit: broad
 // fuzzy matching could hide a genuinely omitted package.
 func asuSelectionInstalled(installed map[string]bool, selection string) bool {
 	if installed[selection] {
@@ -743,8 +783,8 @@ func asuSelectionInstalled(installed map[string]bool, selection string) bool {
 		return installed["libgcc1"]
 	case "nftables":
 		return installed["nftables-json"]
-	case "libustream-mbedtls":
-		return installed["libustream-mbedtls20201210"]
+	case asuTLSAlias:
+		return installed[asuTLSPackage]
 	}
 	return false
 }

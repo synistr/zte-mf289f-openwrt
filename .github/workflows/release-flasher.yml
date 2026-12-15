@@ -91,16 +91,15 @@ jobs:
           MF289F_RUN_OFFICIAL_INTEGRATION: "1"
         run: go test -count=1 -run TestOfficialSysupgradesIfEnabled -v ./internal/images
 
-      - name: Build and audit a real custom image with OpenWrt ASU
+      - name: Build and audit custom MF289F images with OpenWrt ASU
         working-directory: flasher
         env:
           MF289F_RUN_ASU_INTEGRATION: "1"
-          # During v1.1.1 testing, ASU rejected 25.12.6 builds with
-          # an openwrt:section error. Keep one real custom build
-          # as a release gate while the official-image gate above covers both
-          # supported release families and both router profiles.
-          MF289F_ASU_VERSION: "24.10.8"
-        run: go test -count=1 -run TestRealASUCustomBuildIfEnabled -v ./internal/images
+        run: |
+          set -euo pipefail
+          for version in 24.10.8 25.12.6; do
+            MF289F_ASU_VERSION="$version" go test -count=1 -run '^TestRealASUCustomBuildIfEnabled$' -v ./internal/images
+          done
 
       - name: Build static release binaries
         working-directory: flasher
@@ -149,7 +148,7 @@ jobs:
             echo ""
             echo "### OpenWrt images"
             echo ""
-            echo "Release checks cover official sysupgrade images for both models on OpenWrt 24.10.8 and 25.12.6, plus a custom MF289F build on 24.10.8. If ASU reports \`openwrt:section\` for a 25.12.6 build, use an official image or choose 24.10.8 for a custom build."
+            echo "Release checks cover official images for both models and custom MF289F images on OpenWrt 24.10.8 and 25.12.6. For the ASU \`openwrt:section\` error on 25.12.6, the flasher retries once with the full package name and verifies the result."
             echo ""
             echo "### Downloads"
             echo ""

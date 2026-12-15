@@ -6,7 +6,7 @@ We used the original scripts to install 24.10.8 on an MF289F Ver.A(T2) with Voda
 
 ## 1. Choosing the OpenWrt version
 
-- OpenWrt 25.12.6 on Linux 6.12 with apk: the default in mf289f-flasher. Our MF289F Ver.A(T2) later ran this version. For custom builds, mf289f-flasher verifies `profiles.json` against OpenWrt's published SHA-256, submits only requested additions with `diff_packages=false`, then requires the returned image to contain the complete release-native default, device, and requested package set. It also enables both wifi-device and wifi-iface in first-boot Wi-Fi defaults.
+- OpenWrt 25.12.6 on Linux 6.12 with apk is the default in mf289f-flasher. Our MF289F Ver.A(T2) later ran this version. For custom builds, mf289f-flasher verifies `profiles.json` against OpenWrt's published SHA-256, uses additive mode (`diff_packages=false`), then checks the image for all default, device and requested packages. It also enables both wifi-device and wifi-iface in first-boot Wi-Fi defaults.
 - OpenWrt 24.10.8 build r29233-443ec4032a on Linux 6.6.144 with opkg: verified conservative fallback on Ver.A(T2) with kmod-ath10k-ct, ath10k-firmware-qca4019-ct, native board-2.bin calibration for both 2.4 GHz at `bmi-board-id=20` and 5 GHz at `bmi-board-id=21`, and Snapdragon X24 QMI, MBIM, and NCM support on USB ID 19d2:1432. Earlier 25.12.x builds had upstream ath10k_ahb reports on ipq40xx in OpenWrt GitHub issues #22793 and #27032, so 24.10.8 remains selectable in mf289f-flasher if you prefer Linux 6.6.
 
 ## 2. Prepare both OpenWrt images
@@ -36,6 +36,7 @@ Use the [OpenWrt Firmware Selector](https://firmware-selector.openwrt.org/?versi
 
 1. Packages:
    - For **OpenWrt 25.12.6** (default, apk): keep the pre-populated default MF289F packages in Customize installed packages and append [templates/openwrt-25.12-addon-packages.txt](../templates/openwrt-25.12-addon-packages.txt). Do not paste the older 24.10.8 opkg list onto 25.12.
+     If the Firmware Selector reports [`missing (openwrt:section)`](https://github.com/openwrt/asu/issues/1684) as the only package error, replace just `libustream-mbedtls` with `libustream-mbedtls20201210` and retry. Leave the other packages in place.
    - For **OpenWrt 24.10.8** (fallback, opkg): paste the complete profile from [templates/openwrt-24.10.8-packages.txt](../templates/openwrt-24.10.8-packages.txt).
    Both profiles add LuCI SSL, owut, QMI/MBIM/NCM modem protocols, sms-tool, ubi-utils, Watchcat, picocom, usbutils, curl, and nano, leaving plenty of headroom inside the 29 MiB mtd17 partition.
 2. First-boot script from [templates/99-asu-defaults.sh](../templates/99-asu-defaults.sh):
