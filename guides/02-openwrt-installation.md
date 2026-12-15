@@ -2,7 +2,7 @@
 
 The [mf289f-flasher](../flasher/README.md) Web UI and CLI wizard automate this procedure. The manual steps below use the standalone MF289F scripts.
 
-We used the original scripts to install 24.10.8 on an MF289F Ver.A(T2) with Vodafone DE B08. The examples below use `zte_mf289f` and rootfs on mtd17. The experimental MF286D profile has a different image identity and rootfs on mtd9. A user [reported a successful install on Nordic B14](https://github.com/synistr/zte-mf289f-openwrt/issues/1#issuecomment-7711742005) and a separate modem issue.
+We used the original scripts to install 24.10.8 on an MF289F Ver.A(T2) with Vodafone DE B08. The examples below use `zte_mf289f` and rootfs on mtd17. The MF286D profile has a different image identity and rootfs on mtd9. A user [reported a successful install on Nordic B14](https://github.com/synistr/zte-mf289f-openwrt/issues/1#issuecomment-7711742005) and a separate modem issue.
 
 ## 1. Choosing the OpenWrt version
 

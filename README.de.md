@@ -15,11 +15,11 @@ Ein Häkchen steht für eine erfolgreiche OpenWrt-Installation auf der jeweilige
 | Modell und Variante | Status | Was wir wissen |
 |---|---|---|
 | **MF289F Vodafone DE B08, Ver.A(T2)** | ✅ **Am Gerät getestet** | Wir haben OpenWrt 24.10.8 mit den ursprünglichen Skripten auf `CR_VDFDEMF289FV1.0.0B08` installiert. Später lief auf demselben Router auch 25.12.6. |
-| **MF286D** | ✅ **Nordic B14** ([Nutzerbericht #1](https://github.com/synistr/zte-mf289f-openwrt/issues/1#issuecomment-7711742005)) | Experimentelles Profil. Der Nutzer meldete bei B14 ein separates Modemproblem. [Andere Firmwareversion melden][device-report] |
-| **MF289F Vodafone IT B01 und T-Mobile PL** | 🔍 **Firmware analysiert**<br>[Gerätebericht gesucht][device-report] | Beide Firmwareversionen verwenden denselben Zugriffsweg wie Vodafone DE B08. |
-| **MF289F Ver.A(T1)** | 📋 **[Gerätebericht gesucht][device-report]** | Bei der Backup-Prüfung unterscheidet der Flasher [T1 und T2](guides/01-hardware-mtd-and-backup.md). Die vollständige Installation haben wir nur auf T2 getestet. |
-| **Andere regionale MF289F-Versionen** | 📋 **[Gerätebericht gesucht][device-report]** | Wir vergleichen die Partitionstabelle mit der von Vodafone DE B08. |
-| **MF289D, MF297D, MF287 Pro, MF286C, MF282+** | 📋 **[Gerätebericht gesucht][device-report]** | Für diese Modelle gibt es noch kein Installationsprofil. Ein rein lesender Gerätebericht hilft uns, Firmware und Partitionstabelle zu prüfen. |
+| **MF286D** | ✅ **Unterstützt**<br>[Bericht einreichen][device-report] | [Nutzerbericht #1 (Nordic B14)](https://github.com/synistr/zte-mf289f-openwrt/issues/1#issuecomment-7711742005) bestätigt die erfolgreiche OpenWrt-Installation und nennt ein separates Modemproblem. |
+| **MF289F Vodafone IT B01 und T-Mobile PL** | 🔍 **Firmware analysiert**<br>[Bericht einreichen][device-report] | Beide Firmwareversionen verwenden denselben Zugriffsweg wie Vodafone DE B08. |
+| **MF289F Ver.A(T1)** | 📋 **[Bericht einreichen][device-report]** | Bei der Backup-Prüfung unterscheidet der Flasher [T1 und T2](guides/01-hardware-mtd-and-backup.md). Die vollständige Installation haben wir nur auf T2 getestet. |
+| **Andere regionale MF289F-Versionen** | 📋 **[Bericht einreichen][device-report]** | Wir vergleichen die Partitionstabelle mit der von Vodafone DE B08. |
+| **MF289D, MF297D, MF287 Pro, MF286C, MF282+** | 📋 **[Bericht einreichen][device-report]** | Für diese Modelle gibt es noch kein Installationsprofil. Ein rein lesender Gerätebericht hilft uns, Firmware und Partitionstabelle zu prüfen. |
 | **MF287+, MF286R, MF286A und MF286** | ⚠️ **Nicht unterstützt** | Die geprüfte Firmware unterstützt die Versionsabfrage. Ihr fehlt aber die Funktion, mit der der Flasher die Installation startet. |
 
 [device-report]: https://github.com/synistr/zte-mf289f-openwrt/issues/new?template=compatibility_report.yml

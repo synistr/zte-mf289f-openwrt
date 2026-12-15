@@ -2,7 +2,7 @@
 
 Cross-platform Go application for migrating the ZTE MF289F and MF286D to OpenWrt. It compiles to a single static binary for Linux, macOS, and Windows with zero external runtime dependencies.
 
-We tested the original installation scripts on an MF289F Ver.A(T2) with Vodafone DE B08. For the experimental MF286D profile, a user [reported a successful installation on Nordic B14](https://github.com/synistr/zte-mf289f-openwrt/issues/1#issuecomment-7711742005) and a separate issue with the B14 modem firmware. See the [compatibility table](../README.md#compatibility) for other variants.
+We tested the original installation scripts on an MF289F Ver.A(T2) with Vodafone DE B08. For the MF286D profile, a user [reported a successful installation on Nordic B14](https://github.com/synistr/zte-mf289f-openwrt/issues/1#issuecomment-7711742005) and a separate issue with the B14 modem firmware. See the [compatibility table](../README.md#compatibility) for other variants.
 
 The embedded local Web UI automatically switches between German and English based on the browser language, with a manual "DE / EN" toggle in the header. For terminal-only use, `./mf289f-flasher wizard` provides the same guided 5-step workflow and strict gates directly in the CLI. It auto-detects German or English from your locale, and you can override that with `--lang en` or `--lang de`.
 
