@@ -13,8 +13,8 @@ This document summarizes the main traps encountered or prevented during live tes
 
 - Context: earlier OpenWrt 25.12.x releases on ipq40xx had upstream ath10k_ahb crash reports in GitHub issues #22793 and #27032. OpenWrt 25.12 also switches from opkg to apk and moves Wi-Fi `disabled='1'` from wifi-device to wifi-iface.
 - Current status: OpenWrt 25.12.6 is live-tested on MF289F Ver.A(T2) and is the current default in mf289f-flasher, while OpenWrt 24.10.8 on Linux 6.6.144 remains supported as a conservative fallback.
-- ASU package-list trap: `diff_packages=true` makes the submitted list absolute. Supplying only add-on packages in that mode removes profile defaults, including the network, SSH, and Wi-Fi stack, while still producing a structurally valid and correctly checksummed image. That caused the 25.12 image in issue #2 to contain a 2.75 MiB root instead of the roughly 4.85 MiB official root.
-- Protection: mf289f-flasher verifies OpenWrt's `profiles.json` checksum, requests curated additions with `diff_packages=false`, and treats the manifest's release-native defaults and device packages as mandatory output. After download it opens SquashFS and refuses images missing any manifest/requested package metadata or critical boot/network/upgrade files. Removal-style custom package tokens are rejected.
+- With `diff_packages=true`, ASU treats the submitted list as the entire package selection. Sending only add-ons can omit LAN, SSH and Wi-Fi, even when the checksum matches. The 2.75 MiB root filesystem in [issue #2](https://github.com/synistr/zte-mf289f-openwrt/issues/2) is consistent with that failure. The reported log does not include the installed package list.
+- The flasher sends additions with `diff_packages=false` and checks the resulting SquashFS against the release defaults, device packages and requested additions. It also checks critical files. For manual MF289F builds, use the [custom profile check](02-openwrt-installation.md#b-stage-2-image-custom-squashfs-sysupgradebin).
 
 ## 3. Why direct single-stage flashing from stock Linux 3.14.77 fails
 

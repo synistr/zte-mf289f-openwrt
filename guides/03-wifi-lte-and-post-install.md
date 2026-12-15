@@ -1,6 +1,6 @@
 # 03: Post-Install Setup, QMI LTE, Wi-Fi & 4-Core Speed Tuning
 
-Once permanent OpenWrt is running, follow these steps to configure credentials, Snapdragon X24 LTE, Wi-Fi, 4-core performance tuning, and backups.
+This guide covers the MF289F Ver.A(T2) with the Snapdragon X24 modem. The modem settings and four-core tuning are specific to this hardware. For the MF286D, use the [matching flasher profile](../flasher/README.md).
 
 ## 1. First login and LED status
 

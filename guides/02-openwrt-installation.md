@@ -1,12 +1,12 @@
 # 02: Image Preparation & Two-Stage OpenWrt Installation
 
-For an automated end-to-end run with the same checks, use [mf289f-flasher](../flasher/README.md) via either the browser Web UI with `./mf289f-flasher` or the consolidated guided CLI with `./mf289f-flasher wizard`. This guide documents the full underlying procedure and standalone scripts.
+The [mf289f-flasher](../flasher/README.md) Web UI and CLI wizard automate this procedure. The manual steps below use the standalone MF289F scripts.
 
-The manual commands below document the live-verified MF289F path and therefore use `--profile mf289f`, `zte_mf289f`, and rootfs on mtd17. The experimental MF286D profile uses a different image identity and rootfs on mtd9. Nordic B14 supplied the reference partition layout. Other regional builds remain untested.
+We used the original scripts to install 24.10.8 on an MF289F Ver.A(T2) with Vodafone DE B08. The examples below use `zte_mf289f` and rootfs on mtd17. The experimental MF286D profile has a different image identity and rootfs on mtd9. A user [reported a successful install on Nordic B14](https://github.com/synistr/zte-mf289f-openwrt/issues/1#issuecomment-7711742005) and a separate modem issue.
 
 ## 1. Choosing the OpenWrt version
 
-- OpenWrt 25.12.6 on Linux 6.12 with apk: current default in mf289f-flasher and live-tested on MF289F Ver.A(T2). For custom builds, mf289f-flasher verifies `profiles.json` against OpenWrt's published SHA-256, submits only requested additions with `diff_packages=false`, then requires the returned image to contain the complete release-native default, device, and requested package set. It also enables both wifi-device and wifi-iface in first-boot Wi-Fi defaults.
+- OpenWrt 25.12.6 on Linux 6.12 with apk: the default in mf289f-flasher. Our MF289F Ver.A(T2) later ran this version. For custom builds, mf289f-flasher verifies `profiles.json` against OpenWrt's published SHA-256, submits only requested additions with `diff_packages=false`, then requires the returned image to contain the complete release-native default, device, and requested package set. It also enables both wifi-device and wifi-iface in first-boot Wi-Fi defaults.
 - OpenWrt 24.10.8 build r29233-443ec4032a on Linux 6.6.144 with opkg: verified conservative fallback on Ver.A(T2) with kmod-ath10k-ct, ath10k-firmware-qca4019-ct, native board-2.bin calibration for both 2.4 GHz at `bmi-board-id=20` and 5 GHz at `bmi-board-id=21`, and Snapdragon X24 QMI, MBIM, and NCM support on USB ID 19d2:1432. Earlier 25.12.x builds had upstream ath10k_ahb reports on ipq40xx in OpenWrt GitHub issues #22793 and #27032, so 24.10.8 remains selectable in mf289f-flasher if you prefer Linux 6.6.
 
 ## 2. Prepare both OpenWrt images
@@ -42,25 +42,25 @@ Use the [OpenWrt Firmware Selector](https://firmware-selector.openwrt.org/?versi
    - Replace "CHANGE-ME-STRONG-WPA2-KEY", country code, timezone, and SSIDs before building.
    - Prevents the ipq40xx first-boot Wi-Fi race where ath10k probes via `/etc/hotplug.d/ieee80211/10-wifi-detect` after uci-defaults finishes. The locked helper `/usr/sbin/mf289f-apply-wifi-defaults` runs from uci-defaults, hotplug 20-mf289f-wifi-defaults, and `/etc/rc.local`, and only modifies untouched default AP sections where `ssid='OpenWrt'` and `disabled='1'`.
 
-Verify your custom sysupgrade.bin offline before copying it to the router:
+Verify the custom image offline with Python 3.9 or newer, `u-boot-tools`, `device-tree-compiler`, `squashfs-tools` and a POSIX shell. Pass the version selected in the Firmware Selector and the path to one image.
 
 ```bash
-python3 ./scripts/verify_sysupgrade.py openwrt-25.12.6-*-ipq40xx-generic-zte_mf289f-squashfs-sysupgrade.bin
+python3 ./scripts/verify_sysupgrade.py --custom 25.12.6 /path/to/your-sysupgrade.bin
 ```
 
-The standalone verifier requires Python 3, `u-boot-tools`, `device-tree-compiler`, and `squashfs-tools`. It and the pure-Go verifier in mf289f-flasher both open SquashFS, inspect the installed apk/opkg package metadata, require the base network, SSH, Wi-Fi, modem, and upgrade packages and files, bind the default FIT configuration to its kernel/device tree, verify the MF289F device-tree identity, and verify the actual digest values. An ASU checksum proves only that the downloaded artifact matches the server response; it does not prove that the requested package set was complete.
+For the fallback build, use `--custom 24.10.8`. The custom check requires the selected release, the documented MF289F package set and a first-boot script with valid shell syntax and no active placeholder key. If you added more packages, pass `--require-package NAME` for each one. Use `--defaults PATH` to compare the embedded script byte for byte with the file you submitted.
 
-Confirm all checks report "[OK]":
+For an official image, omit `--custom`. The base check verifies the board, the selected FIT payloads, the available space and the required system packages and files. It accepts images without a custom first-boot script. To verify the download, pass `--sha256 HEX` with the expected digest from the release or build.
 
-- `BOARD=zte_mf289f`
-- FIT hashes: crc32 and sha1 only, with no sha256
-- Selected kernel and MF289F device-tree digest values verified
-- Load and Entry: 0x80208000
-- Default Config: `config@ap.dk04.1-c1`
-- SquashFS magic "hsqs"
-- Required LAN, SSH, Wi-Fi, modem, and sysupgrade packages and files present
-- At least 10 MiB free headroom in mtd17
-- 99-asu-defaults present and passes `sh -n`
+The Go ASU workflow gets the current package lists from OpenWrt’s checksum-verified profile for that release and compares the embedded defaults with the requested script. The Python verifier works offline with the documented package sets for these two releases.
+
+### What the checks cover
+
+- `BOARD=zte_mf289f`, default configuration `config@ap.dk04.1-c1` and load and entry addresses `0x80208000`
+- Kernel and MF289F device-tree hashes calculated over the selected data. The bootloader accepts CRC32, SHA-1 and MD5. The official images use CRC32 and SHA-1.
+- A readable SquashFS with the required boot, LAN, SSH, Wi-Fi, modem and upgrade packages and files
+- At least 10 MiB of space in mtd17 beyond the kernel and root filesystem sizes
+- In custom mode, the release, profile packages, all 22 documented additions and the `99-asu-defaults` script
 
 ## 3. Why a two-stage installation is required
 
@@ -126,9 +126,9 @@ For Stage 1, the same root transport invokes the normal relay wrapper. It downlo
    ./scripts/mf289f_root.py --timeout 300 \
      'sh /tmp/router_stage1_initramfs.sh --profile mf289f --execute --md5 <EXPECTED_MD5> /tmp/openwrt-initramfs.itb > /tmp/stage1.log 2>&1; rc=$?; cat /tmp/stage1.log; exit $rc'
    ```
-   The script backs up stock ubi0_0 into `/tmp/stock_kernel_backup.bin`, resizes ubi0_0 to fit initramfs at roughly 60 LEBs, writes via ubiupdatevol with up to 3 attempts, and verifies `upd_marker=0`, `corrupted=0`, exact read-back MD5, unchanged `ubi_rootfs`, and final sync. If resize or write verification fails, the script attempts to restore the original kernel allocation first, then the saved bytes. Check the rollback result before doing anything else.
+   The script backs up stock ubi0_0 into `/tmp/stock_kernel_backup.bin`, resizes ubi0_0 to fit initramfs at roughly 60 LEBs, writes via ubiupdatevol with up to 3 attempts, and verifies `upd_marker=0`, `corrupted=0`, exact read-back MD5, unchanged `ubi_rootfs`, and final sync. If resizing fails or the write cannot be verified, the script attempts rollback. It restores the original kernel allocation before writing the saved bytes. Check the rollback result before doing anything else.
 
-   Each execution consumes the web preflight. The RAM backup blocks another attempt in the same boot (exit 35). Keep it intact. Only a verified rollback (exit 31 with the complete confirmation) allows a clean return to stock for another attempt. Resolve the cause first, then boot stock and repeat the preflight. If the result is incomplete or contradictory, keep power connected and inspect the state before doing anything else.
+   When using the Web UI, each execution consumes its preflight. The RAM backup blocks another attempt in the same boot (exit 35). Keep it intact. Only a verified rollback (exit 31 with the complete confirmation) allows a clean return to stock for another attempt. Resolve the cause first, then boot stock and repeat the preflight. If the result is incomplete or contradictory, keep power connected and inspect the state before doing anything else.
 5. Only after seeing "STAGE1_VERIFIED_OK", reboot manually:
    ```bash
    # Via mf289f_root.py (or run `sync && reboot` directly in an open root shell):

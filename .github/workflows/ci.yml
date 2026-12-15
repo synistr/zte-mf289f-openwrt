@@ -44,11 +44,19 @@ jobs:
           go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
           go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
+      - name: Test the standalone MF289F verifier
+        run: python3 -B -m unittest discover -s scripts -p 'test_verify_sysupgrade.py' -v
+
       - name: Verify shell, Python, and JS syntax
         run: |
           set -euo pipefail
-          bash -n scripts/verify_initramfs.sh scripts/prepare_initramfs_wifi_files.sh
-          sh -n scripts/router_stage1_initramfs.sh templates/99-asu-defaults.sh templates/lte-reconnect.sh templates/mf289f-tune-irq.sh
+          for script in scripts/verify_initramfs.sh scripts/prepare_initramfs_wifi_files.sh; do
+            bash -n "$script"
+          done
+          for script in scripts/router_stage1_initramfs.sh templates/99-asu-defaults.sh templates/lte-reconnect.sh templates/mf289f-tune-irq.sh; do
+            sh -n "$script"
+          done
+          cmp scripts/router_stage1_initramfs.sh flasher/internal/stage1/router_stage1_initramfs.sh
           python3 -B -c "import ast; [ast.parse(open(p).read(), p) for p in ['scripts/verify_sysupgrade.py', 'scripts/mf289f_root.py']]"
           node --check flasher/internal/webui/static/app.js
           node --test flasher/internal/webui/app.test.cjs

@@ -18,8 +18,8 @@
 #   - Backs up running stock ubi0_0 into RAM (/tmp/stock_kernel_backup.bin) and verifies
 #     backup size & FIT magic before resizing.
 #   - Verifies exact byte-for-byte MD5 read-back, upd_marker == 0, corrupted == 0 (up to 3 attempts).
-#   - Automatically restores stock kernel from RAM (up to 3 attempts + MD5/marker check) on failure.
-#   - Does NOT reboot automatically — you reboot manually only after seeing STAGE1_VERIFIED_OK.
+#   - Attempts rollback from RAM if resizing fails or the write cannot be verified.
+#   - Does not reboot automatically. Check the final status before rebooting.
 
 set -eu
 

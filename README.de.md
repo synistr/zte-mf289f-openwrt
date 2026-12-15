@@ -90,26 +90,24 @@ Der Flasher übernimmt:
 - Temporären Root-Zugriff über den vorhandenen `chkSvr`-Dienst
 - Sicherung und Prüfung aller 20 Flash-Partitionen
 - Offline-Prüfungen für FIT, SquashFS und U-Boot
-- Temporäre OpenWrt-Installation mit automatischem Rollback
+- Temporäre OpenWrt-Installation mit Sicherung des Originalkernels im RAM
 - Dauerhafte OpenWrt-Installation
-- Vier-Kern-IRQ- und RPS-Optimierung nach der Installation
+- Optionale Vier-Kern-IRQ- und RPS-Optimierung beim MF289F
 
 ## Vor dem Flashen
 
 > [!CAUTION]
-> Beim Flashen von Router-Firmware besteht immer das Risiko, dass das Gerät nicht mehr startet. Die manuelle Wiederherstellung erfordert das Öffnen des Routers und einen 3,3-V-UART-Adapter.
+> Lass den Router während der Installation eingeschaltet. Falls er nicht mehr startet, kann die Wiederherstellung das Öffnen des Gehäuses und einen 3,3-V-UART-Adapter erfordern.
 
 Wichtige Voraussetzungen:
 
 - Unser Testgerät war ein **MF289F Ver.A(T2) mit Vodafone DE B08 `CR_VDFDEMF289FV1.0.0B08`**.
 - In Schritt 1 wird Internetzugang benötigt, um die OpenWrt-Images herunterzuladen und vorzubereiten.
-- Nach dem Start des temporären OpenWrt in Stage 1 ist eine Ethernet-Verbindung erforderlich.
+- Verwende nach Stage 1 Ethernet, sofern du für den MF289F kein [Image mit Setup-WLAN](scripts/prepare_initramfs_wifi_files.sh) vorbereitet hast.
 - Der Flasher sichert und prüft alle 20 Partitionen vor dem ersten Schreibzugriff.
 - Verwende für jeden einzelnen Router einen eigenen Sicherungsordner. Lassen sich vorhandene Dateien nicht anhand des Manifests prüfen, bewahre sie auf und wähle einen neuen Ordner. Die Modellbezeichnung allein identifiziert kein einzelnes Gerät.
 - Das MF289F-Partitionslayout ist gegenüber dem MF286D invertiert. Der Flasher prüft die tatsächliche Partitionstabelle, bevor ein Schreibzugriff erlaubt wird.
-- Schlägt die Prüfung in Stage 1 fehl, wird der ursprüngliche Stock-Kernel aus dem RAM wiederhergestellt und geprüft.
-
-Computer ohne Ethernet können den optionalen [Setup-WLAN-initramfs-Workflow](scripts/prepare_initramfs_wifi_files.sh) verwenden.
+- Scheitert die Größenänderung des Kernel-Volumes oder lässt sich der Schreibvorgang nicht bestätigen, versucht der Flasher in Stage 1 einen Rollback aus dem RAM und meldet das Ergebnis.
 
 ## Ablauf im Überblick
 
@@ -124,23 +122,23 @@ Computer ohne Ethernet können den optionalen [Setup-WLAN-initramfs-Workflow](sc
    Alle 20 Flash-Partitionen sichern und prüfen
 
 3. Temporäres OpenWrt starten
-   Nur das temporäre initramfs-Volume schreiben
-   Dreimal prüfen
-   Bei einem Fehler den Stock-Kernel automatisch wiederherstellen
+   Originalkernel im RAM sichern
+   Temporäres Image schreiben und durch Zurücklesen prüfen
+   Bis zu drei Schreibversuche
 
 4. Dauerhaftes OpenWrt installieren
-   Per Ethernet mit 192.168.1.1 verbinden
-   WLAN und X24-Modem prüfen
+   Mit 192.168.1.1 verbinden
+   WLAN und Modem prüfen
    Das vorbereitete sysupgrade-Image installieren
 
 5. Einrichtung abschließen
    Root-Passwort setzen
    QMI-LTE konfigurieren
-   Vier-Kern-Leistungsoptimierung aktivieren
+   Beim MF289F optional die Vier-Kern-Leistungsoptimierung aktivieren
    OpenWrt-Konfigurationsbackup speichern
 ```
 
-Die [vollständige Installationsanleitung](guides/02-openwrt-installation.md) enthält detaillierte Schritte und manuelle Prüfungen.
+Die [manuelle Installationsanleitung](guides/02-openwrt-installation.md) beschreibt den MF289F. Verwende für den MF286D das [zugehörige Flasher-Profil](flasher/README.md).
 
 ## So funktioniert der Root-Zugriff auf der Originalfirmware
 
@@ -206,11 +204,11 @@ Alle Befehle und Entwicklungsdetails stehen in der [Flasher-Dokumentation](flash
 
 ## Wiederherstellung
 
-- Bei Stage-1-Exit-Code 31 wurde der Stock-Kernel erfolgreich wiederhergestellt und geprüft.
-- Bei Stage-1-Exit-Code 32 **nicht neu starten und nicht vom Strom trennen**. Folge den Anweisungen auf dem Bildschirm, solange der Router noch läuft.
+- Stage 1 bestätigt den Rollback mit Exit-Code 31 und der vollständigen Meldung `ROLLBACK_VERIFIED_OK`.
+- Bleibt der Rollback unbestätigt (32), schlägt die Prüfung der Stock-Volumes fehl (33) oder scheitert die abschließende Synchronisierung (34), lass den Router eingeschaltet und folge vor einem Neustart den Hinweisen auf dem Bildschirm.
 - Eine automatische Rückkehr von OpenWrt zur Originalfirmware ist derzeit nicht verfügbar.
-- Bewahre das vollständige Backup aller 20 Partitionen sicher auf.
-- Veröffentliche niemals `mtd09.bin`, `mtd10.bin` oder `mtd12.bin`. Sie enthalten gerätespezifische Kalibrierungs-, MAC- und Zugangsdaten.
+- Bewahre das gesamte Backup privat auf. Es enthält gerätespezifische Kalibrierungsdaten, MAC-Adressen und Zugangsdaten.
+- ART, MAC und Konfiguration liegen beim MF289F auf mtd9, mtd10 und mtd12, beim MF286D auf mtd1, mtd2 und mtd4.
 
 Für die serielle Wiederherstellung gibt es die [OpenWrt-Anleitung für UART und TFTP](https://openwrt.org/toh/zte/mf289f).
 

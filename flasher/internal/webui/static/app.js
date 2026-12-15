@@ -216,7 +216,7 @@
       "s3.stepA.btn": "Sicherheitsprüfung vorbereiten",
       "s3.stepB.title": "Schritt B: Zwischensystem aufspielen",
       "s3.stepB.desc":
-        "Sichert zuerst den Original-Startbereich im Arbeitsspeicher, schreibt das Zwischensystem und prüft es dreimal nach. Bei jedem Fehler wird automatisch der Originalzustand wiederhergestellt.",
+        "Sichert den Originalkernel im RAM. Der Flasher hat bis zu drei Schreibversuche und prüft das Ergebnis durch Zurücklesen. Scheitert die Größenänderung oder bleibt die Prüfung erfolglos, versucht er einen Rollback und meldet das Ergebnis.",
       "s3.stepB.confirm": "Backup und Sicherheitsprüfung passen, ich möchte jetzt weitermachen.",
       "s3.stepB.btn": "OK, Zwischensystem aufspielen",
       "s3.relayPreflightTitle": "Vorabprüfung in der Root-Shell des Routers ausführen:",
@@ -590,7 +590,7 @@
       "s3.stepA.btn": "Prepare safety check",
       "s3.stepB.title": "Step B: Write temporary system",
       "s3.stepB.desc":
-        "Backs up the stock kernel to RAM first, writes the temporary system, and verifies it three times. On any error, the original kernel is automatically restored.",
+        "Saves the stock kernel in RAM. The flasher can try writing the temporary image up to three times and verifies the result by reading it back. If resizing fails or the write remains unverified, it attempts rollback and reports the result.",
       "s3.stepB.confirm": "Backup and safety check look good, I want to continue now.",
       "s3.stepB.btn": "OK, write temporary system",
       "s3.relayPreflightTitle": "Run this safety check command in the router's root shell:",

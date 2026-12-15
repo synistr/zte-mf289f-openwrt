@@ -68,6 +68,9 @@ jobs:
       - name: Install SquashFS test tools
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends squashfs-tools
 
+      - name: Test the standalone MF289F verifier
+        run: python3 -B -m unittest discover -s scripts -p 'test_verify_sysupgrade.py' -v
+
       - name: Run Go vet and race tests
         working-directory: flasher
         run: |
@@ -92,8 +95,8 @@ jobs:
         working-directory: flasher
         env:
           MF289F_RUN_ASU_INTEGRATION: "1"
-          # Production ASU currently rejects 25.12.6 before image creation with
-          # its own openwrt:section repository error. Keep one real custom build
+          # During v1.1.1 testing, ASU rejected 25.12.6 builds with
+          # an openwrt:section error. Keep one real custom build
           # as a release gate while the official-image gate above covers both
           # supported release families and both router profiles.
           MF289F_ASU_VERSION: "24.10.8"
@@ -132,7 +135,7 @@ jobs:
           {
             echo "## mf289f-flasher ${TAG}"
             echo ""
-            echo "Single static binaries for migrating the ZTE MF289F or MF286D to OpenWrt without UART. MF289F Vodafone DE B08 Ver.A(T2) is live-verified. The experimental MF286D profile uses a Nordic B14 reference report. An end-to-end MF286D hardware test is still pending. No external runtime dependencies (no Python, no dumpimage, no external SSH client)."
+            echo "Single static binaries for migrating the ZTE MF289F or MF286D to OpenWrt without UART. We tested the original installation scripts on an MF289F Vodafone DE B08 Ver.A(T2). For the experimental MF286D profile, a user [reported a successful installation on Nordic B14](https://github.com/synistr/zte-mf289f-openwrt/issues/1#issuecomment-7711742005) and a separate modem issue. No external runtime dependencies (no Python, no dumpimage, no external SSH client)."
             echo ""
             echo "### What's changed"
             echo ""
@@ -144,9 +147,9 @@ jobs:
               git log --no-merges --reverse --max-count=20 --pretty='- %s (`%h`)' "$CURRENT_REF"
             fi
             echo ""
-            echo "### Current ASU limitation"
+            echo "### OpenWrt images"
             echo ""
-            echo "The production ASU service currently rejects OpenWrt 25.12.6 custom requests with an upstream \`openwrt:section\` repository error before creating an image. Official 25.12.6 images pass the release audit. Custom 24.10.8 images are built and audited by this release workflow."
+            echo "Release checks cover official sysupgrade images for both models on OpenWrt 24.10.8 and 25.12.6, plus a custom MF289F build on 24.10.8. If ASU reports \`openwrt:section\` for a 25.12.6 build, use an official image or choose 24.10.8 for a custom build."
             echo ""
             echo "### Downloads"
             echo ""

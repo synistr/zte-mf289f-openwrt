@@ -90,26 +90,24 @@ The flasher handles:
 - Temporary root access through the stock `chkSvr` service
 - Backup and verification of all 20 flash partitions
 - Offline FIT, SquashFS, and U-Boot compatibility checks
-- Temporary OpenWrt installation with automatic rollback
+- Temporary OpenWrt installation with a stock kernel backup in RAM
 - Permanent OpenWrt installation
-- Post-installation four-core IRQ and RPS tuning
+- Optional four-core IRQ and RPS tuning on the MF289F
 
 ## Before flashing
 
 > [!CAUTION]
-> Flashing router firmware always carries a risk of making the device unbootable. Manual recovery requires opening the router and using a 3.3 V UART adapter.
+> Keep the router powered on during installation. If it can no longer boot, recovery may require opening the case and using a 3.3 V UART adapter.
 
 Important requirements:
 
 - Our test router was an **MF289F Ver.A(T2) with Vodafone DE B08 `CR_VDFDEMF289FV1.0.0B08`**.
 - Internet access is needed during Step 1 to download and prepare the OpenWrt images.
-- An Ethernet connection is required after the temporary OpenWrt image boots in Stage 1.
+- Use Ethernet after Stage 1 unless you prepared the optional [setup Wi-Fi image](scripts/prepare_initramfs_wifi_files.sh) for the MF289F.
 - The flasher creates and verifies a backup of all 20 partitions before writing.
 - Keep a separate backup folder for each physical router. If existing files cannot be verified against the manifest, keep them and choose a fresh folder. A model match alone cannot identify an individual router.
 - The MF289F partition layout is inverted relative to the MF286D. The flasher checks the actual partition table before allowing any write.
-- If Stage 1 verification fails, the original stock kernel is restored from RAM and verified automatically.
-
-Computers without Ethernet can use the optional [setup-Wi-Fi initramfs workflow](scripts/prepare_initramfs_wifi_files.sh).
+- If the kernel volume resize fails or the write cannot be verified, Stage 1 attempts rollback from RAM and reports the result.
 
 ## Migration overview
 
@@ -124,23 +122,23 @@ Computers without Ethernet can use the optional [setup-Wi-Fi initramfs workflow]
    Back up and verify all 20 flash partitions
 
 3. Boot temporary OpenWrt
-   Write only the temporary initramfs volume
-   Verify it three times
-   Restore the stock kernel automatically if verification fails
+   Back up the stock kernel in RAM
+   Write the temporary image and read it back to verify it
+   Allow up to three write attempts
 
 4. Install permanent OpenWrt
-   Connect through Ethernet at 192.168.1.1
-   Verify Wi-Fi and the X24 modem
+   Connect to 192.168.1.1
+   Check Wi-Fi and the modem
    Install the prepared sysupgrade image
 
 5. Finish setup
    Set the root password
    Configure QMI LTE
-   Apply four-core performance tuning
+   Optionally apply four-core performance tuning on the MF289F
    Save an OpenWrt configuration backup
 ```
 
-See the [complete installation guide](guides/02-openwrt-installation.md) for detailed instructions and manual verification steps.
+The [manual installation guide](guides/02-openwrt-installation.md) covers the MF289F. For the MF286D, use the [MF286D flasher profile](flasher/README.md).
 
 ## How stock root access works
 
@@ -206,11 +204,11 @@ All commands and development details are documented in the [flasher README](flas
 
 ## Recovery essentials
 
-- If Stage 1 returns exit code 31, the stock kernel was restored and verified successfully.
-- If Stage 1 returns exit code 32, **do not reboot or disconnect power**. Follow the on-screen recovery instructions while the router is still running.
+- Stage 1 confirms rollback with exit code 31 and the complete `ROLLBACK_VERIFIED_OK` message.
+- If rollback is unconfirmed (32), the stock volume checks fail (33), or the final sync fails (34), keep the router powered on and follow the on-screen instructions before rebooting.
 - There is currently no automated OpenWrt-to-stock restoration tool.
-- Keep the complete 20-partition backup in a safe location.
-- Never publish `mtd09.bin`, `mtd10.bin`, or `mtd12.bin`. They contain device-specific calibration, MAC, and credential data.
+- Keep the entire backup private. It contains device-specific calibration, MAC addresses and credentials.
+- The ART, MAC and configuration partitions are mtd9, mtd10 and mtd12 on the MF289F, and mtd1, mtd2 and mtd4 on the MF286D.
 
 For serial recovery, see the [OpenWrt MF289F UART and TFTP guide](https://openwrt.org/toh/zte/mf289f).
 

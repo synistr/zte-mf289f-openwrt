@@ -14,8 +14,8 @@ Verifies before transferring anything to the router:
 4. root is a valid SquashFS ('hsqs') image containing the required LAN, SSH,
    Wi-Fi, sysupgrade and QMI packages and critical files
 5. Sizes fit safely inside mtd17 (29 MiB) with >= 10 MiB headroom for UBI + rootfs_data
-6. Checks whether custom /etc/uci-defaults/99-asu-defaults is included
-   and warns if the placeholder password was left unchanged.
+6. With --custom, verifies the documented package selection, release and first-boot script.
+   The base check also validates the first-boot script when present.
 """
 
 from __future__ import annotations
@@ -41,6 +41,24 @@ MTD17_SIZE = 0x1D00000  # 30,408,704 bytes (29 MiB)
 MIN_HEADROOM = 10 * 1024 * 1024  # 10 MiB
 MAX_IMAGE_BYTES = 32 * 1024 * 1024
 MAX_EXPANDED_ARCHIVE_BYTES = 64 * 1024 * 1024
+CUSTOM_RELEASES = {"24.10.8": "opkg", "25.12.6": "apk-mbedtls"}
+# Both MF289F profiles require the same device packages. The base check also
+# accepts alternative providers, while the documented selection requests these.
+PROFILE_SELECTION = {
+    "ath10k-firmware-qca4019-ct", "ath10k-firmware-qca9984-ct", "dnsmasq",
+    "kmod-ath10k-ct", "odhcpd-ipv6only", "wpad-basic-mbedtls",
+}
+CUSTOM_ADDITIONS = {
+    "luci", "luci-ssl", "luci-app-attendedsysupgrade", "owut",
+    "kmod-usb-net-cdc-ether", "kmod-usb-net-cdc-mbim", "kmod-usb-net-cdc-ncm",
+    "kmod-usb-net-rndis", "umbim", "wwan", "comgt", "luci-proto-qmi",
+    "luci-proto-mbim", "luci-proto-ncm", "sms-tool", "ubi-utils", "picocom",
+    "usbutils", "curl", "nano", "watchcat", "luci-app-watchcat",
+}
+PACKAGE_ALIASES = {
+    "libgcc": "libgcc1", "libustream-mbedtls": "libustream-mbedtls20201210",
+    "nftables": "nftables-json",
+}
 SERVICES = ("boot", "network", "firewall", "dnsmasq", "dropbear", "wpad")
 ARM_PROGRAMS = {
     "bin/busybox", "bin/ubus", "lib/libc.so", "sbin/init", "sbin/procd", "sbin/ubusd",
@@ -62,8 +80,7 @@ REQUIRED_PACKAGES = (
         "ca-bundle", "kmod-leds-gpio", "kmod-nft-offload", "ppp", "ppp-mod-pppoe", "uboot-envtools",
         "urandom-seed", "urngd", "wifi-scripts",
     )),
-    ("libgcc", {"libgcc", "libgcc1"}, None),
-    ("libustream-mbedtls", {"libustream-mbedtls", "libustream-mbedtls20201210"}, None),
+    *((pkg, {pkg, alias}, None) for pkg, alias in PACKAGE_ALIASES.items()),
     ("base-files", {"base-files"}, None),
     ("busybox", {"busybox"}, None),
     ("kernel", {"kernel"}, None),
@@ -81,7 +98,6 @@ REQUIRED_PACKAGES = (
     ("ubusd", {"ubusd"}, None),
     ("uci", {"uci"}, None),
     ("uclient-fetch", {"uclient-fetch"}, None),
-    ("nftables", {"nftables", "nftables-json"}, None),
     ("odhcp6c", {"odhcp6c"}, None),
     ("odhcpd", {"odhcpd-ipv6only", "odhcpd"}, None),
     ("ath10k-board-qca4019", {"ath10k-board-qca4019"}, None),
@@ -277,7 +293,57 @@ def _decompress_if_gzip(raw: bytes) -> bytes:
     return b"".join(chunks)
 
 
-def audit_rootfs(root_path: Path, work_dir: Path, kernel_version: str) -> tuple[str, set[str], Path]:
+def check_base_packages(packages: set[str], manager: str) -> None:
+    manager_package = "apk-mbedtls" if manager == "apk" else "opkg"
+    missing = [] if manager_package in packages else [manager_package]
+    for label, alternatives, prefix in REQUIRED_PACKAGES:
+        if packages.intersection(alternatives) or (prefix and any(name.startswith(prefix) for name in packages)):
+            continue
+        missing.append(label)
+    if missing:
+        raise RuntimeError(f"Root filesystem is missing required packages: {', '.join(sorted(missing))}")
+
+
+def check_selection(packages: set[str], release: str, custom: str | None,
+                    extra: tuple[str, ...]) -> None:
+    required = set(extra)
+    if any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}", name) for name in required):
+        raise RuntimeError("Expected a package name without removal or version operators")
+    if custom is not None:
+        if custom not in CUSTOM_RELEASES or release != custom:
+            raise RuntimeError(f"Expected custom OpenWrt {custom}, found {release}")
+        required.update(PROFILE_SELECTION, CUSTOM_ADDITIONS, {CUSTOM_RELEASES[custom]})
+    missing = sorted(name for name in required if name not in packages and PACKAGE_ALIASES.get(name) not in packages)
+    if missing:
+        raise RuntimeError(f"Missing selected packages: {', '.join(missing)}")
+    if required:
+        print(f"  [OK] Selected packages verified for OpenWrt {release}")
+
+
+def check_defaults(path: Path, *, required: bool, expected: Path | None) -> None:
+    if path.is_symlink():
+        raise RuntimeError("Expected a regular 99-asu-defaults file")
+    if not path.exists():
+        if required or expected is not None:
+            raise RuntimeError("Missing first-boot script 99-asu-defaults")
+        print("  [INFO] No custom first-boot script")
+        return
+    if not path.is_file() or not 0 < path.stat().st_size <= MAX_IMAGE_BYTES:
+        raise RuntimeError("Invalid first-boot script 99-asu-defaults")
+    contents = path.read_bytes()
+    if expected is not None and contents != expected.read_bytes():
+        raise RuntimeError("First-boot script differs from the requested file")
+    commands = [line for line in contents.splitlines() if line.strip() and not line.lstrip().startswith(b"#")]
+    if not commands or b"\0" in contents:
+        raise RuntimeError("Invalid or empty first-boot script")
+    if any(b"CHANGE-ME-STRONG-WPA2-KEY" in line for line in commands):
+        raise RuntimeError("Replace the placeholder WPA2 key in 99-asu-defaults")
+    subprocess.run(["sh", "-n", str(path)], check=True, capture_output=True)
+    print("  [OK] First-boot script present and syntax checked")
+
+
+def audit_rootfs(root_path: Path, work_dir: Path, kernel_version: str, *,
+                 custom: str | None = None, extra: tuple[str, ...] = ()) -> tuple[str, set[str], Path]:
     if not shutil.which("unsquashfs"):
         raise RuntimeError("unsquashfs not found on host; install 'squashfs-tools'")
     out_dir = work_dir / "squashfs-root"
@@ -315,14 +381,7 @@ def audit_rootfs(root_path: Path, work_dir: Path, kernel_version: str) -> tuple[
     if not manager or not packages:
         raise RuntimeError("Installed apk/opkg package metadata is missing from the root filesystem")
 
-    manager_package = "apk-mbedtls" if manager == "apk" else "opkg"
-    missing_packages = [] if manager_package in packages else [manager_package]
-    for label, alternatives, prefix in REQUIRED_PACKAGES:
-        if packages.intersection(alternatives) or (prefix and any(name.startswith(prefix) for name in packages)):
-            continue
-        missing_packages.append(label)
-    if missing_packages:
-        raise RuntimeError(f"Root filesystem is missing required packages: {', '.join(sorted(missing_packages))}")
+    check_base_packages(packages, manager)
 
     for name in sorted(CRITICAL_ROOTFS_FILES | modules):
         file = out_dir / name
@@ -352,6 +411,7 @@ def audit_rootfs(root_path: Path, work_dir: Path, kernel_version: str) -> tuple[
         raise RuntimeError("Missing release or incorrect target in etc/openwrt_release")
     if (release.startswith("24.10.") and manager != "opkg") or (release.startswith("25.12.") and manager != "apk"):
         raise RuntimeError(f"Unexpected {manager} package metadata for OpenWrt {release}")
+    check_selection(packages, release, custom, extra)
     links = {"bin/sh": "bin/busybox", "lib/ld-musl-armhf.so.1": "lib/libc.so"}
     for service in SERVICES:
         matches = list((out_dir / "etc/rc.d").glob(f"S[0-9][0-9]{service}"))
@@ -366,15 +426,19 @@ def audit_rootfs(root_path: Path, work_dir: Path, kernel_version: str) -> tuple[
     return manager, packages, out_dir
 
 
-def verify_sysupgrade(image_path: Path) -> None:
+def verify_sysupgrade(image_path: Path, *, custom: str | None = None, extra: tuple[str, ...] = (),
+                      sha256: str | None = None, defaults: Path | None = None) -> None:
     if not image_path.is_file():
         raise FileNotFoundError(f"Image not found: {image_path}")
 
-    raw = image_path.read_bytes()
+    with image_path.open("rb") as stream:
+        raw = stream.read(MAX_IMAGE_BYTES + 1)
     if len(raw) > MAX_IMAGE_BYTES:
         raise RuntimeError(f"Image exceeds strict {MAX_IMAGE_BYTES}-byte size cap")
     img_md5 = md5_bytes(raw)
     img_sha256 = sha256_bytes(raw)
+    if sha256 is not None and img_sha256 != sha256.lower():
+        raise RuntimeError("Image SHA-256 differs from the expected digest")
     print(f"Image: {image_path}")
     print(f"  size   : {len(raw):,} bytes ({len(raw) / 1048576:.2f} MiB)")
     print(f"  md5    : {img_md5}")
@@ -444,22 +508,13 @@ def verify_sysupgrade(image_path: Path) -> None:
 
         rpath = tmp_path / "root"
         rpath.write_bytes(root)
-        _, _, out_dir = audit_rootfs(rpath, tmp_path, kernel_version)
-        defaults_path = out_dir / "etc/uci-defaults/99-asu-defaults"
-        has_defaults = defaults_path.is_file()
-        print(
-            f"  [INFO] Custom Wi-Fi uci-defaults present: "
-            f"{'YES (99-asu-defaults)' if has_defaults else 'NO (stock Wi-Fi off by default)'}"
-        )
-        if has_defaults:
-            script_text = defaults_path.read_text(encoding="utf-8", errors="replace")
-            if "CHANGE-ME-STRONG-WPA2-KEY" in script_text:
-                print("  [WARN] Placeholder WPA2 key 'CHANGE-ME-STRONG-WPA2-KEY' is still present in 99-asu-defaults!")
-            if shutil.which("sh"):
-                subprocess.run(["sh", "-n", str(defaults_path)], check=True)
-                print("  [OK] 99-asu-defaults passed 'sh -n' syntax check")
+        _, _, out_dir = audit_rootfs(rpath, tmp_path, kernel_version, custom=custom, extra=extra)
+        check_defaults(out_dir / "etc/uci-defaults/99-asu-defaults", required=custom is not None, expected=defaults)
 
-    print("\nALL OFFLINE CHECKS PASSED.")
+    if custom is not None:
+        print(f"\nCustom MF289F profile checks passed for OpenWrt {custom}.")
+    else:
+        print("\nBase MF289F checks passed. Use --custom VERSION to check the documented custom profile.")
 
 
 def main() -> int:
@@ -467,9 +522,15 @@ def main() -> int:
         description="Verify an OpenWrt squashfs-sysupgrade.bin image for ZTE MF289F (DE B08 U-Boot 2012.07)."
     )
     ap.add_argument("image", type=Path, help="Path to openwrt-*-zte_mf289f-squashfs-sysupgrade.bin")
+    ap.add_argument("--custom", choices=CUSTOM_RELEASES, help="Require the guide's package set and first-boot script")
+    ap.add_argument("--require-package", action="append", default=[], metavar="NAME",
+                    help="Require an additional installed package (repeatable)")
+    ap.add_argument("--sha256", help="Compare the image against this expected SHA-256")
+    ap.add_argument("--defaults", type=Path, help="Compare the embedded first-boot script with this file byte for byte")
     args = ap.parse_args()
     try:
-        verify_sysupgrade(args.image)
+        verify_sysupgrade(args.image, custom=args.custom, extra=tuple(args.require_package),
+                          sha256=args.sha256, defaults=args.defaults)
         return 0
     except (OSError, RuntimeError, subprocess.SubprocessError, tarfile.TarError, EOFError, zlib.error) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
