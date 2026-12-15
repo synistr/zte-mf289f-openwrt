@@ -23,15 +23,17 @@ import (
 )
 
 type wizardFakeStock struct {
-	probeCalls int
-	runCalls   int
-	firmware   string
-	runOut     string
+	probeCalls    int
+	probeDeadline time.Time
+	runCalls      int
+	firmware      string
+	runOut        string
 }
 
 func (f *wizardFakeStock) Mode() string { return "mock-chksvr" }
 func (f *wizardFakeStock) Probe(ctx context.Context) (*stockroot.ProbeReport, error) {
 	f.probeCalls++
+	f.probeDeadline, _ = ctx.Deadline()
 	fw := f.firmware
 	if fw == "" {
 		fw = stockroot.SupportedFirmware
@@ -407,6 +409,16 @@ func TestWizardEnglishLanguageFlow(t *testing.T) {
 	}
 }
 
+func TestWizardPermanentOpenWrtExplainsBlockedInstall(t *testing.T) {
+	tr := newWizardTestRunWithOpts(t, wizardOptions{fromStep: "stage2", sysupgradePath: "custom.bin"}, "nein\n")
+	tr.app.hooks.inspectStage2 = func(context.Context, transport.Runner) (*stage2.InitramfsInspectReport, error) {
+		return &stage2.InitramfsInspectReport{HasOverlay: true}, nil
+	}
+	if err := tr.app.execute(t.Context()); err == nil || !strings.Contains(err.Error(), "Permanentes OpenWrt") || tr.flash != 0 {
+		t.Fatalf("unexpected result: %v, flashes=%d", err, tr.flash)
+	}
+}
+
 func TestWizardStage1RollbackGuidance(t *testing.T) {
 	// 1. Exit 31: verified automatic rollback (EN)
 	trOK := newWizardTestRunWithOpts(t, wizardOptions{
@@ -432,6 +444,7 @@ func TestWizardStage1RollbackGuidance(t *testing.T) {
 		t.Fatal("expected wizard to stop after Stage 1 rollback")
 	}
 	if errOut := trOK.stderr.String(); !strings.Contains(errOut, "Automatic rollback succeeded") ||
+		!strings.Contains(errOut, "exit 35") || !strings.Contains(errOut, "Do not delete") ||
 		!strings.Contains(errOut, "ubinfo -a; dmesg | tail -n 40") ||
 		!strings.Contains(errOut, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") {
 		t.Fatalf("expected actionable rollback guidance on stderr, got:\n%s", errOut)
@@ -778,5 +791,25 @@ func TestWizardUnconfirmedInstallKeepsTarget(t *testing.T) {
 	err := tr.app.execute(t.Context())
 	if err == nil || !strings.Contains(err.Error(), "differs from selected image") || tr.flash != 1 || tr.waitReboots != 1 || tr.installWatch != 0 || tr.installIRQ != 0 {
 		t.Fatalf("flash=%d wait=%d post=%d err=%v", tr.flash, tr.waitReboots, tr.post, err)
+	}
+}
+
+func TestReadOnlyCheckDeadline(t *testing.T) {
+	for _, timeout := range []time.Duration{time.Second, 30 * time.Minute} {
+		opts := stockCLIFlags{timeout: timeout}
+		fake := &wizardFakeStock{}
+		start := time.Now()
+		if _, err := opts.checkRouter(t.Context(), fake); err != nil {
+			t.Fatal(err)
+		}
+		limit := min(timeout, 45*time.Second)
+		if fake.probeDeadline.Before(start.Add(limit)) || fake.probeDeadline.After(time.Now().Add(limit)) {
+			t.Fatalf("unexpected probe deadline %v for timeout %v", fake.probeDeadline, timeout)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if _, err := opts.checkRouter(ctx, fake); !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected cancellation, got %v", err)
+		}
 	}
 }

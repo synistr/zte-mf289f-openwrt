@@ -129,9 +129,16 @@ func TestParseResultAllCriticalStates(t *testing.T) {
 	}
 
 	// 4. Exit 31: verified automatic rollback
-	r = ParseResult(ModeExecute, 31, wantMD5, "ERROR: ubi0_0 verification failed after 3 attempts!\nROLLBACK_VERIFIED_OK: stock kernel restored byte-for-byte (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa).\n")
+	const marker = "ROLLBACK_VERIFIED_OK: stock kernel allocation and bytes restored (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa); untouched ubi_rootfs and sync verified. Safe to inspect and reboot."
+	r = ParseResult(ModeExecute, 31, wantMD5, "STOCK_BACKUP_MD5=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r\n"+marker+"\r\n")
 	if r.Status != StatusRollbackVerifiedOK || r.DoNotReboot {
 		t.Fatalf("unexpected rollback OK result: %+v", r)
+	}
+	for _, partial := range []string{"", "ROLLBACK_VERIFIED_OK: stock kernel", "STOCK_BACKUP_MD5=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n" + marker} {
+		got := ParseResult(ModeExecute, 31, wantMD5, partial)
+		if !got.DoNotReboot || got.Status != StatusCriticalUBIState || !strings.Contains(got.Summary, "powered on") {
+			t.Fatalf("unconfirmed rollback: %+v", got)
+		}
 	}
 
 	// 5. Exit 32: CRITICAL rollback failed -> DO NOT REBOOT

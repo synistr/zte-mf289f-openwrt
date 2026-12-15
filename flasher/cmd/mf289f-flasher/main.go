@@ -297,8 +297,23 @@ func (o *stockCLIFlags) client() *stockroot.Client {
 	return stockroot.NewClient(o.clientConfig())
 }
 
-func probeStockTarget(ctx context.Context, lang string, client *stockroot.Client, stderr io.Writer) (*stockroot.ProbeReport, error) {
-	rep, err := client.Probe(ctx)
+// Limit the initial read-only check independently of backup and write times.
+func (o *stockCLIFlags) checkRouter(ctx context.Context, client stockroot.Executor) (*stockroot.ProbeReport, error) {
+	limit := 45 * time.Second
+	if o.timeout > 0 && o.timeout < limit {
+		limit = o.timeout
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	rep, err := client.Probe(checkCtx)
+	if checkCtx.Err() != nil {
+		return nil, checkCtx.Err()
+	}
+	return rep, err
+}
+
+func (o *stockCLIFlags) probeStockTarget(ctx context.Context, lang string, client *stockroot.Client, stderr io.Writer) (*stockroot.ProbeReport, error) {
+	rep, err := o.checkRouter(ctx, client)
 	if err != nil {
 		return nil, err
 	}
@@ -374,7 +389,7 @@ func cmdReport(args []string, stdout, stderr io.Writer) int {
 	client := o.client()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	probeRep, err := probeStockTarget(ctx, lang, client, stderr)
+	probeRep, err := o.probeStockTarget(ctx, lang, client, stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, trLang(lang,
 			"FEHLER: Zielprüfung: %v\n",
@@ -502,7 +517,7 @@ func cmdBackup(args []string, stdout, stderr io.Writer) int {
 	client := o.client()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	probeRep, err := probeStockTarget(ctx, lang, client, stderr)
+	probeRep, err := o.probeStockTarget(ctx, lang, client, stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, trLang(lang,
 			"FEHLER: Zielprüfung: %v\n",
@@ -567,8 +582,11 @@ func printStage1RollbackGuidance(w io.Writer, lang string, res *stage1.Result) {
 			"  3. Um auf Stock-Firmware zu bleiben, kannst du den Router normal weiterverwenden oder neu starten.",
 			"  3. To stay on stock firmware, you can keep using the router normally or reboot it cleanly."))
 		fmt.Fprintln(w, trLang(lang,
-			"  4. Nur nach geprüftem Preflight (Flash-Status & freie LEBs prüfen) erneut versuchen; bei erneutem Rollback Hilfe holen:",
-			"  4. Only retry after reviewing a clean preflight (flash health & free LEBs); if it rolls back again, get help:"))
+			"  4. Die RAM-Sicherung schützt vor einem zweiten Versuch im selben Boot (Exit 35). Nicht löschen.",
+			"  4. The RAM backup blocks another attempt in this boot (exit 35). Do not delete it."))
+		fmt.Fprintln(w, trLang(lang,
+			"     Nur nach bestätigtem Rollback und geklärter Ursache für einen neuen Versuch sauber in die Originalfirmware starten. Dann Preflight und freie LEBs erneut prüfen.",
+			"     Retry only after a verified rollback and after resolving the cause. Boot the stock firmware cleanly, then repeat the preflight and check free LEBs."))
 		fmt.Fprintln(w, trLang(lang,
 			"     GitHub-Issues: https://github.com/synistr/zte-mf289f-openwrt/issues",
 			"     GitHub issues: https://github.com/synistr/zte-mf289f-openwrt/issues"))
@@ -622,8 +640,8 @@ func printStage1RollbackGuidance(w io.Writer, lang string, res *stage1.Result) {
 			"=== KRITISCH: UBI-Zustand nach dem Schreiben nicht vollständig bestätigt — NICHT NEU STARTEN! ===",
 			"=== CRITICAL: UBI state was not fully confirmed after the write — DO NOT REBOOT! ==="))
 		fmt.Fprintln(w, trLang(lang,
-			"  Der Initramfs-Readback war korrekt, aber ubi_rootfs/Volume-Anzahl oder sync war unerwartet. Den Stock-Kernel nicht blind zurückschreiben: Router eingeschaltet lassen, 'ubinfo -a' und dmesg sichern und den Zustand zuerst prüfen.",
-			"  The initramfs read-back was correct, but ubi_rootfs/volume count or sync was unexpected. Do not blindly restore the stock kernel: keep the router powered on, capture 'ubinfo -a' and dmesg, and inspect the state first."))
+			"  Den Stock-Kernel nicht blind zurückschreiben. Router eingeschaltet lassen, 'ubinfo -a' und dmesg sichern und den Zustand zuerst prüfen.",
+			"  Do not blindly restore the stock kernel. Keep the router powered on, capture 'ubinfo -a' and dmesg, and inspect the state first."))
 	}
 }
 
@@ -684,7 +702,7 @@ func cmdStage1(args []string, stdout, stderr io.Writer) int {
 	client := o.client()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	probeRep, err := probeStockTarget(ctx, lang, client, stderr)
+	probeRep, err := o.probeStockTarget(ctx, lang, client, stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, trLang(lang,
 			"FEHLER: Zielprüfung: %v\n",
@@ -726,6 +744,16 @@ func cmdStage1(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+func stage2BlockReason(lang string, inspect *stage2.InitramfsInspectReport) string {
+	if msg := strings.Join(inspect.Errors, "; "); msg != "" {
+		return msg
+	}
+	if inspect.HasOverlay {
+		return trLang(lang, "Permanentes OpenWrt läuft bereits. Das Overlay ist eingehängt.", "Permanent OpenWrt is already running with the overlay mounted.")
+	}
+	return trLang(lang, "Das Initramfs konnte nicht bestätigt werden.", "Could not confirm an initramfs boot.")
+}
+
 func reportStage2Inspection(lang string, inspect *stage2.InitramfsInspectReport, image *fit.SysupgradeReport, inspectOnly bool, stdout, stderr io.Writer) bool {
 	fmt.Fprintf(stdout, "OpenWrt    : %s (%s)\n", inspect.OpenWrtRelease, inspect.OpenWrtTarget)
 	fmt.Fprintf(stdout, "Initramfs  : %v (overlay=%v)\n", inspect.IsInitramfs, inspect.HasOverlay)
@@ -741,7 +769,7 @@ func reportStage2Inspection(lang string, inspect *stage2.InitramfsInspectReport,
 		fmt.Fprintf(stderr, trLang(lang,
 			"FEHLER: Router nicht bereit für Stage 2: %s\n",
 			"ERROR: router not ready for Stage 2: %s\n"),
-			strings.Join(inspect.Errors, "; "))
+			stage2BlockReason(lang, inspect))
 		return false
 	}
 	if image != nil {

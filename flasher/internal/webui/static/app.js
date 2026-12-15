@@ -31,7 +31,7 @@
       "critical.confirm": "Ich habe Kernel-LEBs, Originaldaten und den vollständigen UBI-Zustand wiederhergestellt und geprüft.",
       "critical.ubiTitle": "Kritischer UBI-Zustand, Router jetzt nicht neu starten!",
       "critical.ubiBody":
-        "Lass den Router <strong>eingeschaltet</strong>. Der Initramfs-Readback war korrekt, aber der Zustand des unberührten <code>ubi_rootfs</code>, die Volume-Anzahl oder <code>sync</code> konnte nicht bestätigt werden. Schreibe den Stock-Kernel nicht blind zurück; sichere zuerst Router-Ausgabe, <code>ubinfo -a</code> und <code>dmesg</code>.",
+        "Lass den Router <strong>eingeschaltet</strong>. Der Zustand nach dem Schreibversuch ist ungeklärt. Schreibe den Stock-Kernel nicht blind zurück. Sichere zuerst Router-Ausgabe, <code>ubinfo -a</code> und <code>dmesg</code>.",
       "critical.ubiVerify":
         "Prüfe und behebe den UBI-Zustand bei laufendem Router. Starte erst nach einer eindeutigen Diagnose neu. Wenn du unsicher bist, lass den Router eingeschaltet und hole dir mit dem vollständigen Log Hilfe.",
       "critical.ubiConfirm": "Ich habe den kritischen UBI-Zustand geprüft und behoben.",
@@ -337,13 +337,13 @@
       "rep.routerOutput": "Komplette Router-Ausgabe",
       "rep.rollbackOkTitle": "Was jetzt zu tun ist (Originalfirmware wurde wiederhergestellt)",
       "rep.rollbackOkSteps":
-        '<ol><li><strong>Originalzustand wiederhergestellt:</strong> Der Stock-Kernel (<code>ubi0_0</code>) wurde Byte für Byte aus dem RAM zurückgeschrieben und verifiziert (<code>upd_marker=0</code>, <code>corrupted=0</code>). Das Stock-Rootfs (<code>ubi0_1</code>) wurde nicht verändert.</li><li><strong>Ursache vor einem neuen Versuch prüfen:</strong> Öffne unten die Router-Ausgabe und prüfe den Speicherstatus per <code>./mf289f-flasher root \'ubinfo -a; dmesg | tail -n 40\'</code>, um NAND-Fehler oder steigende Bad PEBs auszuschließen.</li><li><strong>Stock weiterverwenden oder sauber neu starten:</strong> Du kannst den Router normal weiterverwenden oder neu starten, um wieder in die Originalfirmware zu booten.</li><li><strong>Erneuter Versuch oder Hilfe:</strong> Führe zuerst Schritt A (strikte Prüfung) erneut aus und kontrolliere Flash-Status sowie freie LEBs. Tritt der Rollback erneut auf, brich ab und hol dir mit dem Log Hilfe über ein <a href="https://github.com/synistr/zte-mf289f-openwrt/issues" target="_blank" rel="noopener">GitHub-Issue</a>, im <a href="https://forum.openwrt.org/" target="_blank" rel="noopener">OpenWrt-Forum</a> oder im <a href="https://openwrt.org/contact" target="_blank" rel="noopener">OpenWrt-Live-Chat (Matrix/IRC)</a>. Gib das erkannte Geräteprofil an und prüfe jeden Schreibbefehl selbst.</li></ol>',
+        '<ol><li><strong>Originalzustand wiederhergestellt:</strong> Der Stock-Kernel (<code>ubi0_0</code>) wurde Byte für Byte aus dem RAM zurückgeschrieben und verifiziert (<code>upd_marker=0</code>, <code>corrupted=0</code>). Das Stock-Rootfs (<code>ubi0_1</code>) wurde nicht verändert.</li><li><strong>Ursache vor einem neuen Versuch prüfen:</strong> Öffne unten die Router-Ausgabe und prüfe den Speicherstatus per <code>./mf289f-flasher root \'ubinfo -a; dmesg | tail -n 40\'</code>, um NAND-Fehler oder steigende Bad PEBs auszuschließen.</li><li>Die RAM-Sicherung blockiert einen zweiten Versuch bis zum nächsten Start (Exit 35). Lösche sie nicht.</li><li>Du kannst die Originalfirmware weiterverwenden. Für einen neuen Versuch nach diesem bestätigten Rollback zuerst die Ursache klären, sauber in die Originalfirmware neu starten und dann in Schritt A den Flash-Status und die freien LEBs prüfen. Tritt der Rollback erneut auf, brich ab und hol dir mit dem Log Hilfe über ein <a href="https://github.com/synistr/zte-mf289f-openwrt/issues" target="_blank" rel="noopener">GitHub-Issue</a>, im <a href="https://forum.openwrt.org/" target="_blank" rel="noopener">OpenWrt-Forum</a> oder im <a href="https://openwrt.org/contact" target="_blank" rel="noopener">OpenWrt-Live-Chat (Matrix/IRC)</a>. Gib das erkannte Geräteprofil an und prüfe jeden Schreibbefehl selbst.</li></ol>',
       "rep.rollbackFailTitle": "Sofortmaßnahme (Router nicht neu starten)",
       "rep.rollbackFailSteps":
         "Folge dem roten Hinweisbanner ganz oben auf dieser Seite, um <code>/tmp/stock_kernel_backup.bin</code> manuell wiederherzustellen, bevor du den Router neu startest.",
       "rep.ubiCriticalTitle": "Sofortmaßnahme (Router nicht neu starten)",
       "rep.ubiCriticalSteps":
-        "Schreibe den Stock-Kernel nicht blind zurück. Lass den Router eingeschaltet und prüfe die vollständige Router-Ausgabe, <code>ubinfo -a</code> und <code>dmesg</code>, weil der Initramfs-Readback korrekt war, aber der übrige UBI-Zustand nicht bestätigt werden konnte.",
+        "Schreibe den Stock-Kernel nicht blind zurück. Lass den Router eingeschaltet und prüfe die vollständige Router-Ausgabe, <code>ubinfo -a</code> und <code>dmesg</code>.",
       "rep.mode": "Modus",
       "rep.modeInitramfs": "initramfs, bereit für Stage 2",
       "rep.modePermanent": "Bereits permanentes OpenWrt",
@@ -405,7 +405,7 @@
       "critical.confirm": "I restored and verified the kernel LEB allocation, original bytes, and complete UBI state.",
       "critical.ubiTitle": "Critical UBI state, do not reboot the router!",
       "critical.ubiBody":
-        "Keep the router <strong>powered on</strong>. The initramfs read-back was correct, but the untouched <code>ubi_rootfs</code> state, volume count, or <code>sync</code> could not be confirmed. Do not blindly restore the stock kernel; first capture the router output, <code>ubinfo -a</code>, and <code>dmesg</code>.",
+        "Keep the router <strong>powered on</strong>. The state after the write attempt is unconfirmed. Do not blindly restore the stock kernel. First capture the router output, <code>ubinfo -a</code>, and <code>dmesg</code>.",
       "critical.ubiVerify":
         "Inspect and resolve the UBI state while the router remains running. Reboot only after a conclusive diagnosis. If unsure, keep it powered on and get help with the complete log.",
       "critical.ubiConfirm": "I inspected and resolved the critical UBI state.",
@@ -711,13 +711,13 @@
       "rep.routerOutput": "Full router output",
       "rep.rollbackOkTitle": "What to do now (stock firmware was restored)",
       "rep.rollbackOkSteps":
-        '<ol><li><strong>Stock state restored:</strong> The stock kernel (<code>ubi0_0</code>) was restored byte-for-byte from RAM and verified (<code>upd_marker=0</code>, <code>corrupted=0</code>). Stock rootfs (<code>ubi0_1</code>) was not modified.</li><li><strong>Investigate before retrying:</strong> Expand the router output below and inspect flash health via <code>./mf289f-flasher root \'ubinfo -a; dmesg | tail -n 40\'</code> to check for NAND errors or growing bad PEBs.</li><li><strong>Stay on stock or reboot cleanly:</strong> You can keep using the router normally or reboot it to return to the stock firmware.</li><li><strong>Retry or get help:</strong> Re-run Step A (strict check) first and confirm flash health and free LEBs. If it rolls back again, stop retrying and get help with the log through a <a href="https://github.com/synistr/zte-mf289f-openwrt/issues" target="_blank" rel="noopener">GitHub issue</a>, the <a href="https://forum.openwrt.org/" target="_blank" rel="noopener">OpenWrt Forum</a>, or <a href="https://openwrt.org/contact" target="_blank" rel="noopener">OpenWrt Matrix/IRC</a>. Include the detected device profile and verify every write command yourself.</li></ol>',
+        '<ol><li><strong>Stock state restored:</strong> The stock kernel (<code>ubi0_0</code>) was restored byte-for-byte from RAM and verified (<code>upd_marker=0</code>, <code>corrupted=0</code>). Stock rootfs (<code>ubi0_1</code>) was not modified.</li><li><strong>Investigate before retrying:</strong> Expand the router output below and inspect flash health via <code>./mf289f-flasher root \'ubinfo -a; dmesg | tail -n 40\'</code> to check for NAND errors or growing bad PEBs.</li><li>The RAM backup blocks a second attempt during this boot (exit 35). Do not delete it.</li><li>You can keep using the stock firmware. To retry after this verified rollback, first resolve the cause, reboot cleanly into stock firmware, then repeat Step A to check flash health and free LEBs. If it rolls back again, stop retrying and get help with the log through a <a href="https://github.com/synistr/zte-mf289f-openwrt/issues" target="_blank" rel="noopener">GitHub issue</a>, the <a href="https://forum.openwrt.org/" target="_blank" rel="noopener">OpenWrt Forum</a>, or <a href="https://openwrt.org/contact" target="_blank" rel="noopener">OpenWrt Matrix/IRC</a>. Include the detected device profile and verify every write command yourself.</li></ol>',
       "rep.rollbackFailTitle": "Immediate action required (do not reboot)",
       "rep.rollbackFailSteps":
         "Follow the red recovery banner at the top of this page to restore <code>/tmp/stock_kernel_backup.bin</code> manually before rebooting the router.",
       "rep.ubiCriticalTitle": "Immediate action required (do not reboot)",
       "rep.ubiCriticalSteps":
-        "Do not blindly restore the stock kernel. Keep the router powered on and inspect the complete router output, <code>ubinfo -a</code>, and <code>dmesg</code>: the initramfs read-back was correct, but the remaining UBI state could not be confirmed.",
+        "Do not blindly restore the stock kernel. Keep the router powered on and inspect the complete router output, <code>ubinfo -a</code>, and <code>dmesg</code>.",
       "rep.mode": "Mode",
       "rep.modeInitramfs": "initramfs, ready for Stage 2",
       "rep.modePermanent": "Already running permanent OpenWrt",
@@ -867,7 +867,11 @@
       };
     }
     if (!st.sysupgrade || !st.stage2_inspect?.ready_for_stage2) gates.stage2_flash_ready = false;
-    if (!st.stage2_result?.flash_unconfirmed && !st.stage2_result?.cleanup_unconfirmed && (!st.sysupgrade || st.stage2_result?.image_md5 !== st.sysupgrade.md5)) {
+    // An installation in progress belongs to the router, even if the user
+    // replaces the image or its download fails.
+    const run = st.stage2_result;
+    if (run && !run.flash_initiated && !run.flash_unconfirmed && !run.cleanup_unconfirmed &&
+        (!st.sysupgrade || run.image_md5 !== st.sysupgrade.md5)) {
       st.stage2_result = null;
     }
     return st;
@@ -1084,7 +1088,12 @@
     return val ? t("common.yes") : t("common.no");
   }
 
+  function clearStage1Confirmation() {
+    for (const id of ["s1AutoConfirmChk", "s1RelayConfirmChk", "s1SSHConfirmChk"]) $(id).checked = false;
+  }
+
   function renderState(state) {
+    if (currentState?.initramfs?.sha256 !== state.initramfs?.sha256) clearStage1Confirmation();
     if (currentState?.sysupgrade?.sha256 !== state.sysupgrade?.sha256) $("s2ConfirmChk").checked = false;
     currentState = state;
     const activeDeviceID = selectedDevice();
@@ -1358,15 +1367,13 @@
     $("btnS1RelayPreflight").disabled = !g.stage1_preflight_ready;
     $("btnS1SSHPreflight").disabled = !g.stage1_preflight_ready || st.busy;
     $("btnS1AutoExecute").disabled = !g.stage1_execute_ready || st.busy;
-    $("btnS1RelayExecute").disabled = !g.stage1_execute_ready;
+    $("btnS1RelayExecute").disabled = !g.stage1_execute_ready || st.busy;
     $("btnS1SSHExecute").disabled = !g.stage1_execute_ready || st.busy;
     const rebootReady = g.stage1_complete && g.stage1_reboot_ready && !g.critical_rollback_hold && !st.busy;
     $("btnS1AutoReboot").disabled = !rebootReady;
     $("btnS1SSHReboot").disabled = !rebootReady;
 
-    if (!g.stage1_execute_ready) {
-      for (const id of ["s1AutoConfirmChk", "s1RelayConfirmChk", "s1SSHConfirmChk"]) $(id).checked = false;
-    }
+    if (!g.stage1_execute_ready) clearStage1Confirmation();
     if (st.stage1_relay && !st.stage1_relay.done) {
       $("stage1RelayBox").classList.remove("hidden");
       $("stage1RelayTitle").textContent =
@@ -1538,7 +1545,7 @@
       if (el) el.disabled = Boolean(st.busy);
     });
     const changesBlocked = Boolean(st.busy || (st.post_install && !st.post_install.all_healthy) ||
-      ((run?.flash_initiated || pendingInstall) && !st.post_install));
+      ((run?.flash_initiated || pendingInstall) && !verifiedBoot));
     $("btnInstallIRQ").disabled = changesBlocked || activeDeviceID === "mf286d";
     $("btnInstallWatchcat").disabled = changesBlocked;
   }
@@ -1715,7 +1722,13 @@
     for (const id of ["btnDownloadSysupgrade", "btnUploadSysupgrade", "btnPathSysupgrade", "btnBuildASU"]) {
       $(id).addEventListener("click", () => { $("s2ConfirmChk").checked = false; });
     }
-    $("openwrtVersionInput").addEventListener("change", () => { $("s2ConfirmChk").checked = false; });
+    for (const id of ["btnDownloadInitramfs", "btnUploadInitramfs", "btnPathInitramfs"]) {
+      $(id).addEventListener("click", clearStage1Confirmation);
+    }
+    $("openwrtVersionInput").addEventListener("change", () => {
+      clearStage1Confirmation();
+      $("s2ConfirmChk").checked = false;
+    });
 
     // Step 1
     $("btnDownloadInitramfs").addEventListener("click", () =>
@@ -1845,6 +1858,7 @@
         device_id: selectedDevice(),
         ...getStockConn("s1RouterIP", "s1LocalIP"),
         mode: "execute",
+        image_sha256: currentState?.initramfs?.sha256,
         confirm: $("s1AutoConfirmChk").checked,
       }).catch(() => {})
     );
@@ -1860,6 +1874,7 @@
       apiPost("/api/stage1/relay/start", {
         device_id: selectedDevice(),
         mode: "execute",
+        image_sha256: currentState?.initramfs?.sha256,
         local_ip: $("s1LocalIP").value.trim(),
         router_ip: $("s1RouterIP").value.trim() || "192.168.0.1",
         confirm: $("s1RelayConfirmChk").checked,
@@ -1881,6 +1896,7 @@
         device_id: selectedDevice(),
         ...getS1SSH(),
         mode: "execute",
+        image_sha256: currentState?.initramfs?.sha256,
         confirm: $("s1SSHConfirmChk").checked,
       }).catch(() => {})
     );

@@ -39,6 +39,7 @@ type Server struct {
 	SSHFactory            SSHExecutorFactory
 	StockFactory          func(cfg stockroot.Config) stockroot.Executor
 	postInstallRetryDelay time.Duration
+	probeTimeout          time.Duration
 	sessionToken          string
 	mux                   *http.ServeMux
 	staticSub             fs.FS
@@ -64,6 +65,7 @@ func NewServer(state *AppState) (*Server, error) {
 		State:                 state,
 		ImagesClient:          images.NewClient(),
 		postInstallRetryDelay: 5 * time.Second,
+		probeTimeout:          45 * time.Second,
 		SSHFactory: func(cfg transport.SSHConfig) stage2.SSHExecutor {
 			return transport.NewSSHRunner(cfg)
 		},
@@ -312,17 +314,16 @@ func decodeOptionalVersion(r *http.Request) (string, string, error) {
 
 func (s *Server) handleDownloadInitramfs(w http.ResponseWriter, r *http.Request) {
 	en := reqIsEnglish(r)
+	ctx, ok := s.beginImageSelection(w, "initramfs", "Download OpenWrt initramfs", true)
+	if !ok {
+		return
+	}
 	ver, deviceID, err := decodeOptionalVersion(r)
 	if err != nil {
+		s.State.finishTask(err)
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	ctx, err := s.State.startTask("Download OpenWrt "+ver+" initramfs", true)
-	if err != nil {
-		writeJSONError(w, http.StatusConflict, err.Error())
-		return
-	}
-	s.State.broadcastState()
 	go func() {
 		imgDir := filepath.Join(s.State.workspaceDir, "images")
 		rep, dlErr := s.ImagesClient.DownloadOfficialInitramfsForDeviceVersion(ctx, ver, deviceID, imgDir,
@@ -338,10 +339,6 @@ func (s *Server) handleDownloadInitramfs(w http.ResponseWriter, r *http.Request)
 		}
 		s.State.mu.Lock()
 		s.State.initramfs = rep
-		// Invalidate old preflight if initramfs MD5 changed
-		if s.State.stage1Preflight != nil && s.State.stage1Preflight.ImageMD5 != rep.MD5 {
-			s.State.stage1Preflight = nil
-		}
 		s.State.mu.Unlock()
 		s.State.Log("ok", "images", fmt.Sprintf(tr(en, "Offizielles OpenWrt %s initramfs bereit: %s, %d LEBs, md5=%s", "Official OpenWrt %s initramfs ready: %s, %d LEBs, md5=%s"), ver, filepath.Base(rep.Path), rep.NeededLEBs, rep.MD5))
 		s.State.finishTask(nil)
@@ -355,17 +352,29 @@ func (s *Server) handleDownloadInitramfs(w http.ResponseWriter, r *http.Request)
 func (s *Server) beginImageSelection(w http.ResponseWriter, kind, task string, cancellable bool) (context.Context, bool) {
 	st := s.State
 	st.mu.Lock()
+	if kind == "initramfs" && st.stage1Relay != nil && !st.stage1Relay.Snapshot().Done {
+		st.mu.Unlock()
+		writeJSONError(w, http.StatusConflict, "Stage 1 relay is active")
+		return nil, false
+	}
 	ctx, err := st.startTaskLocked(task, cancellable)
 	if err != nil {
 		st.mu.Unlock()
 		writeJSONError(w, http.StatusConflict, err.Error())
 		return nil, false
 	}
-	if kind == "sysupgrade" {
+	switch kind {
+	case "initramfs":
+		// Keep the last result, especially a rollback hold. A new selection
+		// cannot authorize a write or a reboot from a previous attempt.
+		st.initramfs = nil
+		st.stage1Preflight = nil
+		st.stage1RebootPending = false
+	case "sysupgrade":
 		st.sysupgrade = nil
 		st.stage2Inspect = nil
-		err = st.savePersistedLocked()
 	}
+	err = st.savePersistedLocked()
 	st.mu.Unlock()
 	if err != nil {
 		st.finishTask(err)
@@ -604,9 +613,6 @@ func (s *Server) verifyAndStoreImage(w http.ResponseWriter, en bool, kind, path,
 		}
 		s.State.mu.Lock()
 		s.State.initramfs = rep
-		if s.State.stage1Preflight != nil && s.State.stage1Preflight.ImageMD5 != rep.MD5 {
-			s.State.stage1Preflight = nil
-		}
 		s.State.mu.Unlock()
 		s.State.Log("ok", "images", fmt.Sprintf(tr(en,
 			"Initramfs verifiziert: %s (%d B, %d LEBs, md5=%s, hashes=%v)",
@@ -660,6 +666,17 @@ func (c stockConnReq) toConfig() stockroot.Config {
 	}
 }
 
+// A read-only readiness check must not inherit the full write timeout.
+func (s *Server) checkRouter(ctx context.Context, client stockroot.Executor) (*stockroot.ProbeReport, error) {
+	checkCtx, cancel := context.WithTimeout(ctx, s.probeTimeout)
+	defer cancel()
+	rep, err := client.Probe(checkCtx)
+	if checkCtx.Err() != nil {
+		return nil, checkCtx.Err()
+	}
+	return rep, err
+}
+
 func (s *Server) recordStockRoot(rep *stockroot.ProbeReport) {
 	s.State.mu.Lock()
 	s.State.stockRoot = rep
@@ -682,7 +699,7 @@ func (s *Server) handleStockProbe(w http.ResponseWriter, r *http.Request) {
 	s.State.broadcastState()
 	client := s.StockFactory(req.toConfig())
 	go func() {
-		rep, pErr := client.Probe(ctx)
+		rep, pErr := s.checkRouter(ctx, client)
 		if pErr != nil {
 			s.State.mu.Lock()
 			s.State.stockRoot = nil
@@ -767,7 +784,7 @@ func (s *Server) handleStockSupportReport(w http.ResponseWriter, r *http.Request
 	s.State.broadcastState()
 	client := s.StockFactory(req.toConfig())
 	go func() {
-		rep, pErr := client.Probe(ctx)
+		rep, pErr := s.checkRouter(ctx, client)
 		if pErr != nil {
 			s.State.Log("error", "support", tr(en, "Router-Prüfung fehlgeschlagen: ", "Router check failed: ")+pErr.Error())
 			s.State.finishTask(pErr)
@@ -813,7 +830,7 @@ func (s *Server) handleBackupAutoStart(w http.ResponseWriter, r *http.Request) {
 	cfg := req.toConfig()
 	client := s.StockFactory(cfg)
 	go func() {
-		rep, pErr := client.Probe(ctx)
+		rep, pErr := s.checkRouter(ctx, client)
 		if pErr != nil {
 			s.State.Log("error", "stockroot", tr(en, "Router-Prüfung fehlgeschlagen: ", "Router check failed: ")+pErr.Error())
 			s.State.finishTask(pErr)
@@ -963,11 +980,26 @@ func (s *Server) handleBackupRelayStart(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	snap := sess.Snapshot()
 	s.State.mu.Lock()
 	s.State.backupDir = dir
-	s.State.backupRelay = sess
+	s.State.backupProgress = nil
+	s.State.backupManifest = nil
+	if snap.Done {
+		s.State.backupManifest = sess.Manifest
+	} else {
+		s.State.backupRelay = sess
+	}
 	s.State.savePersistedLocked()
 	s.State.mu.Unlock()
+	if snap.Done {
+		s.State.Log("ok", "backup", tr(en,
+			"Alle 20 Partitionen sind vorhanden und geprüft. Keine Übertragung erforderlich.",
+			"All 20 partitions are present and verified. No transfer is needed."))
+		s.State.broadcastState()
+		writeJSON(w, http.StatusOK, snap)
+		return
+	}
 	s.State.Log("info", "backup", tr(en,
 		"LAN-Backup-Relay gestartet. Befehl auf der Stock-Root-Shell ausführen: ",
 		"LAN backup relay started. Run this command in the stock root shell: ")+sess.ShellCmd)
@@ -1132,6 +1164,7 @@ func (s *Server) handleBackupVerifyExisting(w http.ResponseWriter, r *http.Reque
 // --- Step 3: Stage-1 Handlers ---
 
 type stage1StartReq struct {
+	ImageSHA256   string `json:"image_sha256"`
 	DeviceID      string `json:"device_id"`
 	Mode          string `json:"mode"` // preflight | execute
 	LocalIP       string `json:"local_ip"`
@@ -1148,13 +1181,18 @@ func (s *Server) checkStage1Gate(en bool, mode, selected string, confirmed bool)
 }
 
 // Reserve the attempt and revoke stale permissions before exposing a command or starting I/O.
-func (s *Server) beginStage1(en bool, mode, selected string, confirmed bool, via string) (*fit.InitramfsReport, context.Context, uint64, error) {
+func (s *Server) beginStage1(en bool, mode, selected, imageSHA256 string, confirmed bool, via string) (*fit.InitramfsReport, context.Context, uint64, error) {
 	st := s.State
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	image, err := s.checkStage1GateLocked(en, mode, selected, confirmed)
 	if err != nil {
 		return nil, nil, 0, err
+	}
+	if mode == stage1.ModeExecute && (imageSHA256 == "" || imageSHA256 != image.SHA256) {
+		return nil, nil, 0, errors.New(tr(en,
+			"Bitte das ausgewählte Initramfs erneut prüfen und bestätigen.",
+			"Please verify and confirm the current initramfs selection again."))
 	}
 	if st.busy || (st.stage1Relay != nil && !st.stage1Relay.Snapshot().Done) {
 		return nil, nil, 0, errors.New("another operation is in progress")
@@ -1168,7 +1206,8 @@ func (s *Server) beginStage1(en bool, mode, selected string, confirmed bool, via
 	if err := st.savePersistedLocked(); err != nil {
 		return nil, nil, 0, fmt.Errorf("cannot save Stage 1 state: %w", err)
 	}
-	ctx, err := st.startTaskLocked("Stage 1 "+mode+" via "+via, mode == stage1.ModePreflight)
+	// Only the automatic execution path has a separate read-only probe.
+	ctx, err := st.startTaskLocked("Stage 1 "+mode+" via "+via, mode == stage1.ModePreflight || via == "chkSvr")
 	return image, ctx, st.stage1Attempt, err
 }
 
@@ -1253,7 +1292,8 @@ func (s *Server) recordStage1Attempt(res *stage1.Result, attempt uint64) {
 }
 
 type stage1AutoReq struct {
-	DeviceID string `json:"device_id"`
+	ImageSHA256 string `json:"image_sha256"`
+	DeviceID    string `json:"device_id"`
 	stockConnReq
 	Mode          string `json:"mode"`
 	Confirm       bool   `json:"confirm"`
@@ -1270,7 +1310,7 @@ func (s *Server) handleStage1AutoRun(w http.ResponseWriter, r *http.Request) {
 	if req.Mode == "" {
 		req.Mode = stage1.ModePreflight
 	}
-	image, ctx, _, err := s.beginStage1(en, req.Mode, req.DeviceID, req.Confirm || req.ConfirmNoUART, "chkSvr")
+	image, ctx, _, err := s.beginStage1(en, req.Mode, req.DeviceID, req.ImageSHA256, req.Confirm || req.ConfirmNoUART, "chkSvr")
 	if err != nil {
 		writeJSONError(w, http.StatusPreconditionFailed, err.Error())
 		return
@@ -1279,7 +1319,7 @@ func (s *Server) handleStage1AutoRun(w http.ResponseWriter, r *http.Request) {
 	cfg := req.toConfig()
 	client := s.StockFactory(cfg)
 	go func() {
-		rep, pErr := client.Probe(ctx)
+		rep, pErr := s.checkRouter(ctx, client)
 		if pErr != nil {
 			s.State.Log("error", "stockroot", tr(en, "Router-Prüfung fehlgeschlagen: ", "Router check failed: ")+pErr.Error())
 			s.State.finishTask(pErr)
@@ -1295,6 +1335,12 @@ func (s *Server) handleStage1AutoRun(w http.ResponseWriter, r *http.Request) {
 				"Ungetestete Firmware %q; exakte MTD-, UBI- und Stock-FIT-Prüfungen bleiben aktiv.",
 				"Untested firmware %q; exact MTD, UBI, and stock FIT checks remain enforced.",
 			), rep.Firmware))
+		}
+		if req.Mode == stage1.ModeExecute {
+			if err := s.State.protectWrite(ctx); err != nil {
+				s.State.finishTask(err)
+				return
+			}
 		}
 		res, runErr := stage1.RunRelay(ctx, client, cfg.LocalIP, cfg.RouterIP, req.Mode, image.Path, image.MD5,
 			func(line string) {
@@ -1435,7 +1481,7 @@ func (s *Server) handleStage1RelayStart(w http.ResponseWriter, r *http.Request) 
 	if req.Mode == "" {
 		req.Mode = stage1.ModePreflight
 	}
-	image, _, attempt, err := s.beginStage1(en, req.Mode, req.DeviceID, req.Confirm || req.ConfirmNoUART, "relay")
+	image, _, attempt, err := s.beginStage1(en, req.Mode, req.DeviceID, req.ImageSHA256, req.Confirm || req.ConfirmNoUART, "relay")
 	if err != nil {
 		writeJSONError(w, http.StatusPreconditionFailed, err.Error())
 		return
@@ -1515,7 +1561,8 @@ func (s *Server) handleStage1RelayStop(w http.ResponseWriter, r *http.Request) {
 }
 
 type stage1SSHReq struct {
-	DeviceID string `json:"device_id"`
+	ImageSHA256 string `json:"image_sha256"`
+	DeviceID    string `json:"device_id"`
 	sshConnReq
 	Mode          string `json:"mode"`
 	Confirm       bool   `json:"confirm"`
@@ -1532,7 +1579,7 @@ func (s *Server) handleStage1SSHRun(w http.ResponseWriter, r *http.Request) {
 	if req.Mode == "" {
 		req.Mode = stage1.ModePreflight
 	}
-	image, ctx, _, err := s.beginStage1(en, req.Mode, req.DeviceID, req.Confirm || req.ConfirmNoUART, "SSH")
+	image, ctx, _, err := s.beginStage1(en, req.Mode, req.DeviceID, req.ImageSHA256, req.Confirm || req.ConfirmNoUART, "SSH")
 	if err != nil {
 		writeJSONError(w, http.StatusPreconditionFailed, err.Error())
 		return

@@ -85,6 +85,7 @@ type persistedState struct {
 	Stage1RebootPending bool                        `json:"stage1_reboot_pending,omitempty"`
 	Version             int                         `json:"version"`
 	InitramfsPath       string                      `json:"initramfs_path,omitempty"`
+	InitramfsSHA256     string                      `json:"initramfs_sha256,omitempty"`
 	SysupgradeSHA256    string                      `json:"sysupgrade_sha256,omitempty"`
 	SysupgradePath      string                      `json:"sysupgrade_path,omitempty"`
 	BackupDir           string                      `json:"backup_dir,omitempty"`
@@ -204,8 +205,8 @@ func (s *AppState) loadPersisted() {
 			s.backupManifest = m
 		}
 	}
-	if p.InitramfsPath != "" {
-		if rep, err := fit.VerifyInitramfs(p.InitramfsPath, false); err == nil {
+	if p.InitramfsPath != "" && p.InitramfsSHA256 != "" {
+		if rep, err := fit.VerifyInitramfs(p.InitramfsPath, false); err == nil && p.InitramfsSHA256 == rep.SHA256 {
 			s.initramfs = rep
 		}
 	}
@@ -221,7 +222,7 @@ func (s *AppState) loadPersisted() {
 	}
 	if p.Stage1Execute != nil && (p.Version == workspaceVersion || p.Stage1Execute.DoNotReboot) {
 		s.stage1Execute = p.Stage1Execute
-		s.stage1RebootPending = p.Version == workspaceVersion && p.Stage1RebootPending && p.Stage2Result == nil
+		s.stage1RebootPending = p.Version == workspaceVersion && p.Stage1RebootPending && p.Stage2Result == nil && s.initramfs != nil
 	}
 	if p.Stage2Result != nil {
 		s.stage2Result = p.Stage2Result
@@ -255,6 +256,7 @@ func (s *AppState) savePersistedLocked() error {
 	}
 	if s.initramfs != nil {
 		p.InitramfsPath = s.initramfs.Path
+		p.InitramfsSHA256 = s.initramfs.SHA256
 	}
 	if s.sysupgrade != nil {
 		p.SysupgradePath = s.sysupgrade.Path
@@ -482,6 +484,20 @@ func (s *AppState) updateProgress(cur, total int64, label string) {
 	s.broadcastState()
 }
 
+// The UI must either accept a cancellation before writing or protect the
+// write. Serialize this transition with CancelTask, including cancel().
+func (s *AppState) protectWrite(ctx context.Context) error {
+	s.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	s.canCancel = false
+	s.mu.Unlock()
+	s.broadcastState()
+	return nil
+}
+
 // CancelTask cancels the currently running task if cancellable.
 func (s *AppState) CancelTask() error {
 	s.mu.Lock()
@@ -494,13 +510,11 @@ func (s *AppState) CancelTask() error {
 		s.mu.Unlock()
 		return fmt.Errorf("critical flash operation cannot be canceled: %s", task)
 	}
-	cancel := s.cancelFn
 	task := s.activeTask
-	s.mu.Unlock()
-
-	if cancel != nil {
-		cancel()
+	if s.cancelFn != nil {
+		s.cancelFn()
 	}
+	s.mu.Unlock()
 	s.Log("warn", "system", "Cancellation requested for: "+task)
 	return nil
 }

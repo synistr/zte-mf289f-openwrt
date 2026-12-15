@@ -324,7 +324,7 @@ func (w *wizardApp) probeStock(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	rep, err := client.Probe(ctx)
+	rep, err := w.opts.stock.checkRouter(ctx, client)
 	if err != nil {
 		return err
 	}
@@ -810,7 +810,7 @@ func (w *wizardApp) runStage2(ctx context.Context, sysRep *fit.SysupgradeReport,
 			w.log("stage2", w.tr("WARNUNG: ", "WARNING: ")+warn)
 		}
 		if !inspect.ReadyForStage2 {
-			msg := strings.Join(inspect.Errors, "; ")
+			msg := stage2BlockReason(w.lang, inspect)
 			w.log("stage2", w.tr("Router ist nicht bereit für Stage 2: ", "Router is not ready for Stage 2: ")+msg)
 			fmt.Fprintf(w.stdout, w.tr("Zum späteren Fortsetzen: %s\n", "To resume later: %s\n"), resumeCmd)
 			retry, rerr := w.confirmDefaultYes(w.tr("initramfs-Prüfung erneut versuchen?", "Retry initramfs inspection?"))

@@ -41,10 +41,10 @@ fixture_update() {
  fi
  cat "$2" > dev/ubi0_0
 }
-fixture_sync() { echo sync >> trace; [ "$CASE" != sync_error ]; }
+sync() { echo sync >> trace; [ "$CASE" != sync_error ]; }
 `
 	script := strings.NewReplacer("/dev/ubi", "./dev/ubi", "/proc/", "./proc/", "/sys/", "./sys/", "/tmp", "./tmp",
-		"ubiupdatevol", "fixture_update", "ubirsvol", "fixture_resize", "ubinfo", "fixture_info", "sync", "fixture_sync").Replace(string(EmbeddedStage1Script))
+		"ubiupdatevol", "fixture_update", "ubirsvol", "fixture_resize", "ubinfo", "fixture_info").Replace(string(EmbeddedStage1Script))
 	stock := append([]byte{0xd0, 0x0d, 0xfe, 0xed}, make([]byte, 34*126976-4)...)
 	image := append([]byte{0xd0, 0x0d, 0xfe, 0xed}, bytes.Repeat([]byte{1}, 7529680-4)...)
 	digest := fmt.Sprintf("%x", md5.Sum(image))
@@ -118,6 +118,13 @@ fixture_sync() { echo sync >> trace; [ "$CASE" != sync_error ]; }
 					t.Fatal("second run modified the original backup or volume")
 				}
 			case "rollback":
+				if r := ParseResult(ModeExecute, tc.code, digest, out); r.Status != StatusRollbackVerifiedOK || r.DoNotReboot {
+					t.Fatal(r.Summary, out)
+				}
+				run(35)
+				if string(read("trace")) != trace || !bytes.Equal(read("tmp/stock_kernel_backup.bin"), stock) {
+					t.Fatal("retry after rollback did not preserve the RAM backup")
+				}
 				if !strings.Contains(trace, "resize 34\nwrite ./tmp/stock_kernel_backup.bin\nsync\n") || !bytes.Equal(stock, read("dev/ubi0_0")) || !strings.Contains(out, "ROLLBACK_VERIFIED_OK") {
 					t.Fatal(out, trace)
 				}

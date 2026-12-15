@@ -28,10 +28,10 @@ async function start(state) {
   const events = new EventTarget();
   vm.runInNewContext(app, {
     document: { documentElement: {}, getElementById: element, querySelector: () => null, querySelectorAll: () => [] },
-    URLSearchParams, window: { location: { search: "?lang=en" } },
+    FormData, URLSearchParams, window: { location: { search: "?lang=en" } },
     EventSource: class { constructor() { return events; } },
     fetch: async (url, opts) => {
-      if (opts) requests.push([url, JSON.parse(opts.body)]);
+      if (opts) requests.push([url, opts.body instanceof FormData ? opts.body : JSON.parse(opts.body)]);
       return { ok: true, json: async () => ({ device_profiles: profiles, state }) };
     },
   });
@@ -216,4 +216,57 @@ test("post-install writes require a matching boot after an uncertain handoff", a
   assert.equal(element("btnInstallWatchcat").disabled, false);
   assert.match(element("stage2FlashReport").innerHTML, /Board and version match/);
   assert.doesNotMatch(element("stage2FlashReport").innerHTML, /unconfirmed|aborted/i);
+});
+
+test("Stage 1 approval follows the initramfs across all transports", async () => {
+  const snapshot = {
+    initramfs: { device_id: "mf289f", sha256: "first", fit: {} },
+    sysupgrade: { device_id: "mf289f", fit: {} },
+    backup: { device_id: "mf289f", audit: {} },
+    gates: { images_ready: true, backup_ready: true, stage1_preflight_ready: true, stage1_execute_ready: true },
+  };
+  const { element, push, requests } = await start(snapshot);
+  const modes = ["Auto", "Relay", "SSH"];
+  for (const mode of modes) {
+    element("s1" + mode + "ConfirmChk").checked = true;
+    element("btnS1" + mode + "Execute").dispatchEvent(new Event("click"));
+    assert.equal(requests.at(-1)[1].image_sha256, "first");
+  }
+  for (const id of ["openwrtVersionInput", "btnDownloadInitramfs", "btnPathInitramfs", "btnUploadInitramfs"]) {
+    for (const mode of modes) element("s1" + mode + "ConfirmChk").checked = true;
+    element("uploadInitramfsInput").files = ["fixture"];
+    element(id).dispatchEvent(new Event(id === "openwrtVersionInput" ? "change" : "click"));
+    for (const mode of modes) assert.equal(element("s1" + mode + "ConfirmChk").checked, false);
+  }
+  element("s1AutoConfirmChk").checked = true;
+  push({ ...snapshot, initramfs: { ...snapshot.initramfs, sha256: "second" } });
+  assert.equal(element("s1AutoConfirmChk").checked, false);
+  push({ gates: {}, last_error: "HTTP 403" });
+  for (const mode of modes) assert.equal(element("btnS1" + mode + "Execute").disabled, true);
+});
+
+test("clearing or replacing the image keeps an initiated installation visible until boot verification", async () => {
+  const run = { flash_initiated: true, device_id: "mf289f", openwrt_release: "25.12.6", image_md5: "old", message: "Do not unplug power." };
+  const snapshot = { gates: {}, stage2_result: run };
+  const { element, push } = await start(snapshot);
+  for (const img of [undefined, { device_id: "mf289f", md5: "new", fit: {} }]) {
+    push({ ...snapshot, sysupgrade: img });
+    assert.equal(element("stage2FlashReport").classList.contains("hidden"), false);
+    assert.match(element("stage2FlashReport").innerHTML, /Do not unplug power/);
+    assert.equal(element("btnInstallIRQ").disabled, true);
+    assert.equal(element("btnInstallWatchcat").disabled, true);
+  }
+  push({ ...snapshot, post_install: { all_healthy: true, is_permanent: true, device_id: "mf289f", openwrt_release: "25.12.6" } });
+  assert.equal(element("btnInstallIRQ").disabled, false);
+  assert.equal(element("btnInstallWatchcat").disabled, false);
+});
+
+test("only a verified rollback advises rebooting before a retry", async () => {
+  const { element, push } = await start({ gates: {}, stage1_execute: {status:"rollback_verified_ok",exit_code:31} });
+  const result = element("stage1ExecuteReport");
+  assert.match(result.innerHTML, /exit 35/i);
+  assert.match(result.innerHTML, /reboot cleanly.*repeat Step A/);
+  push({ gates: {critical_rollback_hold:true}, stage1_execute: {status:"critical_rollback_failed",exit_code:32} });
+  assert.doesNotMatch(result.innerHTML, /reboot cleanly/);
+  assert.equal(element("criticalBanner").classList.contains("hidden"), false);
 });

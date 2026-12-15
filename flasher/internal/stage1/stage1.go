@@ -114,7 +114,7 @@ func ExitCodeExplanation(rc int) string {
 	case 30:
 		return "UBI update in progress or volume update status unavailable. Inspect UBI before continuing."
 	case 31:
-		return "Stage 1 write verification failed; automatic RAM rollback restored the original kernel allocation and bytes, verified the untouched stock rootfs, and completed sync. Your router is safely back on stock firmware."
+		return "Rollback requires confirmation. Keep the router powered on until the restored kernel, stock rootfs and sync have been verified."
 	case 32:
 		return "CRITICAL: automatic rollback failed! Do NOT reboot or unplug power. Restore the original kernel volume allocation before writing /tmp/stock_kernel_backup.bin, then verify its MD5, UBI state, and sync before rebooting."
 	case 33:
@@ -133,6 +133,7 @@ var (
 	reBadPEBs     = regexp.MustCompile(`bad_pebs=([0-9]+)`)
 	reKernelLEBs  = regexp.MustCompile(`ubi0_0=kernel\(([0-9]+) LEBs\)`)
 	reStockBakMD5 = regexp.MustCompile(`STOCK_BACKUP_MD5=([0-9a-fA-F]{32})`)
+	reRollbackMD5 = regexp.MustCompile(`(?m)^ROLLBACK_VERIFIED_OK: stock kernel allocation and bytes restored \(([0-9a-fA-F]{32})\); untouched ubi_rootfs and sync verified\.`)
 	reStage1MD5   = regexp.MustCompile(`STAGE1_VERIFIED_OK:.*md5=([0-9a-fA-F]{32})`)
 	reHex32       = regexp.MustCompile(`\b([0-9a-fA-F]{32})\b`)
 )
@@ -214,9 +215,17 @@ func ParseResult(mode string, exitCode int, imageMD5, rawOutput string) *Result 
 		res.Status = StatusCriticalUBIState
 		res.DoNotReboot = true
 		res.Summary = ExitCodeExplanation(34)
-	case exitCode == 31 && strings.Contains(rawOutput, "ROLLBACK_VERIFIED_OK"):
+	case exitCode == 31:
+		// A partial log or inconsistent digest must never produce retry guidance.
+		m := reRollbackMD5.FindStringSubmatch(rawOutput)
+		if mode != ModeExecute || m == nil || (res.StockBackupMD5 != "" && !strings.EqualFold(res.StockBackupMD5, m[1])) {
+			res.Status = StatusCriticalUBIState
+			res.DoNotReboot = true
+			res.Summary = ExitCodeExplanation(31)
+			break
+		}
 		res.Status = StatusRollbackVerifiedOK
-		res.Summary = ExitCodeExplanation(31)
+		res.Summary = "Automatic rollback restored the original kernel allocation and bytes. The stock rootfs and sync were verified."
 	case exitCode == 0 && mode == ModePreflight:
 		if res.PreflightLine != "" {
 			res.Status = StatusPreflightOK

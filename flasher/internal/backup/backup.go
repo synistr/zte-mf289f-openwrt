@@ -596,6 +596,7 @@ func StartRelayBackupSession(localIP, routerIP, dir string, onProgress func(Prog
 }
 
 // StartRelayBackupSessionForProfile starts a relay constrained to one exact device layout.
+// A complete, audited local backup returns a finished session without a listener.
 func StartRelayBackupSessionForProfile(localIP, routerIP, dir, profileID string, onProgress func(Progress), onLog func(string)) (*RelayBackupSession, error) {
 	profile, ok := device.ByID(profileID)
 	if !ok {
@@ -608,15 +609,9 @@ func StartRelayBackupSessionForProfile(localIP, routerIP, dir, profileID string,
 	if err != nil {
 		return nil, err
 	}
-	relay, err := transport.NewLANRelayServer(localIP, routerIP)
-	if err != nil {
-		return nil, err
-	}
-
 	s := &RelayBackupSession{
 		Dir:        dir,
 		Profile:    profile,
-		Relay:      relay,
 		Manifest:   m,
 		onProgress: onProgress,
 		onLog:      onLog,
@@ -632,6 +627,29 @@ func StartRelayBackupSessionForProfile(localIP, routerIP, dir, profileID string,
 		byFile[spec.File] = spec
 	}
 
+	if len(byFile) == 0 {
+		// prepareBackupDestination checked every file and digest. No upload
+		// will arrive to trigger the final audit, so perform it here.
+		audit, err := fit.AuditBackupDirForProfile(dir, profile)
+		if err != nil {
+			return nil, fmt.Errorf("offline backup audit failed: %w", err)
+		}
+		m.Audit = audit
+		if err := saveManifestAndChecksums(dir, m); err != nil {
+			return nil, err
+		}
+		if !m.Verified {
+			return nil, errors.New("unexpected partition count or size in completed backup")
+		}
+		s.Done = true
+		return s, nil
+	}
+
+	relay, err := transport.NewLANRelayServer(localIP, routerIP)
+	if err != nil {
+		return nil, err
+	}
+	s.Relay = relay
 	uploadBase := relay.RegisterUploadHook("upload/", func(w http.ResponseWriter, r *http.Request) {
 		fileName := filepath.Base(r.URL.Path)
 		spec, ok := byFile[fileName]

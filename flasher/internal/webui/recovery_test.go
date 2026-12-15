@@ -180,13 +180,13 @@ func TestStage1ConsumesPreflightAndClearsPriorSuccess(t *testing.T) {
 			if st.Snapshot().Gates.Stage1ExecuteReady {
 				t.Fatal("preflight was not consumed")
 			}
-			deny := doAuthedJSON(t, srv, "POST", "/api/stage1/ssh/run", map[string]any{"host": "127.0.0.1", "mode": "execute", "confirm": true})
+			deny := doAuthedJSON(t, srv, "POST", "/api/stage1/ssh/run", map[string]any{"host": "127.0.0.1", "mode": "execute", "confirm": true, "image_sha256": st.Snapshot().Initramfs.SHA256})
 			if deny.Code != 412 || fake.runs != 1 {
 				t.Fatal("uninspected second attempt was not rejected")
 			}
 			srv.recordStage1Result(&stage1.Result{Mode: stage1.ModePreflight, Status: stage1.StatusPreflightOK, ImageMD5: sum})
 		}
-		r := doAuthedJSON(t, srv, "POST", "/api/stage1/ssh/run", map[string]any{"host": "127.0.0.1", "mode": "execute", "confirm": true})
+		r := doAuthedJSON(t, srv, "POST", "/api/stage1/ssh/run", map[string]any{"host": "127.0.0.1", "mode": "execute", "confirm": true, "image_sha256": st.Snapshot().Initramfs.SHA256})
 		if r.Code != 202 {
 			t.Fatal(r.Body.String())
 		}
@@ -332,7 +332,7 @@ func TestReloadRequiresMatchingSelectionAndCurrentApproval(t *testing.T) {
 
 	// A workspace predating the separate reboot approval may show the result,
 	// but cannot establish whether a reboot has already been requested.
-	legacy := persistedState{Version: workspaceVersion, InitramfsPath: itbPath, SysupgradePath: sysPath, Stage1Execute: result}
+	legacy := persistedState{Version: workspaceVersion, InitramfsPath: itbPath, InitramfsSHA256: itb.SHA256, SysupgradePath: sysPath, Stage1Execute: result}
 	raw, err := json.Marshal(legacy)
 	if err != nil {
 		t.Fatal(err)

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -165,10 +166,11 @@ func TestStrictBackendSafetyGatesAndUploads(t *testing.T) {
 	st.mu.Unlock()
 
 	rec = doAuthedJSON(t, srv, http.MethodPost, "/api/stage1/relay/start", map[string]any{
-		"mode":      "execute",
-		"local_ip":  "127.0.0.1",
-		"router_ip": "127.0.0.1",
-		"confirm":   false,
+		"mode":         "execute",
+		"image_sha256": st.Snapshot().Initramfs.SHA256,
+		"local_ip":     "127.0.0.1",
+		"router_ip":    "127.0.0.1",
+		"confirm":      false,
 	})
 	if rec.Code != http.StatusPreconditionFailed {
 		t.Fatalf("expected 412 without confirm=true, got %d", rec.Code)
@@ -176,10 +178,11 @@ func TestStrictBackendSafetyGatesAndUploads(t *testing.T) {
 
 	// 5. With confirm=true, Stage 1 execute relay opens cleanly
 	rec = doAuthedJSON(t, srv, http.MethodPost, "/api/stage1/relay/start", map[string]any{
-		"mode":      "execute",
-		"local_ip":  "127.0.0.1",
-		"router_ip": "127.0.0.1",
-		"confirm":   true,
+		"mode":         "execute",
+		"image_sha256": st.Snapshot().Initramfs.SHA256,
+		"local_ip":     "127.0.0.1",
+		"router_ip":    "127.0.0.1",
+		"confirm":      true,
 	})
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "curl -fsSL") {
 		t.Fatalf("expected 200 and curl command on valid Stage 1 execute relay, got %d: %s", rec.Code, rec.Body.String())
@@ -358,20 +361,22 @@ func TestStockRootProbeAndAutomaticStage1API(t *testing.T) {
 	}
 
 	rec = doAuthedJSON(t, srv, http.MethodPost, "/api/stage1/auto/run", map[string]any{
-		"mode":      "execute",
-		"router_ip": "127.0.0.1",
-		"local_ip":  "127.0.0.1",
-		"confirm":   false,
+		"mode":         "execute",
+		"image_sha256": st.Snapshot().Initramfs.SHA256,
+		"router_ip":    "127.0.0.1",
+		"local_ip":     "127.0.0.1",
+		"confirm":      false,
 	})
 	if rec.Code != http.StatusPreconditionFailed {
 		t.Fatalf("expected execute confirmation gate, got %d", rec.Code)
 	}
 	fake.stageOut = "STOCK_BACKUP_MD5=11111111111111111111111111111111\nSTAGE1_VERIFIED_OK: ubi0_0=kernel(60 LEBs) md5=" + snap.Initramfs.MD5 + "\n"
 	rec = doAuthedJSON(t, srv, http.MethodPost, "/api/stage1/auto/run", map[string]any{
-		"mode":      "execute",
-		"router_ip": "127.0.0.1",
-		"local_ip":  "127.0.0.1",
-		"confirm":   true,
+		"mode":         "execute",
+		"image_sha256": st.Snapshot().Initramfs.SHA256,
+		"router_ip":    "127.0.0.1",
+		"local_ip":     "127.0.0.1",
+		"confirm":      true,
 	})
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("automatic execute failed: %d %s", rec.Code, rec.Body.String())
@@ -695,8 +700,12 @@ func TestWebImageSelectionRejectsMismatchedModel(t *testing.T) {
 		t.Fatalf("wrong local image accepted: %s", rec.Body)
 	}
 	b, err := os.ReadFile(saved)
-	if err != nil || !bytes.Equal(b, data) || st.Snapshot().Initramfs.Path != saved {
-		t.Fatal("previous verified upload was lost")
+	if err != nil || !bytes.Equal(b, data) || st.Snapshot().Initramfs != nil {
+		t.Fatal("preserve the verified file but revoke its selection after a failed replacement")
+	}
+	rec = doAuthedJSON(t, srv, http.MethodPost, "/api/images/select-path", map[string]string{"device_id": "mf286d", "kind": "initramfs", "path": saved})
+	if rec.Code != http.StatusOK {
+		t.Fatal(rec.Body.String())
 	}
 	if _, err := srv.checkStage1Gate(true, stage1.ModePreflight, device.MF289F, false); err == nil || !strings.Contains(err.Error(), "mf286d") {
 		t.Fatalf("selected model ignored: %v", err)
@@ -815,5 +824,247 @@ func TestFailedReplacementRevokesStage2Approval(t *testing.T) {
 				t.Fatal("previous file should remain available for explicit selection")
 			}
 		})
+	}
+}
+
+func readyStage1Server(t *testing.T) *Server {
+	t.Helper()
+	st, err := NewAppState(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	srv, err := NewServer(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img := buildTestFIT("ARM OpenWrt Linux-6.12.112", "sha1")
+	for kind, b := range map[string][]byte{"initramfs": img, "sysupgrade": buildTestSysTar(img)} {
+		if r := uploadMultipart(t, srv, "/api/images/upload?kind="+kind, "fixture", b); r.Code != 200 {
+			t.Fatal(r.Body.String())
+		}
+	}
+	st.backupManifest = &backup.Manifest{Verified: true, Audit: &fit.BackupAuditReport{ARTValid: true, MTD17HasUBI: true}}
+	srv.recordStage1Result(stage1.ParseResult(stage1.ModePreflight, 0, st.initramfs.MD5, "PREFLIGHT_OK: device=mf289f"))
+	if !st.Snapshot().Gates.Stage1ExecuteReady {
+		t.Fatal("missing initial approval")
+	}
+	return srv
+}
+
+func TestInitramfsReplacementRevokesApproval(t *testing.T) {
+	download := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+	}))
+	defer download.Close()
+	for _, source := range []string{"download", "upload", "path", "same", "disk-swap", "legacy"} {
+		t.Run(source, func(t *testing.T) {
+			srv := readyStage1Server(t)
+			st := srv.State
+			img := st.Snapshot().Initramfs
+			switch source {
+			case "download":
+				srv.ImagesClient.ReleaseBaseURL = download.URL
+				srv.ImagesClient.HTTPClient = download.Client()
+				rec := doAuthedJSON(t, srv, "POST", "/api/images/download-initramfs", map[string]string{"version": "24.10.8"})
+				if rec.Code != 202 || !strings.Contains(waitIdle(t, st).LastError, "403") {
+					t.Fatal("expected 403")
+				}
+			case "upload":
+				if r := uploadMultipart(t, srv, "/api/images/upload?kind=initramfs", "fixture", []byte("truncated")); r.Code != 400 {
+					t.Fatal(r.Code)
+				}
+			case "path", "same":
+				path, want := img.Path, 200
+				if source == "path" {
+					path += ".missing"
+					want = 400
+				}
+				if r := doAuthedJSON(t, srv, "POST", "/api/images/select-path", map[string]string{"kind": "initramfs", "path": path}); r.Code != want {
+					t.Fatal(r.Code)
+				}
+			case "disk-swap":
+				if err := os.WriteFile(img.Path, buildTestFIT("ARM OpenWrt Linux-6.6.144", "sha1"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := fit.VerifyInitramfs(img.Path, false); err != nil {
+					t.Fatal(err)
+				}
+			case "legacy":
+				raw, err := json.Marshal(persistedState{Version: workspaceVersion, InitramfsPath: img.Path, Stage1Preflight: st.Snapshot().Stage1Preflight})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(st.workspaceDir, "workspace-state.json"), raw, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if source != "disk-swap" && source != "legacy" {
+				if after := st.Snapshot(); after.Gates.Stage1ExecuteReady || after.Stage1Preflight != nil || (after.Initramfs != nil) != (source == "same") {
+					t.Fatal("old preflight survived replacement")
+				}
+				if _, err := os.Stat(img.Path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reopened, err := NewAppState(st.workspaceDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reopened.Close()
+			if got := reopened.Snapshot(); got.Stage1Preflight != nil || (got.Initramfs != nil) != (source == "same") {
+				t.Fatal("unexpected persisted selection or approval")
+			}
+		})
+	}
+}
+
+func TestStage1RequiresImageConfirmation(t *testing.T) {
+	srv := readyStage1Server(t)
+	for _, path := range []string{"auto/run", "ssh/run", "relay/start"} {
+		for _, digest := range []string{"", strings.Repeat("0", 64)} {
+			r := doAuthedJSON(t, srv, "POST", "/api/stage1/"+path, map[string]any{"mode": "execute", "confirm": true, "image_sha256": digest})
+			if r.Code != 412 || !srv.State.Snapshot().Gates.Stage1ExecuteReady {
+				t.Fatalf("stale confirmation for %s: %d", path, r.Code)
+			}
+		}
+	}
+}
+
+func TestReplacementPreservesRollbackHold(t *testing.T) {
+	srv := readyStage1Server(t)
+	img := srv.State.Snapshot().Initramfs
+	srv.recordStage1Result(stage1.ParseResult(stage1.ModeExecute, 32, img.MD5, "CRITICAL: ROLLBACK FAILED"))
+	if r := uploadMultipart(t, srv, "/api/images/upload?kind=initramfs", "fixture", []byte("truncated")); r.Code != 400 {
+		t.Fatal(r.Code)
+	}
+	st, err := NewAppState(srv.State.workspaceDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if g := st.Snapshot().Gates; !g.CriticalRollbackHold || g.Stage1RebootReady || g.Stage1ExecuteReady {
+		t.Fatalf("lost hold: %+v", g)
+	}
+}
+
+func TestReselectingInitramfsCannotRestoreRebootPermission(t *testing.T) {
+	srv := readyStage1Server(t)
+	a := srv.State.Snapshot().Initramfs
+	srv.recordStage1Result(stage1.ParseResult(stage1.ModeExecute, 0, a.MD5, "STAGE1_VERIFIED_OK: md5="+a.MD5))
+	if !srv.State.Snapshot().Gates.Stage1RebootReady {
+		t.Fatal("expected unused reboot approval for A")
+	}
+	if r := uploadMultipart(t, srv, "/api/images/upload?kind=initramfs", "B.itb", buildTestFIT("ARM OpenWrt Linux-6.6.144", "sha1")); r.Code != 200 {
+		t.Fatal(r.Body.String())
+	}
+	if r := doAuthedJSON(t, srv, "POST", "/api/images/select-path", map[string]string{"kind": "initramfs", "path": a.Path}); r.Code != 200 {
+		t.Fatal(r.Body.String())
+	}
+	st, err := NewAppState(srv.State.workspaceDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	for _, s := range []*AppState{srv.State, st} {
+		if g := s.Snapshot().Gates; !g.Stage1Complete || g.Stage1RebootReady {
+			t.Fatalf("keep the result without a reboot permission: %+v", g)
+		}
+	}
+}
+
+type waitingProbe struct {
+	*fakeStockExec
+	started chan struct{}
+}
+
+func (p *waitingProbe) Probe(ctx context.Context) (*stockroot.ProbeReport, error) {
+	close(p.started)
+	<-ctx.Done()
+	// Even a late success must not start a write after cancellation.
+	return p.fakeStockExec.Probe(ctx)
+}
+
+func TestStage1ReadOnlyProbeStopsBeforeWrite(t *testing.T) {
+	for _, name := range []string{"cancel", "timeout"} {
+		t.Run(name, func(t *testing.T) {
+			srv := readyStage1Server(t)
+			probe := &waitingProbe{&fakeStockExec{}, make(chan struct{})}
+			srv.StockFactory = func(stockroot.Config) stockroot.Executor { return probe }
+			if name == "timeout" {
+				srv.probeTimeout = 25 * time.Millisecond
+			}
+			r := doAuthedJSON(t, srv, "POST", "/api/stage1/auto/run", map[string]any{"mode": "execute", "confirm": true, "image_sha256": srv.State.Snapshot().Initramfs.SHA256})
+			if r.Code != 202 {
+				t.Fatal(r.Body.String())
+			}
+			select {
+			case <-probe.started:
+			case <-time.After(time.Second):
+				t.Fatal("probe not reached")
+			}
+			want := context.DeadlineExceeded
+			if name == "cancel" {
+				if !srv.State.Snapshot().CanCancel || doAuthedJSON(t, srv, "POST", "/api/task/cancel", nil).Code != 200 {
+					t.Fatal("read-only probe not cancellable")
+				}
+				want = context.Canceled
+			}
+			snap := waitIdle(t, srv.State)
+			if !strings.Contains(snap.LastError, want.Error()) || len(probe.runs) > 0 || snap.Gates.Stage1RebootReady {
+				t.Fatalf("unexpected result: %v, runs=%d", snap.LastError, len(probe.runs))
+			}
+		})
+	}
+}
+
+func TestWriteProtectionAndCancelAreMutuallyExclusive(t *testing.T) {
+	st := readyStage1Server(t).State
+	ctx, err := st.startTask("probe", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.CancelTask() != nil || st.protectWrite(ctx) != context.Canceled {
+		t.Fatal("canceled task allowed to write")
+	}
+	st.finishTask(nil)
+	ctx, err = st.startTask("probe", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.protectWrite(ctx) != nil || st.CancelTask() == nil || ctx.Err() != nil {
+		t.Fatal("cancel interrupted a protected write")
+	}
+	st.finishTask(nil)
+}
+
+func TestManualBackupAlreadyComplete(t *testing.T) {
+	srv := readyStage1Server(t)
+	dir := t.TempDir()
+	// Sparse fixtures avoid shipping or copying any actual device data.
+	for _, spec := range backup.MF289FPartitions {
+		p := filepath.Join(dir, spec.File)
+		var header []byte
+		if spec.MTD == "mtd17" {
+			header = []byte("UBI#")
+		}
+		if err := os.WriteFile(p, header, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Truncate(p, spec.ExpectedSize); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := backup.VerifyExistingBackupDirForProfile(dir, device.MF289F); err != nil {
+		t.Fatal(err)
+	}
+	rec := doAuthedJSON(t, srv, "POST", "/api/backup/relay/start", map[string]string{"dir": dir, "device_id": device.MF289F, "local_ip": "127.0.0.1", "router_ip": "127.0.0.1"})
+	var reply backup.RelayBackupSnapshot
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &reply) != nil || !reply.Done || reply.VerifiedCount != 20 || reply.Audit == nil || reply.ShellCmd != "" || reply.ScriptURL != "" {
+		t.Fatalf("expected completed backup without transfer, got HTTP %d: %+v", rec.Code, reply)
+	}
+	snap := srv.State.Snapshot()
+	if snap.BackupDir != dir || snap.BackupRelay != nil || !snap.Gates.BackupReady || len(snap.Backup.Partitions) != 20 {
+		t.Fatal("verified backup not adopted")
 	}
 }
