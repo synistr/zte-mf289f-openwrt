@@ -20,7 +20,7 @@ Ein Häkchen steht für eine erfolgreiche OpenWrt-Installation auf der jeweilige
 | **MF289F Ver.A(T1)** | 📋 **[Bericht einreichen][device-report]** | Bei der Backup-Prüfung unterscheidet der Flasher [T1 und T2](guides/01-hardware-mtd-and-backup.md). Die vollständige Installation haben wir nur auf T2 getestet. |
 | **Andere regionale MF289F-Versionen** | 📋 **[Bericht einreichen][device-report]** | Wir vergleichen die Partitionstabelle mit der von Vodafone DE B08. |
 | **MF289D, MF297D, MF287 Pro, MF286C, MF282+** | 📋 **[Bericht einreichen][device-report]** | Für diese Modelle gibt es noch kein Installationsprofil. Ein rein lesender Gerätebericht hilft uns, Firmware und Partitionstabelle zu prüfen. |
-| **MF287+, MF286R, MF286A und MF286** | ⚠️ **Nicht unterstützt** | Die geprüfte Firmware unterstützt die Versionsabfrage. Ihr fehlt aber die Funktion, mit der der Flasher die Installation startet. |
+| **MF287+, MF286R, MF286A und MF286** | ⚠️ **Nicht unterstützt** | Die geprüfte Firmware unterstützt die Versionsabfrage. Ihr fehlt jedoch die Methode, die der Flasher für den Root-Zugriff verwendet. |
 
 [device-report]: https://github.com/synistr/zte-mf289f-openwrt/issues/new?template=compatibility_report.yml
 

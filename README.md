@@ -20,7 +20,7 @@ A check mark means OpenWrt was successfully installed on that variant. If your m
 | **MF289F Ver.A(T1)** | 📋 **[Submit report][device-report]** | The flasher distinguishes [T1 and T2](guides/01-hardware-mtd-and-backup.md) when it checks the backup. We’ve only tested the full installation on T2. |
 | **Other regional MF289F builds** | 📋 **[Submit report][device-report]** | We compare the partition layout with Vodafone DE B08. |
 | **MF289D, MF297D, MF287 Pro, MF286C, MF282+** | 📋 **[Submit report][device-report]** | These models have no installation profile yet. A read-only report helps us assess the firmware and partition layout. |
-| **MF287+, MF286R, MF286A and MF286** | ⚠️ **Unsupported** | The firmware we checked supports version queries but lacks the function the flasher uses to start installation. |
+| **MF287+, MF286R, MF286A and MF286** | ⚠️ **Unsupported** | The firmware we checked supports version queries but lacks the root access method used by the flasher. |
 
 [device-report]: https://github.com/synistr/zte-mf289f-openwrt/issues/new?template=compatibility_report.yml
 
