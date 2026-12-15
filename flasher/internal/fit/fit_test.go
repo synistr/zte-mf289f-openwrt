@@ -496,6 +496,8 @@ func TestSyntheticSysupgrade(t *testing.T) {
 	}
 
 	altPackages := []string{
+		"ca-bundle", "kmod-leds-gpio", "kmod-nft-offload", "libgcc1", "libustream-mbedtls20201210", "ppp",
+		"ppp-mod-pppoe", "uboot-envtools", "urandom-seed", "urngd", "wifi-scripts", "opkg",
 		"base-files", "busybox", "kernel", "libc", "logd", "netifd",
 		"dnsmasq-full", "dropbear", "firewall4", "fstools", "mtd",
 		"procd", "procd-ujail", "ubus", "ubusd", "uci", "uclient-fetch",
@@ -685,5 +687,62 @@ func TestAuditMF286DBackupRoles(t *testing.T) {
 		if strings.Contains(warning, "Vodafone DE") {
 			t.Fatalf("MF286D audit must not require VDFDE_CPE: %v", rep.Warnings)
 		}
+	}
+}
+
+func TestRootFilesystemMustContainWorkingComponents(t *testing.T) {
+	kernel := buildSyntheticFIT(ExpectedDefaultConfig, uint32(ExpectedLoadEntry), uint32(ExpectedLoadEntry), "sha1", false)
+	for _, tc := range []struct{ name, file, change, want string }{
+		{"missing package", "usr/lib/opkg/info/ca-bundle.list", "remove", "ca-bundle"},
+		{"missing package manager", "usr/lib/opkg/info/opkg.list", "remove", "opkg"},
+		{"empty program", "usr/sbin/dnsmasq", "empty", "usr/sbin/dnsmasq"},
+		{"non executable", "sbin/netifd", "mode", "sbin/netifd"},
+		{"invalid program", "usr/sbin/dropbear", "invalid", "usr/sbin/dropbear"},
+		{"wrong board", "etc/board.d/02_network", "invalid", "02_network"},
+		{"missing wifi firmware", "lib/firmware/ath10k/QCA9984/hw1.0/firmware-5.bin", "remove", "QCA9984"},
+		{"missing usb driver", "lib/modules/6.6.144/dwc3-qcom.ko", "remove", "dwc3-qcom"},
+		{"missing service link", "etc/rc.d/S19network", "remove", "startup link"},
+		{"wrong service link", "etc/rc.d/S19dropbear", "relink", "does not point"},
+		{"missing shell", "bin/sh", "remove", "bin/sh"},
+		{"wrong target", "etc/openwrt_release", "target", "ipq40xx/generic"},
+		{"wrong package manager", "etc/openwrt_release", "manager", "package metadata"},
+		{"wrong module tree", "lib/modules/6.6.144", "move", "lib/modules/6.6.144"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := testdata.BuildTestRoot("zte_mf289f", nil, "24.10.8", "", "6.6.144", func(dir string) {
+				name := filepath.Join(dir, tc.file)
+				var err error
+				switch tc.change {
+				case "remove":
+					err = os.Remove(name)
+				case "empty":
+					err = os.Truncate(name, 0)
+				case "invalid":
+					err = os.WriteFile(name, []byte("placeholder"), 0755)
+				case "mode":
+					err = os.Chmod(name, 0644)
+				case "move":
+					err = os.Rename(name, name+"-other")
+				case "relink":
+					if err = os.Remove(name); err == nil {
+						err = os.Symlink("../init.d/network", name)
+					}
+				case "target":
+					err = os.WriteFile(name, []byte("DISTRIB_RELEASE='24.10.8'\nDISTRIB_TARGET='x86/64'\n"), 0644)
+				case "manager":
+					err = os.WriteFile(name, []byte("DISTRIB_RELEASE='25.12.6'\nDISTRIB_TARGET='ipq40xx/generic'\n"), 0644)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			})
+			path := filepath.Join(t.TempDir(), "custom.bin")
+			if err := os.WriteFile(path, testdata.BuildSysupgradeWithRoot("zte_mf289f", kernel, root), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if rep, err := VerifySysupgrade(path); rep != nil || err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("wanted rejection for %q, got %v", tc.want, err)
+			}
+		})
 	}
 }

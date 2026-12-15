@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/device"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/fit"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/testdata"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/tuning"
@@ -111,7 +112,7 @@ func TestASUSelectionInstalledAllowsOnlyKnown24Aliases(t *testing.T) {
 }
 
 func TestASURejectsPackageRemovalTokens(t *testing.T) {
-	profiles := `{"default_packages":["base-files"],"profiles":{"zte_mf289f":{"device_packages":["uqmi"]}}}`
+	profiles := `{"version_number":"25.12.6","target":"ipq40xx/generic","default_packages":["base-files"],"profiles":{"zte_mf289f":{"device_packages":["uqmi"]}}}`
 	profilesSHA := sha256.Sum256([]byte(profiles))
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/profiles.json" {
@@ -280,7 +281,7 @@ func TestBuildCustomSysupgradeASU(t *testing.T) {
 
 	const reqHash = "abc123def4567890"
 	const imgName = "openwrt-25.12.6-custom-ipq40xx-generic-zte_mf289f-squashfs-sysupgrade.bin"
-	profiles := `{"default_packages":["base-files","dropbear","netifd"],"profiles":{"zte_mf289f":{"device_packages":["uqmi","ath10k-firmware-qca9984-ct"]}}}`
+	profiles := `{"version_number":"25.12.6","target":"ipq40xx/generic","default_packages":["base-files","dropbear","netifd"],"profiles":{"zte_mf289f":{"device_packages":["uqmi","ath10k-firmware-qca9984-ct"]}}}`
 	profilesSHA := sha256.Sum256([]byte(profiles))
 
 	var polls atomic.Int32
@@ -390,6 +391,13 @@ func TestBuildCustomSysupgradeASU(t *testing.T) {
 	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
 		t.Fatal("unverified download retained after rejecting defaults")
 	}
+	// The base system is valid but a caller-selected package is missing.
+	if _, err := client.BuildCustomSysupgradeASU(t.Context(), dir, wifi, []string{"extra-required"}, nil, nil); err == nil || !strings.Contains(err.Error(), "extra-required") {
+		t.Fatalf("accepted omitted requested package or got unexpected error: %v", err)
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+		t.Fatal("incomplete ASU download was retained")
+	}
 	invalidManifestSHA.Store(true)
 	if _, err := client.BuildCustomSysupgradeASU(
 		context.Background(), t.TempDir(), wifi, nil, nil, nil,
@@ -460,7 +468,7 @@ func TestBuildMatchesSquashFSReleaseAndDefaults(t *testing.T) {
 		{"exact", "25.12.6", "requested\n", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root := testdata.BuildASURootFS("zte_mf289f", AddedPackages(), tc.release, tc.actual)
+			root := testdata.BuildTestRoot("zte_mf289f", AddedPackages(), tc.release, tc.actual, "6.12.112", nil)
 			path := filepath.Join(t.TempDir(), "custom.bin")
 			if err := os.WriteFile(path, buildValidTestSysupgradeTar(kernel, root), 0600); err != nil {
 				t.Fatal(err)
@@ -468,6 +476,131 @@ func TestBuildMatchesSquashFSReleaseAndDefaults(t *testing.T) {
 			_, err := fit.VerifySysupgradeForBuild(path, "mf289f", "25.12.6", "requested\n")
 			if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
 				t.Fatalf("expected %q, got %v", tc.wantErr, err)
+			}
+		})
+	}
+}
+
+// A successful ASU response, matching digest and valid FIT are insufficient.
+// Exercise both release families and both profiles, including cached HTTP 200 builds.
+func TestASURejectsIncompleteImageWithCorrectChecksum(t *testing.T) {
+	for _, p := range device.Profiles() {
+		for _, version := range []string{"24.10.8", "25.12.6"} {
+			t.Run(p.ID+"/"+version, func(t *testing.T) {
+				wifi := WifiDefaultsConfig{WPA2Key: "Synthetic-Test-Only!"}
+				defaults, err := RenderFirstBootDefaults(DefaultsForDevice(wifi, p.ID))
+				if err != nil {
+					t.Fatal(err)
+				}
+				kernelVer, pkgDir := "6.12.112", "lib/apk/packages"
+				if version == "24.10.8" {
+					kernelVer, pkgDir = "6.6.144", "usr/lib/opkg/info"
+				}
+				kernel := testdata.BuildFIT(p.OpenWrtProfile, p.FITCompatible, p.Model, "ARM OpenWrt Linux-"+kernelVer, "sha1", false)
+				root := testdata.BuildTestRoot(p.OpenWrtProfile, AddedPackages(), version, defaults, kernelVer, func(dir string) {
+					for _, pkg := range []string{"dropbear", "dnsmasq", "kmod-ath10k-ct", "kmod-usb-dwc3-qcom"} {
+						if err := os.Remove(filepath.Join(dir, pkgDir, pkg+".list")); err != nil {
+							t.Fatal(err)
+						}
+					}
+				})
+				body := testdata.BuildSysupgradeWithRoot(p.OpenWrtProfile, kernel, root)
+				profiles := fmt.Sprintf(`{"version_number":%q,"target":"ipq40xx/generic","default_packages":["base-files","dropbear","dnsmasq"],"profiles":{%q:{"device_packages":["uqmi"]}}}`, version, p.OpenWrtProfile)
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/profiles.json":
+						_, _ = io.WriteString(w, profiles)
+					case "/sha256sums":
+						_, _ = fmt.Fprintf(w, "%x *profiles.json\n", sha256.Sum256([]byte(profiles)))
+					case "/api/v1/build":
+						var req struct {
+							Profile  string
+							Version  string
+							Diff     *bool `json:"diff_packages"`
+							Packages []string
+						}
+						if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Profile != p.OpenWrtProfile || req.Version != version || req.Diff == nil || *req.Diff || !slices.Equal(req.Packages, AddedPackages()) {
+							t.Error("expected explicit additive ASU request with the selected release and profile")
+						}
+						_ = json.NewEncoder(w).Encode(asuBuildResponse{
+							RequestHash: "local", ImageBuilderStatus: "done", VersionNumber: version, Target: TargetPlatform,
+							Images: []asuImageEntry{{Filesystem: "squashfs", Type: "sysupgrade", Name: "test.bin", SHA256: fmt.Sprintf("%x", sha256.Sum256(body))}},
+						})
+					case "/store/local/test.bin":
+						_, _ = w.Write(body)
+					default:
+						http.NotFound(w, r)
+					}
+				}))
+				defer srv.Close()
+				c := &Client{HTTPClient: srv.Client(), ReleaseBaseURL: srv.URL, ASUBaseURL: srv.URL}
+				dst := t.TempDir()
+				rep, err := c.BuildCustomSysupgradeASUForDeviceVersion(t.Context(), version, p.ID, dst, wifi, nil, nil, nil)
+				if rep != nil || err == nil || !strings.Contains(err.Error(), "missing required packages") || !strings.Contains(err.Error(), "dropbear") || !strings.Contains(err.Error(), "dnsmasq") {
+					t.Fatalf("expected refusal of incomplete download, got %v", err)
+				}
+				if files, e := os.ReadDir(dst); e != nil || len(files) != 0 {
+					t.Fatal("failed download must not remain available for installation")
+				}
+			})
+		}
+	}
+}
+
+// Exercise the compression and service layout of released images independently
+// of the synthetic fixtures. This is mandatory before publishing binaries.
+func TestOfficialSysupgradesIfEnabled(t *testing.T) {
+	if os.Getenv("MF289F_RUN_OFFICIAL_INTEGRATION") != "1" {
+		t.Skip("set MF289F_RUN_OFFICIAL_INTEGRATION=1 to check upstream downloads")
+	}
+	c := NewClient()
+	for _, p := range device.Profiles() {
+		for _, release := range []string{"24.10.8", DefaultOpenWrtVersion} {
+			t.Run(p.ID+"/"+release, func(t *testing.T) {
+				image, err := c.DownloadOfficialSysupgradeForDeviceVersion(t.Context(), release, p.ID, t.TempDir(), nil, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := CheckSelectedSysupgrade(image); err != nil {
+					t.Fatal(err)
+				}
+				for _, file := range []string{"usr/sbin/dropbear", "usr/sbin/dnsmasq", "sbin/netifd", "usr/sbin/wpad"} {
+					if !slices.Contains(image.RootfsVerifiedFiles, file) {
+						t.Fatalf("missing audit for %s", file)
+					}
+				}
+				t.Logf("%d installed packages, %d files checked", image.RootfsPackageCount, len(image.RootfsVerifiedFiles))
+			})
+		}
+	}
+}
+
+func TestASURejectsMismatchedProfileManifestBeforeSubmit(t *testing.T) {
+	const valid = `{"version_number":"25.12.6","target":"ipq40xx/generic","default_packages":["base-files"],"profiles":{"zte_mf289f":{"device_packages":["uqmi"]}}}`
+	for _, tc := range []struct{ name, old, replacement, want string }{
+		{"wrong release", "25.12.6", "24.10.8", "expected 25.12.6"},
+		{"wrong target", "ipq40xx/generic", "x86/64", "expected 25.12.6"},
+		{"no model packages", `["uqmi"]`, "[]", "no device packages"},
+		{"no defaults", `["base-files"]`, "[]", "no default package set"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := strings.Replace(valid, tc.old, tc.replacement, 1)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/profiles.json":
+					_, _ = io.WriteString(w, body)
+				case "/sha256sums":
+					_, _ = fmt.Fprintf(w, "%x *profiles.json\n", sha256.Sum256([]byte(body)))
+				default:
+					t.Error("invalid profile reached ASU")
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			c := &Client{HTTPClient: srv.Client(), ReleaseBaseURL: srv.URL, ASUBaseURL: srv.URL}
+			rep, err := c.BuildCustomSysupgradeASUForVersion(t.Context(), "25.12.6", t.TempDir(), WifiDefaultsConfig{WPA2Key: "Synthetic-Test-Only!"}, nil, nil, nil)
+			if rep != nil || err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected %q, got %v", tc.want, err)
 			}
 		})
 	}

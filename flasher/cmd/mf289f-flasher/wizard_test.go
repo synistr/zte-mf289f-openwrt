@@ -137,6 +137,7 @@ func newWizardTestRunWithOpts(t *testing.T, opts wizardOptions, input string) *w
 	tr.app.hooks.verifySysupgrade = func(path string) (*fit.SysupgradeReport, error) {
 		return &fit.SysupgradeReport{Path: path, MD5: strings.Repeat("2", 32)}, nil
 	}
+	tr.app.hooks.checkSelectedSysupgrade = func(*fit.SysupgradeReport) error { return nil }
 	tr.app.hooks.verifyBackup = func(dir string) (*backup.Manifest, error) {
 		tr.verifyBackups++
 		tr.backupDirUsed = dir
@@ -811,5 +812,14 @@ func TestReadOnlyCheckDeadline(t *testing.T) {
 		if _, err := opts.checkRouter(ctx, fake); !errors.Is(err, context.Canceled) {
 			t.Fatalf("expected cancellation, got %v", err)
 		}
+	}
+}
+
+func TestWizardStopsWhenPermanentImageChangesBeforeStage1(t *testing.T) {
+	tr := newWizardTestRun(t, "\n\nja\n", true)
+	tr.app.hooks.checkSelectedSysupgrade = func(*fit.SysupgradeReport) error { return errors.New("sysupgrade changed") }
+	err := tr.app.execute(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "sysupgrade changed") || strings.Join(tr.stage1Mode, ",") != "preflight" || tr.reboots != 0 || tr.flash != 0 {
+		t.Fatalf("unexpected stage 1 actions %v, error %v", tr.stage1Mode, err)
 	}
 }

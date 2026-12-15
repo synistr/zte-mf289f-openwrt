@@ -7,13 +7,13 @@ import (
 	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/binary"
+	"fmt"
 	"hash/crc32"
-	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
-
-	backendfile "github.com/diskfs/go-diskfs/backend/file"
-	"github.com/diskfs/go-diskfs/filesystem/squashfs"
+	"regexp"
+	"strings"
 )
 
 const (
@@ -177,6 +177,11 @@ func finishFDT(structure, stringsBlock []byte) []byte {
 
 // BuildSysupgrade returns a minimal OpenWrt sysupgrade tar for one profile.
 func BuildSysupgrade(profile string, kernel []byte) []byte {
+	ver := regexp.MustCompile("Linux-([0-9.]+)").FindSubmatch(kernel)
+	return BuildSysupgradeWithRoot(profile, kernel, BuildTestRoot(profile, nil, "24.10.8", "", string(ver[1]), nil))
+}
+
+func BuildSysupgradeWithRoot(profile string, kernel, root []byte) []byte {
 	var out bytes.Buffer
 	tw := tar.NewWriter(&out)
 	add := func(name string, data []byte) {
@@ -186,7 +191,7 @@ func BuildSysupgrade(profile string, kernel []byte) []byte {
 	prefix := "sysupgrade-" + profile + "/"
 	add(prefix+"CONTROL", []byte("BOARD="+profile+"\n"))
 	add(prefix+"kernel", kernel)
-	add(prefix+"root", BuildRootFS(profile))
+	add(prefix+"root", root)
 	_ = tw.Close()
 	return out.Bytes()
 }
@@ -204,7 +209,18 @@ func BuildRootFSWithExtraPackages(profile string, extra []string) []byte {
 
 // BuildASURootFS adds release-specific metadata and optional personalized defaults.
 func BuildASURootFS(profile string, extra []string, release, defaults string) []byte {
+	kernel := "6.6.144"
+	if strings.HasPrefix(release, "25.") {
+		kernel = "6.12.112"
+	}
+	return BuildTestRoot(profile, extra, release, defaults, kernel, nil)
+}
+
+// BuildTestRoot allows a test to remove real files independently of the package records.
+func BuildTestRoot(profile string, extra []string, release, defaults, kernel string, edit func(string)) []byte {
 	packages := []string{
+		"ca-bundle", "kmod-leds-gpio", "kmod-nft-offload", "libgcc1", "libustream-mbedtls20201210",
+		"ppp", "ppp-mod-pppoe", "uboot-envtools", "urandom-seed", "urngd", "wifi-scripts",
 		"base-files", "busybox", "kernel", "libc", "logd", "netifd", "dnsmasq", "dropbear", "firewall4", "fstools", "mtd",
 		"procd", "procd-ujail", "ubus", "ubusd", "uci", "uclient-fetch", "nftables-json", "odhcp6c", "odhcpd-ipv6only",
 		"ath10k-board-qca4019", "kmod-ath10k-ct", "ath10k-firmware-qca4019-ct", "wpad-basic-mbedtls", "kmod-gpio-button-hotplug",
@@ -213,58 +229,83 @@ func BuildASURootFS(profile string, extra []string, release, defaults string) []
 	if profile == "zte_mf289f" {
 		packages = append(packages, "ath10k-firmware-qca9984-ct")
 	}
+	if strings.HasPrefix(release, "24.") {
+		packages = append(packages, "opkg")
+	} else {
+		packages = append(packages, "apk-mbedtls")
+	}
 	packages = append(packages, extra...)
-	return buildRootFS(packages, release, defaults)
+	return buildRootFS(packages, release, defaults, kernel, edit)
 }
 
 // BuildRootFSWithPackages returns a structurally valid fixture containing the
 // exact package metadata requested by a verifier regression test.
 func BuildRootFSWithPackages(packages []string) []byte {
-	return buildRootFS(packages, "24.10.8", "")
+	return buildRootFS(packages, "24.10.8", "", "6.6.144", nil)
 }
 
-func buildRootFS(packages []string, release, defaults string) []byte {
-	tmp, err := os.CreateTemp("", "mf289f-test-rootfs-*.squashfs")
+func buildRootFS(packages []string, release, defaults, kernel string, edit func(string)) []byte {
+	work, err := os.MkdirTemp("", "mf289f-test-*")
 	if err != nil {
 		panic(err)
 	}
-	defer func() {
-		_ = tmp.Close()
-		_ = os.Remove(tmp.Name())
-	}()
-	sqfs, err := squashfs.Create(backendfile.New(tmp, false), 0, 0, 4096)
-	if err != nil {
-		panic(err)
+	defer os.RemoveAll(work)
+	dir := filepath.Join(work, "root")
+	write := func(name, contents string) { writeTestRootFile(dir, name, []byte(contents)) }
+	link := func(name, target string) {
+		dst := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
+			panic(err)
+		}
+		if err := os.Symlink(target, dst); err != nil {
+			panic(err)
+		}
 	}
-	defer os.RemoveAll(sqfs.Workspace())
-
-	writeTestRootFile(sqfs.Workspace(), "etc/openwrt_release", []byte("DISTRIB_RELEASE='"+release+"'\n"))
+	write("etc/openwrt_release", "DISTRIB_RELEASE='"+release+"'\nDISTRIB_TARGET='ipq40xx/generic'\n")
 	if defaults != "" {
-		writeTestRootFile(sqfs.Workspace(), "etc/uci-defaults/99-asu-defaults", []byte(defaults))
+		write("etc/uci-defaults/99-asu-defaults", defaults)
+	}
+	pkgDir := "lib/apk/packages"
+	if strings.HasPrefix(release, "24.") {
+		pkgDir = "usr/lib/opkg/info"
 	}
 	for _, pkg := range packages {
-		writeTestRootFile(sqfs.Workspace(), filepath.Join("lib/apk/packages", pkg+".list"), []byte("fixture\n"))
+		write(filepath.Join(pkgDir, pkg+".list"), "fixture\n")
 	}
 	for _, name := range []string{
-		"etc/board.d/02_network",
-		"etc/init.d/network",
-		"etc/init.d/dropbear",
-		"etc/init.d/dnsmasq",
-		"lib/upgrade/platform.sh",
-		"sbin/sysupgrade",
-		"usr/libexec/validate_firmware_image",
+		"etc/preinit", "etc/rc.common", "etc/inittab", "etc/config/dhcp", "etc/config/dropbear",
+		"lib/upgrade/platform.sh", "sbin/wifi", "sbin/sysupgrade", "usr/libexec/validate_firmware_image",
 	} {
-		writeTestRootFile(sqfs.Workspace(), name, []byte("#!/bin/sh\n"))
+		write(name, "#!/bin/sh\nexit 0\n")
 	}
-	if err := sqfs.Finalize(squashfs.FinalizeOptions{
-		Compression: &squashfs.CompressorGzip{CompressionLevel: 9, WindowSize: 15},
-	}); err != nil {
-		panic(err)
+	write("etc/board.d/02_network", "zte,mf289f) ;;\nzte,mf286d) ;;\n")
+	link("bin/sh", "busybox")
+	link("lib/ld-musl-armhf.so.1", "libc.so")
+	for _, name := range []string{"boot", "network", "firewall", "dnsmasq", "dropbear", "wpad"} {
+		write("etc/init.d/"+name, "#!/bin/sh /etc/rc.common\nSTART=19\n")
+		link("etc/rc.d/S19"+name, "../init.d/"+name)
 	}
-	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
-		panic(err)
+	for _, name := range []string{"bin/busybox", "bin/ubus", "lib/libc.so", "sbin/init", "sbin/procd", "sbin/ubusd", "sbin/uci", "sbin/netifd", "sbin/uqmi", "usr/sbin/dropbear", "usr/sbin/dnsmasq", "usr/sbin/wpad"} {
+		writeTestRootFile(dir, name, fixtureELF(false))
 	}
-	root, err := io.ReadAll(tmp)
+	for _, name := range []string{"ath10k_core", "ath10k_pci", "dwc3", "dwc3-qcom", "qmi_wwan", "option"} {
+		writeTestRootFile(dir, "lib/modules/"+kernel+"/"+name+".ko", fixtureELF(true))
+	}
+	for _, radio := range []string{"QCA4019", "QCA9984"} {
+		for _, file := range []string{"board-2.bin", "firmware-5.bin"} {
+			write("lib/firmware/ath10k/"+radio+"/hw1.0/"+file, "fixture")
+		}
+	}
+	if edit != nil {
+		edit(dir)
+	}
+	// Use OpenWrt's SquashFS format, including the ARM branch filter.
+	image := filepath.Join(work, "root.sqfs")
+	cmd := exec.Command("mksquashfs", dir, image, "-noappend", "-no-xattrs", "-no-progress", "-processors", "1", "-comp", "xz", "-Xbcj", "arm")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		panic(fmt.Sprintf("test image creation requires squashfs-tools: %v %s", err, out))
+	}
+	root, err := os.ReadFile(image)
 	if err != nil {
 		panic(err)
 	}
@@ -279,4 +320,41 @@ func writeTestRootFile(root, name string, data []byte) {
 	if err := os.WriteFile(path, data, 0o755); err != nil {
 		panic(err)
 	}
+}
+
+// Minimal ELF32 ARM headers with one load segment or a .text section.
+// Fixtures contain no program instructions.
+func fixtureELF(module bool) []byte {
+	buf := make([]byte, 192)
+	copy(buf, "\x7fELF\x01\x01\x01")
+	set16 := func(at int, v uint16) { binary.LittleEndian.PutUint16(buf[at:], v) }
+	set32 := func(at int, v uint32) { binary.LittleEndian.PutUint32(buf[at:], v) }
+	set16(18, 40) // EM_ARM
+	set32(20, 1)
+	set16(40, 52)
+	if module {
+		set16(16, 1) // ET_REL
+		set32(32, 52)
+		set16(46, 40)
+		set16(48, 3)
+		set16(50, 1)
+		set32(92+4, 3) // string table
+		set32(92+16, 172)
+		set32(92+20, 7)
+		set32(132, 1)
+		set32(132+4, 1)
+		set32(132+16, 180)
+		set32(132+20, 4)
+		copy(buf[172:], "\x00.text\x00")
+	} else {
+		set16(16, 2) // ET_EXEC
+		set32(28, 52)
+		set16(42, 32)
+		set16(44, 1)
+		set32(52, 1)
+		set32(68, uint32(len(buf)))
+		set32(72, uint32(len(buf)))
+		set32(76, 5)
+	}
+	return buf
 }

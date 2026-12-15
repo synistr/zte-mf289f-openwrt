@@ -1094,7 +1094,10 @@
 
   function renderState(state) {
     if (currentState?.initramfs?.sha256 !== state.initramfs?.sha256) clearStage1Confirmation();
-    if (currentState?.sysupgrade?.sha256 !== state.sysupgrade?.sha256) $("s2ConfirmChk").checked = false;
+    if (currentState?.sysupgrade?.sha256 !== state.sysupgrade?.sha256) {
+      clearStage1Confirmation();
+      $("s2ConfirmChk").checked = false;
+    }
     currentState = state;
     const activeDeviceID = selectedDevice();
     const st = stateForDevice(state, activeDeviceID);
@@ -1720,7 +1723,10 @@
 
     // Clear the approval even if validation fails before a new state arrives.
     for (const id of ["btnDownloadSysupgrade", "btnUploadSysupgrade", "btnPathSysupgrade", "btnBuildASU"]) {
-      $(id).addEventListener("click", () => { $("s2ConfirmChk").checked = false; });
+      $(id).addEventListener("click", () => {
+        clearStage1Confirmation();
+        $("s2ConfirmChk").checked = false;
+      });
     }
     for (const id of ["btnDownloadInitramfs", "btnUploadInitramfs", "btnPathInitramfs"]) {
       $(id).addEventListener("click", clearStage1Confirmation);
@@ -1859,6 +1865,7 @@
         ...getStockConn("s1RouterIP", "s1LocalIP"),
         mode: "execute",
         image_sha256: currentState?.initramfs?.sha256,
+        sysupgrade_sha256: currentState?.sysupgrade?.sha256,
         confirm: $("s1AutoConfirmChk").checked,
       }).catch(() => {})
     );
@@ -1875,6 +1882,7 @@
         device_id: selectedDevice(),
         mode: "execute",
         image_sha256: currentState?.initramfs?.sha256,
+        sysupgrade_sha256: currentState?.sysupgrade?.sha256,
         local_ip: $("s1LocalIP").value.trim(),
         router_ip: $("s1RouterIP").value.trim() || "192.168.0.1",
         confirm: $("s1RelayConfirmChk").checked,
@@ -1897,6 +1905,7 @@
         ...getS1SSH(),
         mode: "execute",
         image_sha256: currentState?.initramfs?.sha256,
+        sysupgrade_sha256: currentState?.sysupgrade?.sha256,
         confirm: $("s1SSHConfirmChk").checked,
       }).catch(() => {})
     );

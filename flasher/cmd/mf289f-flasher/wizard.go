@@ -45,22 +45,23 @@ type wizardOptions struct {
 }
 
 type wizardHooks struct {
-	verifyInitramfs  func(string) (*fit.InitramfsReport, error)
-	verifySysupgrade func(string) (*fit.SysupgradeReport, error)
-	verifyBackup     func(string) (*backup.Manifest, error)
-	runBackup        func(context.Context, transport.Runner, string, string, string) (*backup.Manifest, error)
-	runStage1        func(context.Context, transport.Runner, string, string, string, string, string) (*stage1.Result, error)
-	triggerReboot    func(context.Context, transport.Runner) error
-	waitInitramfs    func(context.Context, string, int) error
-	inspectStage2    func(context.Context, transport.Runner) (*stage2.InitramfsInspectReport, error)
-	executeStage2    func(context.Context, stage2.SSHExecutor, *fit.SysupgradeReport) (*stage2.SysupgradeRunResult, error)
-	waitReboot       func(context.Context, string, int) error
-	waitSSH          func(context.Context, string, int) error
-	verifyPost       func(context.Context, transport.Runner) (*stage2.PostInstallReport, error)
-	installIRQ       func(context.Context, stage2.SSHExecutor) error
-	installWatchcat  func(context.Context, stage2.SSHExecutor) error
-	collectSupport   func(context.Context, transport.Runner, support.CollectOptions) (*support.Report, error)
-	sleep            func(context.Context, time.Duration) error
+	verifyInitramfs         func(string) (*fit.InitramfsReport, error)
+	verifySysupgrade        func(string) (*fit.SysupgradeReport, error)
+	checkSelectedSysupgrade func(*fit.SysupgradeReport) error
+	verifyBackup            func(string) (*backup.Manifest, error)
+	runBackup               func(context.Context, transport.Runner, string, string, string) (*backup.Manifest, error)
+	runStage1               func(context.Context, transport.Runner, string, string, string, string, string) (*stage1.Result, error)
+	triggerReboot           func(context.Context, transport.Runner) error
+	waitInitramfs           func(context.Context, string, int) error
+	inspectStage2           func(context.Context, transport.Runner) (*stage2.InitramfsInspectReport, error)
+	executeStage2           func(context.Context, stage2.SSHExecutor, *fit.SysupgradeReport) (*stage2.SysupgradeRunResult, error)
+	waitReboot              func(context.Context, string, int) error
+	waitSSH                 func(context.Context, string, int) error
+	verifyPost              func(context.Context, transport.Runner) (*stage2.PostInstallReport, error)
+	installIRQ              func(context.Context, stage2.SSHExecutor) error
+	installWatchcat         func(context.Context, stage2.SSHExecutor) error
+	collectSupport          func(context.Context, transport.Runner, support.CollectOptions) (*support.Report, error)
+	sleep                   func(context.Context, time.Duration) error
 }
 
 type wizardApp struct {
@@ -126,7 +127,8 @@ func newWizardApp(opts wizardOptions, stdin io.Reader, stdout, stderr io.Writer)
 		verifyInitramfs: func(path string) (*fit.InitramfsReport, error) {
 			return fit.VerifyInitramfs(path, false)
 		},
-		verifySysupgrade: fit.VerifySysupgrade,
+		verifySysupgrade:        fit.VerifySysupgrade,
+		checkSelectedSysupgrade: images.CheckSelectedSysupgrade,
 		verifyBackup: func(dir string) (*backup.Manifest, error) {
 			return backup.VerifyExistingBackupDirForProfile(dir, w.opts.deviceID)
 		},
@@ -681,6 +683,9 @@ func (w *wizardApp) runStage1(ctx context.Context, initRep *fit.InitramfsReport,
 	}
 	if !confirmed {
 		return errors.New(w.tr("Stage 1 vor jedem Schreibzugriff abgebrochen", "Stage 1 aborted before any flash write"))
+	}
+	if err := w.hooks.checkSelectedSysupgrade(sysRep); err != nil {
+		return fmt.Errorf("%s: %w", w.tr("Stage 1 vor dem Schreiben gestoppt", "Stage 1 stopped before writing"), err)
 	}
 	result, err := w.hooks.runStage1(ctx, client, w.opts.stock.localIP, w.opts.stock.routerIP, stage1.ModeExecute, initRep.Path, initRep.MD5)
 	if err != nil {

@@ -166,11 +166,12 @@ func TestStrictBackendSafetyGatesAndUploads(t *testing.T) {
 	st.mu.Unlock()
 
 	rec = doAuthedJSON(t, srv, http.MethodPost, "/api/stage1/relay/start", map[string]any{
-		"mode":         "execute",
-		"image_sha256": st.Snapshot().Initramfs.SHA256,
-		"local_ip":     "127.0.0.1",
-		"router_ip":    "127.0.0.1",
-		"confirm":      false,
+		"mode":              "execute",
+		"sysupgrade_sha256": st.Snapshot().Sysupgrade.SHA256,
+		"image_sha256":      st.Snapshot().Initramfs.SHA256,
+		"local_ip":          "127.0.0.1",
+		"router_ip":         "127.0.0.1",
+		"confirm":           false,
 	})
 	if rec.Code != http.StatusPreconditionFailed {
 		t.Fatalf("expected 412 without confirm=true, got %d", rec.Code)
@@ -178,11 +179,12 @@ func TestStrictBackendSafetyGatesAndUploads(t *testing.T) {
 
 	// 5. With confirm=true, Stage 1 execute relay opens cleanly
 	rec = doAuthedJSON(t, srv, http.MethodPost, "/api/stage1/relay/start", map[string]any{
-		"mode":         "execute",
-		"image_sha256": st.Snapshot().Initramfs.SHA256,
-		"local_ip":     "127.0.0.1",
-		"router_ip":    "127.0.0.1",
-		"confirm":      true,
+		"mode":              "execute",
+		"sysupgrade_sha256": st.Snapshot().Sysupgrade.SHA256,
+		"image_sha256":      st.Snapshot().Initramfs.SHA256,
+		"local_ip":          "127.0.0.1",
+		"router_ip":         "127.0.0.1",
+		"confirm":           true,
 	})
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "curl -fsSL") {
 		t.Fatalf("expected 200 and curl command on valid Stage 1 execute relay, got %d: %s", rec.Code, rec.Body.String())
@@ -361,22 +363,24 @@ func TestStockRootProbeAndAutomaticStage1API(t *testing.T) {
 	}
 
 	rec = doAuthedJSON(t, srv, http.MethodPost, "/api/stage1/auto/run", map[string]any{
-		"mode":         "execute",
-		"image_sha256": st.Snapshot().Initramfs.SHA256,
-		"router_ip":    "127.0.0.1",
-		"local_ip":     "127.0.0.1",
-		"confirm":      false,
+		"mode":              "execute",
+		"sysupgrade_sha256": st.Snapshot().Sysupgrade.SHA256,
+		"image_sha256":      st.Snapshot().Initramfs.SHA256,
+		"router_ip":         "127.0.0.1",
+		"local_ip":          "127.0.0.1",
+		"confirm":           false,
 	})
 	if rec.Code != http.StatusPreconditionFailed {
 		t.Fatalf("expected execute confirmation gate, got %d", rec.Code)
 	}
 	fake.stageOut = "STOCK_BACKUP_MD5=11111111111111111111111111111111\nSTAGE1_VERIFIED_OK: ubi0_0=kernel(60 LEBs) md5=" + snap.Initramfs.MD5 + "\n"
 	rec = doAuthedJSON(t, srv, http.MethodPost, "/api/stage1/auto/run", map[string]any{
-		"mode":         "execute",
-		"image_sha256": st.Snapshot().Initramfs.SHA256,
-		"router_ip":    "127.0.0.1",
-		"local_ip":     "127.0.0.1",
-		"confirm":      true,
+		"mode":              "execute",
+		"sysupgrade_sha256": st.Snapshot().Sysupgrade.SHA256,
+		"image_sha256":      st.Snapshot().Initramfs.SHA256,
+		"router_ip":         "127.0.0.1",
+		"local_ip":          "127.0.0.1",
+		"confirm":           true,
 	})
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("automatic execute failed: %d %s", rec.Code, rec.Body.String())
@@ -533,12 +537,13 @@ func TestEndToEndStage2AndPostInstallAPI(t *testing.T) {
 		t.Fatalf("expected Stage2FlashReady=true, got: %+v", snap.Gates)
 	}
 
-	// A browser tab confirming an earlier selection cannot approve this image.
-	rec = doAuthedJSON(t, srv, http.MethodPost, "/api/stage2/flash", map[string]any{
-		"confirm": true, "image_sha256": strings.Repeat("0", 64),
-	})
-	if rec.Code != http.StatusPreconditionFailed || !st.Snapshot().Gates.Stage2FlashReady {
-		t.Fatal("stale confirmation must be rejected before starting a task")
+	for _, digest := range []string{"", strings.Repeat("0", 64)} {
+		rec = doAuthedJSON(t, srv, http.MethodPost, "/api/stage2/flash", map[string]any{
+			"confirm": true, "image_sha256": digest,
+		})
+		if rec.Code != http.StatusPreconditionFailed || !st.Snapshot().Gates.Stage2FlashReady {
+			t.Fatal("missing or stale confirmation must be rejected before starting a task")
+		}
 	}
 	// Stage 2 flash
 	rec = doAuthedJSON(t, srv, http.MethodPost, "/api/stage2/flash", map[string]any{
@@ -994,7 +999,7 @@ func TestStage1ReadOnlyProbeStopsBeforeWrite(t *testing.T) {
 			if name == "timeout" {
 				srv.probeTimeout = 25 * time.Millisecond
 			}
-			r := doAuthedJSON(t, srv, "POST", "/api/stage1/auto/run", map[string]any{"mode": "execute", "confirm": true, "image_sha256": srv.State.Snapshot().Initramfs.SHA256})
+			r := doAuthedJSON(t, srv, "POST", "/api/stage1/auto/run", map[string]any{"mode": "execute", "confirm": true, "sysupgrade_sha256": srv.State.Snapshot().Sysupgrade.SHA256, "image_sha256": srv.State.Snapshot().Initramfs.SHA256})
 			if r.Code != 202 {
 				t.Fatal(r.Body.String())
 			}
@@ -1066,5 +1071,41 @@ func TestManualBackupAlreadyComplete(t *testing.T) {
 	snap := srv.State.Snapshot()
 	if snap.BackupDir != dir || snap.BackupRelay != nil || !snap.Gates.BackupReady || len(snap.Backup.Partitions) != 20 {
 		t.Fatal("verified backup not adopted")
+	}
+}
+
+func TestStage1RefusesChangedPermanentImage(t *testing.T) {
+	for _, route := range []string{"auto/run", "ssh/run", "relay/start"} {
+		t.Run(route, func(t *testing.T) {
+			srv := readyStage1Server(t)
+			snap := srv.State.Snapshot()
+			req := map[string]any{"mode": "execute", "confirm": true, "image_sha256": snap.Initramfs.SHA256}
+			post := func() {
+				t.Helper()
+				r := doAuthedJSON(t, srv, "POST", "/api/stage1/"+route, req)
+				if r.Code != http.StatusPreconditionFailed {
+					t.Fatalf("expected refusal, got %d", r.Code)
+				}
+			}
+			post()
+			req["sysupgrade_sha256"] = strings.Repeat("0", 64)
+			post()
+			if !srv.State.Snapshot().Gates.Stage1ExecuteReady {
+				t.Fatal("stale confirmation consumed preflight")
+			}
+			b, err := os.ReadFile(snap.Sysupgrade.Path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b[len(b)/2] ^= 1
+			if err := os.WriteFile(snap.Sysupgrade.Path, b, 0600); err != nil {
+				t.Fatal(err)
+			}
+			req["sysupgrade_sha256"] = snap.Sysupgrade.SHA256
+			post()
+			if after := srv.State.Snapshot(); after.Sysupgrade != nil || after.Gates.Stage1ExecuteReady || after.Stage1Preflight != nil || after.Busy {
+				t.Fatal("changed sysupgrade kept an approval or started Stage 1")
+			}
+		})
 	}
 }

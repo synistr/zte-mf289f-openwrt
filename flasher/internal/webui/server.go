@@ -1164,13 +1164,14 @@ func (s *Server) handleBackupVerifyExisting(w http.ResponseWriter, r *http.Reque
 // --- Step 3: Stage-1 Handlers ---
 
 type stage1StartReq struct {
-	ImageSHA256   string `json:"image_sha256"`
-	DeviceID      string `json:"device_id"`
-	Mode          string `json:"mode"` // preflight | execute
-	LocalIP       string `json:"local_ip"`
-	RouterIP      string `json:"router_ip"`
-	Confirm       bool   `json:"confirm"`
-	ConfirmNoUART bool   `json:"confirm_no_uart"`
+	SysupgradeSHA256 string `json:"sysupgrade_sha256"`
+	ImageSHA256      string `json:"image_sha256"`
+	DeviceID         string `json:"device_id"`
+	Mode             string `json:"mode"` // preflight | execute
+	LocalIP          string `json:"local_ip"`
+	RouterIP         string `json:"router_ip"`
+	Confirm          bool   `json:"confirm"`
+	ConfirmNoUART    bool   `json:"confirm_no_uart"`
 }
 
 func (s *Server) checkStage1Gate(en bool, mode, selected string, confirmed bool) (*fit.InitramfsReport, error) {
@@ -1181,10 +1182,16 @@ func (s *Server) checkStage1Gate(en bool, mode, selected string, confirmed bool)
 }
 
 // Reserve the attempt and revoke stale permissions before exposing a command or starting I/O.
-func (s *Server) beginStage1(en bool, mode, selected, imageSHA256 string, confirmed bool, via string) (*fit.InitramfsReport, context.Context, uint64, error) {
+func (s *Server) beginStage1(en bool, mode, selected, imageSHA256, sysupgradeSHA256 string, confirmed bool, via string) (*fit.InitramfsReport, context.Context, uint64, error) {
 	st := s.State
 	st.mu.Lock()
-	defer st.mu.Unlock()
+	revoked := false
+	defer func() {
+		st.mu.Unlock()
+		if revoked {
+			st.broadcastState()
+		}
+	}()
 	image, err := s.checkStage1GateLocked(en, mode, selected, confirmed)
 	if err != nil {
 		return nil, nil, 0, err
@@ -1196,6 +1203,18 @@ func (s *Server) beginStage1(en bool, mode, selected, imageSHA256 string, confir
 	}
 	if st.busy || (st.stage1Relay != nil && !st.stage1Relay.Snapshot().Done) {
 		return nil, nil, 0, errors.New("another operation is in progress")
+	}
+	if mode == stage1.ModeExecute {
+		if sysupgradeSHA256 == "" || sysupgradeSHA256 != st.sysupgrade.SHA256 {
+			return nil, nil, 0, errors.New(tr(en, "Bitte das dauerhafte OpenWrt-Image erneut bestätigen.", "Confirm the current permanent OpenWrt image again."))
+		}
+		if err := images.CheckSelectedSysupgrade(st.sysupgrade); err != nil {
+			st.sysupgrade = nil
+			st.stage1Preflight = nil
+			st.stage2Inspect = nil
+			revoked = true
+			return nil, nil, 0, errors.Join(err, st.savePersistedLocked())
+		}
 	}
 	st.stage1Attempt++
 	st.stage1Preflight = nil
@@ -1292,8 +1311,9 @@ func (s *Server) recordStage1Attempt(res *stage1.Result, attempt uint64) {
 }
 
 type stage1AutoReq struct {
-	ImageSHA256 string `json:"image_sha256"`
-	DeviceID    string `json:"device_id"`
+	SysupgradeSHA256 string `json:"sysupgrade_sha256"`
+	ImageSHA256      string `json:"image_sha256"`
+	DeviceID         string `json:"device_id"`
 	stockConnReq
 	Mode          string `json:"mode"`
 	Confirm       bool   `json:"confirm"`
@@ -1310,7 +1330,7 @@ func (s *Server) handleStage1AutoRun(w http.ResponseWriter, r *http.Request) {
 	if req.Mode == "" {
 		req.Mode = stage1.ModePreflight
 	}
-	image, ctx, _, err := s.beginStage1(en, req.Mode, req.DeviceID, req.ImageSHA256, req.Confirm || req.ConfirmNoUART, "chkSvr")
+	image, ctx, _, err := s.beginStage1(en, req.Mode, req.DeviceID, req.ImageSHA256, req.SysupgradeSHA256, req.Confirm || req.ConfirmNoUART, "chkSvr")
 	if err != nil {
 		writeJSONError(w, http.StatusPreconditionFailed, err.Error())
 		return
@@ -1481,7 +1501,7 @@ func (s *Server) handleStage1RelayStart(w http.ResponseWriter, r *http.Request) 
 	if req.Mode == "" {
 		req.Mode = stage1.ModePreflight
 	}
-	image, _, attempt, err := s.beginStage1(en, req.Mode, req.DeviceID, req.ImageSHA256, req.Confirm || req.ConfirmNoUART, "relay")
+	image, _, attempt, err := s.beginStage1(en, req.Mode, req.DeviceID, req.ImageSHA256, req.SysupgradeSHA256, req.Confirm || req.ConfirmNoUART, "relay")
 	if err != nil {
 		writeJSONError(w, http.StatusPreconditionFailed, err.Error())
 		return
@@ -1561,8 +1581,9 @@ func (s *Server) handleStage1RelayStop(w http.ResponseWriter, r *http.Request) {
 }
 
 type stage1SSHReq struct {
-	ImageSHA256 string `json:"image_sha256"`
-	DeviceID    string `json:"device_id"`
+	SysupgradeSHA256 string `json:"sysupgrade_sha256"`
+	ImageSHA256      string `json:"image_sha256"`
+	DeviceID         string `json:"device_id"`
 	sshConnReq
 	Mode          string `json:"mode"`
 	Confirm       bool   `json:"confirm"`
@@ -1579,7 +1600,7 @@ func (s *Server) handleStage1SSHRun(w http.ResponseWriter, r *http.Request) {
 	if req.Mode == "" {
 		req.Mode = stage1.ModePreflight
 	}
-	image, ctx, _, err := s.beginStage1(en, req.Mode, req.DeviceID, req.ImageSHA256, req.Confirm || req.ConfirmNoUART, "SSH")
+	image, ctx, _, err := s.beginStage1(en, req.Mode, req.DeviceID, req.ImageSHA256, req.SysupgradeSHA256, req.Confirm || req.ConfirmNoUART, "SSH")
 	if err != nil {
 		writeJSONError(w, http.StatusPreconditionFailed, err.Error())
 		return
@@ -1802,12 +1823,12 @@ func (s *Server) handleStage2Flash(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusPreconditionFailed, fmt.Sprintf("sysupgrade is for %s, selected device is %s", image.DeviceID, req.DeviceID))
 		return
 	}
-	if req.ImageSHA256 != "" && req.ImageSHA256 != image.SHA256 {
-		writeJSONError(w, http.StatusPreconditionFailed, tr(en, "Die Image-Auswahl hat sich geändert. Bitte erneut prüfen.", "The image selection changed. Verify the current selection again."))
-		return
-	}
 	if !gates.Stage2FlashReady {
 		writeJSONError(w, http.StatusPreconditionFailed, tr(en, "Die Hardwareprüfung im initramfs aus Schritt 4 muss zuerst bestehen.", "The initramfs hardware inspection in Step 4 must pass first."))
+		return
+	}
+	if req.ImageSHA256 == "" || req.ImageSHA256 != image.SHA256 {
+		writeJSONError(w, http.StatusPreconditionFailed, tr(en, "Die Image-Auswahl hat sich geändert. Bitte erneut prüfen.", "The image selection changed. Verify the current selection again."))
 		return
 	}
 	if !req.Confirm && !req.ConfirmNoPowerLoss {

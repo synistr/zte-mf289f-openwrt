@@ -1,27 +1,51 @@
 package fit
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"sort"
 	"strings"
 
-	backendfile "github.com/diskfs/go-diskfs/backend/file"
-	"github.com/diskfs/go-diskfs/filesystem/squashfs"
+	"github.com/CalebQ42/squashfs"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/device"
 )
 
-const rootfsAuditCacheBytes = 32 * 1024 * 1024
+// Use the reader with ARM BCJ support. OpenWrt uses this XZ filter on
+// executable blocks, even when the package directory needs only plain XZ.
+// Resolve one component at a time so Windows host separators never enter
+// the image path. Keep directory metadata local to this one audit.
+type rootFS struct {
+	dirs map[string]squashfs.FS
+}
 
-var rootfsCriticalFiles = []string{
-	"etc/board.d/02_network",
-	"etc/init.d/network",
-	"etc/init.d/dropbear",
-	"etc/init.d/dnsmasq",
-	"lib/upgrade/platform.sh",
-	"sbin/sysupgrade",
-	"usr/libexec/validate_firmware_image",
+func (r rootFS) Open(name string) (fs.File, error) {
+	if !fs.ValidPath(name) {
+		return nil, fs.ErrInvalid
+	}
+	dir := r.dirs[""]
+	prefix := ""
+	for {
+		part, rest, more := strings.Cut(name, "/")
+		if !more {
+			return dir.Open(part)
+		}
+		prefix += part + "/"
+		next, ok := r.dirs[prefix]
+		if !ok {
+			f, err := dir.OpenFile(part)
+			if err != nil {
+				return nil, err
+			}
+			next, err = f.FS()
+			if err != nil {
+				return nil, err
+			}
+			r.dirs[prefix] = next
+		}
+		dir, name = next, rest
+	}
 }
 
 type rootFSAudit struct {
@@ -38,9 +62,20 @@ type packageRequirement struct {
 	Prefix      string
 }
 
-func requiredRootFSPackages(profile device.Profile) []packageRequirement {
+func requiredRootFSPackages(profile device.Profile, manager string) []packageRequirement {
 	required := []packageRequirement{
 		{AnyOf: []string{"base-files"}},
+		{AnyOf: []string{"ca-bundle"}},
+		{AnyOf: []string{"kmod-leds-gpio"}},
+		{AnyOf: []string{"kmod-nft-offload"}},
+		{AnyOf: []string{"libgcc", "libgcc1"}},
+		{Description: "libustream-mbedtls", AnyOf: []string{"libustream-mbedtls", "libustream-mbedtls20201210"}},
+		{AnyOf: []string{"ppp"}},
+		{AnyOf: []string{"ppp-mod-pppoe"}},
+		{AnyOf: []string{"uboot-envtools"}},
+		{AnyOf: []string{"urandom-seed"}},
+		{AnyOf: []string{"urngd"}},
+		{AnyOf: []string{"wifi-scripts"}},
 		{AnyOf: []string{"busybox"}},
 		{AnyOf: []string{"kernel"}},
 		{AnyOf: []string{"libc"}},
@@ -72,6 +107,11 @@ func requiredRootFSPackages(profile device.Profile) []packageRequirement {
 		{AnyOf: []string{"kmod-usb-serial-option"}},
 		{AnyOf: []string{"uqmi"}},
 	}
+	if manager == "apk" {
+		required = append(required, packageRequirement{AnyOf: []string{"apk-mbedtls"}})
+	} else {
+		required = append(required, packageRequirement{AnyOf: []string{"opkg"}})
+	}
 	if profile.ID == device.MF289F {
 		required = append(required, packageRequirement{
 			Description: "QCA9984 firmware",
@@ -81,25 +121,18 @@ func requiredRootFSPackages(profile device.Profile) []packageRequirement {
 	return required
 }
 
-func auditRootFS(root []byte, profile device.Profile, defaults string) (*rootFSAudit, error) {
-	tmp, err := os.CreateTemp("", "mf289f-rootfs-*.squashfs")
-	if err != nil {
-		return nil, fmt.Errorf("create temporary SquashFS: %w", err)
-	}
-	name := tmp.Name()
+func auditRootFS(root []byte, profile device.Profile, kernelDescription, defaults string) (report *rootFSAudit, err error) {
+	// Malformed filesystem metadata must never leave a partially accepted report.
 	defer func() {
-		_ = tmp.Close()
-		_ = os.Remove(name)
+		if recover() != nil {
+			report, err = nil, errors.New("invalid SquashFS data during root filesystem audit")
+		}
 	}()
-	if _, err := tmp.Write(root); err != nil {
-		return nil, fmt.Errorf("stage SquashFS for inspection: %w", err)
-	}
-
-	sqfs, err := squashfs.Read(backendfile.New(tmp, true), int64(len(root)), 0, 0)
+	reader, err := squashfs.NewReader(bytes.NewReader(root))
 	if err != nil {
 		return nil, fmt.Errorf("parse SquashFS: %w", err)
 	}
-	sqfs.SetCacheSize(rootfsAuditCacheBytes)
+	sqfs := rootFS{dirs: map[string]squashfs.FS{"": reader.FS}}
 
 	manager, packageDir, entries, err := rootFSPackageEntries(sqfs)
 	if err != nil {
@@ -107,8 +140,12 @@ func auditRootFS(root []byte, profile device.Profile, defaults string) (*rootFSA
 	}
 	packages := make(map[string]bool)
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".list") {
+		if !strings.HasSuffix(entry.Name(), ".list") {
 			continue
+		}
+		// Meta packages can legitimately have an empty file list.
+		if !entry.Type().IsRegular() || entry.Name() == ".list" {
+			return nil, fmt.Errorf("invalid %s package record %s", manager, entry.Name())
 		}
 		packages[strings.TrimSuffix(entry.Name(), ".list")] = true
 	}
@@ -122,7 +159,7 @@ func auditRootFS(root []byte, profile device.Profile, defaults string) (*rootFSA
 	sort.Strings(packageNames)
 
 	var missing []string
-	for _, requirement := range requiredRootFSPackages(profile) {
+	for _, requirement := range requiredRootFSPackages(profile, manager) {
 		if packageRequirementMet(packages, requirement) {
 			continue
 		}
@@ -137,40 +174,38 @@ func auditRootFS(root []byte, profile device.Profile, defaults string) (*rootFSA
 		return nil, fmt.Errorf("missing required packages: %s", strings.Join(missing, ", "))
 	}
 
-	verified := make([]string, 0, len(rootfsCriticalFiles))
-	for _, path := range rootfsCriticalFiles {
-		info, err := sqfs.Stat(path)
-		if err != nil {
-			return nil, fmt.Errorf("required file %s is missing: %w", path, err)
-		}
-		if info.IsDir() {
-			return nil, fmt.Errorf("required file %s is a directory", path)
-		}
-		verified = append(verified, path)
-	}
-
 	const releaseFile = "etc/openwrt_release"
-	info, err := sqfs.Stat(releaseFile)
+	info, err := fs.Stat(sqfs, releaseFile)
 	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > 16384 {
 		return nil, fmt.Errorf("missing or invalid %s", releaseFile)
 	}
-	raw, err := sqfs.ReadFile(releaseFile)
+	raw, err := fs.ReadFile(sqfs, releaseFile)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", releaseFile, err)
 	}
-	release, _, _, _ := ParseOpenWrtRelease(string(raw))
+	release, _, target, _ := ParseOpenWrtRelease(string(raw))
 	if release == "" {
 		return nil, fmt.Errorf("missing DISTRIB_RELEASE in %s", releaseFile)
+	}
+	if target != "ipq40xx/generic" {
+		return nil, fmt.Errorf("expected OpenWrt target ipq40xx/generic, got %q", target)
+	}
+	if (strings.HasPrefix(release, "24.10.") && manager != "opkg") || (strings.HasPrefix(release, "25.12.") && manager != "apk") {
+		return nil, fmt.Errorf("unexpected %s package metadata for OpenWrt %s", manager, release)
+	}
+	verified, err := verifyRootFiles(sqfs, profile, kernelDescription)
+	if err != nil {
+		return nil, err
 	}
 	verified = append(verified, releaseFile)
 	if defaults != "" {
 		// The contents include private Wi-Fi settings. Compare in memory only.
 		const name = "etc/uci-defaults/99-asu-defaults"
-		info, err := sqfs.Stat(name)
+		info, err := fs.Stat(sqfs, name)
 		if err != nil || !info.Mode().IsRegular() || info.Size() != int64(len(defaults)) {
 			return nil, fmt.Errorf("missing or unexpected first-boot defaults in %s", name)
 		}
-		script, err := sqfs.ReadFile(name)
+		script, err := fs.ReadFile(sqfs, name)
 		if err != nil || string(script) != defaults {
 			return nil, fmt.Errorf("first-boot defaults in %s differ from the requested configuration", name)
 		}
@@ -185,14 +220,17 @@ func auditRootFS(root []byte, profile device.Profile, defaults string) (*rootFSA
 	}, nil
 }
 
-func rootFSPackageEntries(sqfs *squashfs.FileSystem) (manager, dir string, entries []fs.DirEntry, err error) {
-	entries, apkErr := sqfs.ReadDir("lib/apk/packages")
+func rootFSPackageEntries(sqfs fs.FS) (manager, dir string, entries []fs.DirEntry, err error) {
+	entries, apkErr := fs.ReadDir(sqfs, "lib/apk/packages")
+	opkgEntries, opkgErr := fs.ReadDir(sqfs, "usr/lib/opkg/info")
+	if apkErr == nil && opkgErr == nil {
+		return "", "", nil, fmt.Errorf("ambiguous root filesystem contains both apk and opkg package records")
+	}
 	if apkErr == nil {
 		return "apk", "lib/apk/packages", entries, nil
 	}
-	entries, opkgErr := sqfs.ReadDir("usr/lib/opkg/info")
 	if opkgErr == nil {
-		return "opkg", "usr/lib/opkg/info", entries, nil
+		return "opkg", "usr/lib/opkg/info", opkgEntries, nil
 	}
 	return "", "", nil, fmt.Errorf("installed package metadata unavailable (apk: %v; opkg: %v)", apkErr, opkgErr)
 }

@@ -218,10 +218,10 @@ test("post-install writes require a matching boot after an uncertain handoff", a
   assert.doesNotMatch(element("stage2FlashReport").innerHTML, /unconfirmed|aborted/i);
 });
 
-test("Stage 1 approval follows the initramfs across all transports", async () => {
+test("Stage 1 approval follows both images across all transports", async () => {
   const snapshot = {
     initramfs: { device_id: "mf289f", sha256: "first", fit: {} },
-    sysupgrade: { device_id: "mf289f", fit: {} },
+    sysupgrade: { device_id: "mf289f", sha256: "permanent", fit: {} },
     backup: { device_id: "mf289f", audit: {} },
     gates: { images_ready: true, backup_ready: true, stage1_preflight_ready: true, stage1_execute_ready: true },
   };
@@ -231,6 +231,7 @@ test("Stage 1 approval follows the initramfs across all transports", async () =>
     element("s1" + mode + "ConfirmChk").checked = true;
     element("btnS1" + mode + "Execute").dispatchEvent(new Event("click"));
     assert.equal(requests.at(-1)[1].image_sha256, "first");
+    assert.equal(requests.at(-1)[1].sysupgrade_sha256, "permanent");
   }
   for (const id of ["openwrtVersionInput", "btnDownloadInitramfs", "btnPathInitramfs", "btnUploadInitramfs"]) {
     for (const mode of modes) element("s1" + mode + "ConfirmChk").checked = true;
@@ -240,6 +241,10 @@ test("Stage 1 approval follows the initramfs across all transports", async () =>
   }
   element("s1AutoConfirmChk").checked = true;
   push({ ...snapshot, initramfs: { ...snapshot.initramfs, sha256: "second" } });
+  assert.equal(element("s1AutoConfirmChk").checked, false);
+  push(snapshot);
+  element("s1AutoConfirmChk").checked = true;
+  push({ ...snapshot, sysupgrade: { ...snapshot.sysupgrade, sha256: "changed" } });
   assert.equal(element("s1AutoConfirmChk").checked, false);
   push({ gates: {}, last_error: "HTTP 403" });
   for (const mode of modes) assert.equal(element("btnS1" + mode + "Execute").disabled, true);

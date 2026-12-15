@@ -24,6 +24,7 @@ import argparse
 import gzip
 import hashlib
 import io
+import os
 import re
 import shutil
 import subprocess
@@ -40,16 +41,29 @@ MTD17_SIZE = 0x1D00000  # 30,408,704 bytes (29 MiB)
 MIN_HEADROOM = 10 * 1024 * 1024  # 10 MiB
 MAX_IMAGE_BYTES = 32 * 1024 * 1024
 MAX_EXPANDED_ARCHIVE_BYTES = 64 * 1024 * 1024
+SERVICES = ("boot", "network", "firewall", "dnsmasq", "dropbear", "wpad")
+ARM_PROGRAMS = {
+    "bin/busybox", "bin/ubus", "lib/libc.so", "sbin/init", "sbin/procd", "sbin/ubusd",
+    "sbin/uci", "sbin/netifd", "sbin/uqmi", "usr/sbin/dropbear", "usr/sbin/dnsmasq", "usr/sbin/wpad",
+}
+STARTUP_SCRIPTS = {
+    "etc/preinit", "etc/rc.common", "sbin/wifi", "sbin/sysupgrade", "usr/libexec/validate_firmware_image",
+    *(f"etc/init.d/{service}" for service in SERVICES),
+}
 CRITICAL_ROOTFS_FILES = {
-    "etc/board.d/02_network",
-    "etc/init.d/network",
-    "etc/init.d/dropbear",
-    "etc/init.d/dnsmasq",
-    "lib/upgrade/platform.sh",
-    "sbin/sysupgrade",
-    "usr/libexec/validate_firmware_image",
+    *ARM_PROGRAMS, *STARTUP_SCRIPTS,
+    "etc/board.d/02_network", "etc/openwrt_release", "etc/config/dhcp",
+    "etc/config/dropbear", "etc/inittab", "lib/upgrade/platform.sh",
+    *(f"lib/firmware/ath10k/{radio}/hw1.0/{name}" for radio in ("QCA4019", "QCA9984")
+      for name in ("board-2.bin", "firmware-5.bin")),
 }
 REQUIRED_PACKAGES = (
+    *((pkg, {pkg}, None) for pkg in (
+        "ca-bundle", "kmod-leds-gpio", "kmod-nft-offload", "ppp", "ppp-mod-pppoe", "uboot-envtools",
+        "urandom-seed", "urngd", "wifi-scripts",
+    )),
+    ("libgcc", {"libgcc", "libgcc1"}, None),
+    ("libustream-mbedtls", {"libustream-mbedtls", "libustream-mbedtls20201210"}, None),
     ("base-files", {"base-files"}, None),
     ("busybox", {"busybox"}, None),
     ("kernel", {"kernel"}, None),
@@ -103,7 +117,7 @@ def _digest_hex(algo: str, data: bytes) -> str:
     raise RuntimeError(f"Unsupported FIT hash algorithm: {algo}")
 
 
-def check_fit_with_dumpimage(kernel_path: Path, work_dir: Path) -> None:
+def check_fit_with_dumpimage(kernel_path: Path, work_dir: Path) -> str:
     if not shutil.which("dumpimage"):
         raise RuntimeError("dumpimage not found on host; install 'u-boot-tools'")
     if not shutil.which("fdtget"):
@@ -155,6 +169,10 @@ def check_fit_with_dumpimage(kernel_path: Path, work_dir: Path) -> None:
             pending_algo = None
             continue
         if current is None:
+            continue
+        description = re.match(r"^  Description:\s+(.+)$", line)
+        if description and "description" not in current:
+            current["description"] = description.group(1).strip()
             continue
         type_match = re.match(r"^  Type:\s+(.+)$", line)
         if type_match:
@@ -233,6 +251,11 @@ def check_fit_with_dumpimage(kernel_path: Path, work_dir: Path) -> None:
         f"  [OK] FIT check passed: hashes={sorted(algos)} ({verified_hashes} selected payload hashes verified), "
         f"load/entry={EXPECTED_LOAD_ENTRY}, config={EXPECTED_DEFAULT_CONFIG}, compatible={sorted(selected_compatibles)}"
     )
+    desc = str(images[selected["Kernel"]].get("description", ""))
+    version = re.search(r"Linux-([0-9]+\.[0-9]+\.[0-9]+[a-zA-Z0-9._+-]*)$", desc)
+    if not version:
+        raise RuntimeError("Cannot determine kernel module directory from FIT")
+    return version.group(1)
 
 
 def _decompress_if_gzip(raw: bytes) -> bytes:
@@ -254,11 +277,15 @@ def _decompress_if_gzip(raw: bytes) -> bytes:
     return b"".join(chunks)
 
 
-def audit_rootfs(root_path: Path, work_dir: Path) -> tuple[str, set[str], Path]:
+def audit_rootfs(root_path: Path, work_dir: Path, kernel_version: str) -> tuple[str, set[str], Path]:
     if not shutil.which("unsquashfs"):
         raise RuntimeError("unsquashfs not found on host; install 'squashfs-tools'")
     out_dir = work_dir / "squashfs-root"
+    modules = {f"lib/modules/{kernel_version}/{name}.ko" for name in (
+        "ath10k_core", "ath10k_pci", "dwc3", "dwc3-qcom", "qmi_wwan", "option",
+    )}
     extract_paths = (
+        "bin/sh", "lib/ld-musl-armhf.so.1", "etc/rc.d", *sorted(modules),
         "lib/apk/packages",
         "usr/lib/opkg/info",
         *sorted(CRITICAL_ROOTFS_FILES),
@@ -278,13 +305,18 @@ def audit_rootfs(root_path: Path, work_dir: Path) -> tuple[str, set[str], Path]:
     packages: set[str] = set()
     for candidate_manager, package_dir in package_locations:
         if package_dir.is_dir():
+            if manager:
+                raise RuntimeError("Ambiguous root filesystem contains both apk and opkg package records")
             manager = candidate_manager
-            packages = {entry.name.removesuffix(".list") for entry in package_dir.glob("*.list")}
-            break
+            for entry in package_dir.glob("*.list"):
+                if not entry.is_file() or entry.is_symlink() or entry.name == ".list":
+                    raise RuntimeError(f"Invalid package metadata for {entry.name}")
+                packages.add(entry.name.removesuffix(".list"))
     if not manager or not packages:
         raise RuntimeError("Installed apk/opkg package metadata is missing from the root filesystem")
 
-    missing_packages = []
+    manager_package = "apk-mbedtls" if manager == "apk" else "opkg"
+    missing_packages = [] if manager_package in packages else [manager_package]
     for label, alternatives, prefix in REQUIRED_PACKAGES:
         if packages.intersection(alternatives) or (prefix and any(name.startswith(prefix) for name in packages)):
             continue
@@ -292,9 +324,44 @@ def audit_rootfs(root_path: Path, work_dir: Path) -> tuple[str, set[str], Path]:
     if missing_packages:
         raise RuntimeError(f"Root filesystem is missing required packages: {', '.join(sorted(missing_packages))}")
 
-    missing_files = sorted(path for path in CRITICAL_ROOTFS_FILES if not (out_dir / path).is_file())
-    if missing_files:
-        raise RuntimeError(f"Root filesystem is missing critical files: {', '.join(missing_files)}")
+    for name in sorted(CRITICAL_ROOTFS_FILES | modules):
+        file = out_dir / name
+        if file.is_symlink() or not file.is_file() or not 0 < file.stat().st_size <= MAX_IMAGE_BYTES:
+            raise RuntimeError(f"Missing or invalid critical file {name}")
+        data = file.read_bytes()
+        if not data.strip(b"\0 \r\n\t"):
+            raise RuntimeError(f"Empty critical file {name}")
+        if name in ARM_PROGRAMS or name in STARTUP_SCRIPTS:
+            if not file.stat().st_mode & 0o100:
+                raise RuntimeError(f"Required file is not executable: {name}")
+        if name in ARM_PROGRAMS or name in modules:
+            types = {1} if name in modules else {2, 3}
+            if (len(data) < 52 or not data.startswith(b"\x7fELF\x01\x01\x01")
+                    or data[18:20] != b"\x28\x00" or int.from_bytes(data[16:18], "little") not in types):
+                raise RuntimeError(f"Expected an ARM ELF file at {name}")
+        if name in STARTUP_SCRIPTS and (not data.startswith(b"#!") or not data.partition(b"\n")[2].strip()):
+            raise RuntimeError(f"Invalid startup script {name}")
+    if b"zte,mf289f" not in (out_dir / "etc/board.d/02_network").read_bytes():
+        raise RuntimeError("Network setup for zte,mf289f missing")
+    metadata = {}
+    for line in (out_dir / "etc/openwrt_release").read_text().splitlines():
+        key, _, val = line.partition("=")
+        metadata[key] = val.strip("'\"")
+    release = metadata.get("DISTRIB_RELEASE", "")
+    if not release or metadata.get("DISTRIB_TARGET") != "ipq40xx/generic":
+        raise RuntimeError("Missing release or incorrect target in etc/openwrt_release")
+    if (release.startswith("24.10.") and manager != "opkg") or (release.startswith("25.12.") and manager != "apk"):
+        raise RuntimeError(f"Unexpected {manager} package metadata for OpenWrt {release}")
+    links = {"bin/sh": "bin/busybox", "lib/ld-musl-armhf.so.1": "lib/libc.so"}
+    for service in SERVICES:
+        matches = list((out_dir / "etc/rc.d").glob(f"S[0-9][0-9]{service}"))
+        if len(matches) != 1:
+            raise RuntimeError(f"Expected one startup link for {service}")
+        links[str(matches[0].relative_to(out_dir))] = "etc/init.d/" + service
+    for name, dest in links.items():
+        link = out_dir / name
+        if not link.is_symlink() or link.readlink().as_posix() not in {"/" + dest, os.path.relpath(dest, os.path.dirname(name))}:
+            raise RuntimeError(f"Required link {name} does not point to {dest}")
     print(f"  [OK] rootfs : {manager}, {len(packages)} installed packages; required package/file set verified")
     return manager, packages, out_dir
 
@@ -364,7 +431,7 @@ def verify_sysupgrade(image_path: Path) -> None:
 
         kpath = tmp_path / "kernel"
         kpath.write_bytes(kernel)
-        check_fit_with_dumpimage(kpath, tmp_path)
+        kernel_version = check_fit_with_dumpimage(kpath, tmp_path)
 
         total_image_size = len(kernel) + len(root)
         margin = MTD17_SIZE - total_image_size
@@ -377,7 +444,7 @@ def verify_sysupgrade(image_path: Path) -> None:
 
         rpath = tmp_path / "root"
         rpath.write_bytes(root)
-        _, _, out_dir = audit_rootfs(rpath, tmp_path)
+        _, _, out_dir = audit_rootfs(rpath, tmp_path, kernel_version)
         defaults_path = out_dir / "etc/uci-defaults/99-asu-defaults"
         has_defaults = defaults_path.is_file()
         print(

@@ -354,9 +354,6 @@ func ParseFIT(data []byte) (*FITImageInfo, error) {
 			if verifiedByImage[name] == 0 {
 				return nil, fmt.Errorf("FIT kernel image %s has no verified hash", name)
 			}
-			if im.desc != "" && info.KernelDescription == "" {
-				info.KernelDescription = im.desc
-			}
 			if im.hasLoad {
 				loadSet[fmt.Sprintf("0x%08x", im.load)] = true
 			}
@@ -391,6 +388,7 @@ func ParseFIT(data []byte) (*FITImageInfo, error) {
 	if !ok || defaultKernel.imgType != "kernel" || len(defaultKernel.data) == 0 {
 		return nil, fmt.Errorf("default configuration references invalid kernel image %q", info.DefaultKernel)
 	}
+	info.KernelDescription = defaultKernel.desc
 	if verifiedByImage[info.DefaultKernel] == 0 {
 		return nil, fmt.Errorf("default kernel image %q has no verified hash", info.DefaultKernel)
 	}
@@ -767,17 +765,17 @@ func verifySysupgrade(path, defaults string) (*SysupgradeReport, error) {
 	if len(rootBytes) < 4 || string(rootBytes[:4]) != "hsqs" {
 		return nil, fmt.Errorf("root is not a valid SquashFS image (magic=%x)", rootBytes[:min(4, len(rootBytes))])
 	}
-	rootAudit, err := auditRootFS(rootBytes, profile, defaults)
-	if err != nil {
-		return nil, fmt.Errorf("root filesystem audit failed: %w", err)
-	}
-
 	fitInfo, err := ParseFIT(kernelBytes)
 	if err != nil {
 		return nil, fmt.Errorf("sysupgrade kernel FIT invalid: %w", err)
 	}
 	if err := ValidateUBoot(fitInfo, profile, false); err != nil {
 		return nil, fmt.Errorf("sysupgrade kernel incompatible with %s U-Boot: %w", profile.Model, err)
+	}
+
+	rootAudit, err := auditRootFS(rootBytes, profile, fitInfo.KernelDescription, defaults)
+	if err != nil {
+		return nil, fmt.Errorf("root filesystem audit failed: %w", err)
 	}
 
 	headroom := device.RootfsSize - int64(len(kernelBytes)+len(rootBytes))

@@ -16,7 +16,9 @@ The embedded local Web UI automatically switches between German and English base
 - **Step 4, Permanent install.** The flasher compares SHA-256 with the confirmed image before and during upload. It checks the board, partition layout, UBI state and remote image before removing `ubi_rootfs`. A recognized procd handoff requires the commencement message, including for exit codes 10, 246, 137 and 143. A timeout leaves the outcome unconfirmed. Keep power connected and check the running system before retrying.
 - **Step 5, Finish.** Verification checks the board, release, SquashFS, all three UBI volumes and the writable UBIFS data volume. The active root must be a writable overlay with its upper directory on that volume. Pending first-boot settings prevent a healthy result. Inactive radios produce a warning so an intentional Ethernet-only setup remains usable. The wizard and web UI compare the running release to the image used in the preceding installation. Standalone verification checks the current system without a previous target release. The MF289F tuning status checks the live IRQ and RPS masks.
 
-The web UI binds Stage 1 confirmation to the selected initramfs SHA-256. Starting a replacement clears the preflight and any pending reboot approval, even when the download or upload fails. If the file changed or the workspace predates this digest, select the image again and repeat the preflight. Each execution consumes its preflight or inspection. Critical rollback holds stay in effect.
+All sysupgrade paths inspect the actual SquashFS, including local uploads and resumed installations. The verifier checks the release target and package manager, reads essential ARM programs, checks startup links for network services and requires the wireless and USB modules for the kernel selected by the FIT. A missing file, unreadable block or mismatch stops the installation. Custom builds that replace the expected OpenWrt services or change their layout may be rejected.
+
+Both guided installers recheck the selected permanent image against its SHA-256 before Stage 1. The web UI requires the digest of each image for Stage 1 confirmation and the permanent image digest for Stage 2. Starting a replacement clears the preflight and any pending reboot approval, even when the download or upload fails. If the file changed or the workspace predates this digest, select the image again and repeat the preflight. Each execution consumes its preflight or inspection. Critical rollback holds stay in effect.
 
 The initial router check has a 45-second limit. During automatic Stage 1 you can cancel this check until the protected write phase starts. The Stage 1 result stays visible after reboot. The reboot button expires before the request is sent, even if the response is lost. Detecting OpenWrt also clears the approval after a manual reboot.
 
@@ -127,6 +129,8 @@ CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o d
 ```
 
 ### Tests
+
+Install `squashfs-tools` on the test host. The tests use `mksquashfs` to create OpenWrt-style XZ filesystems with ARM filtering and boot symlinks. Release binaries use an embedded Go reader and need no external SquashFS tools.
 
 ```bash
 go vet ./...

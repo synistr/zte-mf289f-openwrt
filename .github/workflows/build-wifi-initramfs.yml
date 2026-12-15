@@ -97,6 +97,7 @@ jobs:
             device-tree-compiler \
             file \
             flex \
+            squashfs-tools \
             g++ \
             gawk \
             gcc-multilib \

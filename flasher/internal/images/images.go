@@ -95,6 +95,27 @@ func ParseSHA256Sums(text, filename string) (string, error) {
 	return "", fmt.Errorf("filename %q not found in upstream sha256sums", filename)
 }
 
+// CheckSelectedSysupgrade ensures the permanent image is still available
+// and byte-identical to the audited selection before committing to Stage 1.
+// Stage 2 additionally reopens and audits the image before transferring it.
+func CheckSelectedSysupgrade(image *fit.SysupgradeReport) error {
+	if image == nil || !sha256HexRe.MatchString(image.SHA256) {
+		return errors.New("select and verify the permanent OpenWrt image before Stage 1")
+	}
+	info, err := os.Stat(image.Path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() != image.Size || info.Size() > MaxImageBytes {
+		return errors.New("the selected sysupgrade is missing or changed in size, select and verify it again")
+	}
+	digest, err := fileSHA256(image.Path)
+	if err != nil {
+		return fmt.Errorf("recheck selected sysupgrade: %w", err)
+	}
+	if digest != image.SHA256 {
+		return errors.New("sysupgrade SHA-256 changed since verification, select and verify it again")
+	}
+	return nil
+}
+
 func fileSHA256(path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -379,6 +400,8 @@ var safePkgRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`)
 var safeASUPathPartRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
 type openWrtProfilesManifest struct {
+	Version         string   `json:"version_number"`
+	Target          string   `json:"target"`
 	DefaultPackages []string `json:"default_packages"`
 	Profiles        map[string]struct {
 		DevicePackages []string `json:"device_packages"`
@@ -413,9 +436,15 @@ func (c *Client) asuPackagePlan(ctx context.Context, version string, profile dev
 	if err := json.Unmarshal([]byte(raw), &manifest); err != nil {
 		return nil, nil, fmt.Errorf("decode OpenWrt profile package manifest: %w", err)
 	}
+	if manifest.Version != version || manifest.Target != TargetPlatform {
+		return nil, nil, fmt.Errorf("OpenWrt profiles.json has version %q and target %q, expected %s %s", manifest.Version, manifest.Target, version, TargetPlatform)
+	}
 	profileManifest, ok := manifest.Profiles[profile.OpenWrtProfile]
 	if !ok {
 		return nil, nil, fmt.Errorf("OpenWrt %s profiles.json has no %s profile", version, profile.OpenWrtProfile)
+	}
+	if len(profileManifest.DevicePackages) == 0 {
+		return nil, nil, fmt.Errorf("OpenWrt %s profiles.json has no device packages for %s", version, profile.OpenWrtProfile)
 	}
 	if len(manifest.DefaultPackages) == 0 {
 		return nil, nil, fmt.Errorf("OpenWrt %s profiles.json has no default package set", version)
@@ -715,11 +744,7 @@ func asuSelectionInstalled(installed map[string]bool, selection string) bool {
 	case "nftables":
 		return installed["nftables-json"]
 	case "libustream-mbedtls":
-		for pkg := range installed {
-			if strings.HasPrefix(pkg, "libustream-mbedtls") {
-				return true
-			}
-		}
+		return installed["libustream-mbedtls20201210"]
 	}
 	return false
 }

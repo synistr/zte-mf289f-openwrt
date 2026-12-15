@@ -898,3 +898,27 @@ func TestOptionalChangesVerifyRunningVersion(t *testing.T) {
 		})
 	}
 }
+
+func TestStage2RejectsUnusableRootBeforeRouterIO(t *testing.T) {
+	for _, p := range device.Profiles() {
+		t.Run(p.ID, func(t *testing.T) {
+			kernel := testdata.BuildFIT(p.OpenWrtProfile, p.FITCompatible, p.Model, "ARM OpenWrt Linux-6.12.112", "sha1", false)
+			root := testdata.BuildTestRoot(p.OpenWrtProfile, nil, "25.12.6", "", "6.12.112", func(dir string) {
+				if err := os.Remove(filepath.Join(dir, "usr/sbin/dropbear")); err != nil {
+					t.Fatal(err)
+				}
+			})
+			img := testdata.BuildSysupgradeWithRoot(p.OpenWrtProfile, kernel, root)
+			path := filepath.Join(t.TempDir(), "missing-ssh.bin")
+			if err := os.WriteFile(path, img, 0600); err != nil {
+				t.Fatal(err)
+			}
+			selection := &fit.SysupgradeReport{Path: path, SHA256: fmt.Sprintf("%x", sha256.Sum256(img)), DeviceID: p.ID}
+			r := newInitramfsRouter()
+			result, err := ExecuteSelectedSysupgrade(t.Context(), r, selection, nil, nil)
+			if result != nil || err == nil || !strings.Contains(err.Error(), "usr/sbin/dropbear") || len(r.steps) != 0 || len(r.uploaded) != 0 {
+				t.Fatalf("expected rejection before upload, cleanup or flash, got %v, %v", r.steps, err)
+			}
+		})
+	}
+}

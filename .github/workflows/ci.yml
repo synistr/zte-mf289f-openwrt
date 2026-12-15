@@ -27,6 +27,9 @@ jobs:
           go-version-file: flasher/go.mod
           cache-dependency-path: flasher/go.sum
 
+      - name: Install SquashFS test tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends squashfs-tools
+
       - name: Run Go vet and race tests
         working-directory: flasher
         run: |

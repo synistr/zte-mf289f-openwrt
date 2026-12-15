@@ -180,13 +180,13 @@ func TestStage1ConsumesPreflightAndClearsPriorSuccess(t *testing.T) {
 			if st.Snapshot().Gates.Stage1ExecuteReady {
 				t.Fatal("preflight was not consumed")
 			}
-			deny := doAuthedJSON(t, srv, "POST", "/api/stage1/ssh/run", map[string]any{"host": "127.0.0.1", "mode": "execute", "confirm": true, "image_sha256": st.Snapshot().Initramfs.SHA256})
+			deny := doAuthedJSON(t, srv, "POST", "/api/stage1/ssh/run", map[string]any{"host": "127.0.0.1", "mode": "execute", "confirm": true, "sysupgrade_sha256": st.Snapshot().Sysupgrade.SHA256, "image_sha256": st.Snapshot().Initramfs.SHA256})
 			if deny.Code != 412 || fake.runs != 1 {
 				t.Fatal("uninspected second attempt was not rejected")
 			}
 			srv.recordStage1Result(&stage1.Result{Mode: stage1.ModePreflight, Status: stage1.StatusPreflightOK, ImageMD5: sum})
 		}
-		r := doAuthedJSON(t, srv, "POST", "/api/stage1/ssh/run", map[string]any{"host": "127.0.0.1", "mode": "execute", "confirm": true, "image_sha256": st.Snapshot().Initramfs.SHA256})
+		r := doAuthedJSON(t, srv, "POST", "/api/stage1/ssh/run", map[string]any{"host": "127.0.0.1", "mode": "execute", "confirm": true, "sysupgrade_sha256": st.Snapshot().Sysupgrade.SHA256, "image_sha256": st.Snapshot().Initramfs.SHA256})
 		if r.Code != 202 {
 			t.Fatal(r.Body.String())
 		}
@@ -242,7 +242,7 @@ func TestStage2UnconfirmedTimeout(t *testing.T) {
 		t.Fatal(r.Body.String())
 	}
 	for _, action := range []string{"inspect", "flash"} {
-		r := doAuthedJSON(t, srv, "POST", "/api/stage2/"+action, map[string]any{"host": "127.0.0.1", "confirm": true})
+		r := doAuthedJSON(t, srv, "POST", "/api/stage2/"+action, map[string]any{"host": "127.0.0.1", "confirm": true, "image_sha256": st.Snapshot().Sysupgrade.SHA256})
 		if r.Code != 202 {
 			t.Fatal(r.Body.String())
 		}
@@ -424,6 +424,7 @@ func TestRebootAndStage2Recovery(t *testing.T) {
 					body["confirm_reboot"] = true
 				}
 				if action == "stage2/flash" {
+					body["image_sha256"] = s.State.Snapshot().Sysupgrade.SHA256
 					body["confirm"] = true
 				}
 				rec := doAuthedJSON(t, s, "POST", "/api/"+action, body)
