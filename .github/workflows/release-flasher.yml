@@ -92,6 +92,11 @@ jobs:
         working-directory: flasher
         env:
           MF289F_RUN_ASU_INTEGRATION: "1"
+          # Production ASU currently rejects 25.12.6 before image creation with
+          # its own openwrt:section repository error. Keep one real custom build
+          # as a release gate while the official-image gate above covers both
+          # supported release families and both router profiles.
+          MF289F_ASU_VERSION: "24.10.8"
         run: go test -count=1 -run TestRealASUCustomBuildIfEnabled -v ./internal/images
 
       - name: Build static release binaries
@@ -138,6 +143,10 @@ jobs:
             else
               git log --no-merges --reverse --max-count=20 --pretty='- %s (`%h`)' "$CURRENT_REF"
             fi
+            echo ""
+            echo "### Current ASU limitation"
+            echo ""
+            echo "The production ASU service currently rejects OpenWrt 25.12.6 custom requests with an upstream \`openwrt:section\` repository error before creating an image. Official 25.12.6 images pass the release audit. Custom 24.10.8 images are built and audited by this release workflow."
             echo ""
             echo "### Downloads"
             echo ""
