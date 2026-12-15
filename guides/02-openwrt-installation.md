@@ -1,13 +1,13 @@
 # 02: Image Preparation & Two-Stage OpenWrt Installation
 
-The [mf289f-flasher](../flasher/README.md) Web UI and CLI wizard automate this procedure. The manual steps below use the standalone MF289F scripts.
+The [ZTE2WRT](../flasher/README.md) Web UI and CLI wizard automate this procedure. The manual steps below use the standalone MF289F scripts.
 
-We used the original scripts to install 24.10.8 on an MF289F Ver.A(T2) with Vodafone DE B08. The examples below use `zte_mf289f` and rootfs on mtd17. The MF286D profile has a different image identity and rootfs on mtd9. A user [reported a successful install on Nordic B14](https://github.com/synistr/zte-mf289f-openwrt/issues/1#issuecomment-7711742005) and a separate modem issue.
+We used the original scripts to install 24.10.8 on an MF289F Ver.A(T2) with Vodafone DE B08. The examples below use `zte_mf289f` and rootfs on mtd17. The MF286D profile has a different image identity and rootfs on mtd9. A user [reported a successful install on Nordic B14](https://github.com/synistr/zte-openwrt-flasher/issues/1#issuecomment-7711742005) and a separate modem issue.
 
 ## 1. Choosing the OpenWrt version
 
-- OpenWrt 25.12.6 on Linux 6.12 with apk is the default in mf289f-flasher. Our MF289F Ver.A(T2) later ran this version. For custom builds, mf289f-flasher verifies `profiles.json` against OpenWrt's published SHA-256, uses additive mode (`diff_packages=false`), then checks the image for all default, device and requested packages. It also enables both wifi-device and wifi-iface in first-boot Wi-Fi defaults.
-- OpenWrt 24.10.8 build r29233-443ec4032a on Linux 6.6.144 with opkg: verified conservative fallback on Ver.A(T2) with kmod-ath10k-ct, ath10k-firmware-qca4019-ct, native board-2.bin calibration for both 2.4 GHz at `bmi-board-id=20` and 5 GHz at `bmi-board-id=21`, and Snapdragon X24 QMI, MBIM, and NCM support on USB ID 19d2:1432. Earlier 25.12.x builds had upstream ath10k_ahb reports on ipq40xx in OpenWrt GitHub issues #22793 and #27032, so 24.10.8 remains selectable in mf289f-flasher if you prefer Linux 6.6.
+- OpenWrt 25.12.6 on Linux 6.12 with apk is the default in ZTE2WRT. Our MF289F Ver.A(T2) later ran this version. For custom builds, ZTE2WRT verifies `profiles.json` against OpenWrt's published SHA-256, uses additive mode (`diff_packages=false`), then checks the image for all default, device and requested packages. It also enables both wifi-device and wifi-iface in first-boot Wi-Fi defaults.
+- OpenWrt 24.10.8 build r29233-443ec4032a on Linux 6.6.144 with opkg: verified conservative fallback on Ver.A(T2) with kmod-ath10k-ct, ath10k-firmware-qca4019-ct, native board-2.bin calibration for both 2.4 GHz at `bmi-board-id=20` and 5 GHz at `bmi-board-id=21`, and Snapdragon X24 QMI, MBIM, and NCM support on USB ID 19d2:1432. Earlier 25.12.x builds had upstream ath10k_ahb reports on ipq40xx in OpenWrt GitHub issues #22793 and #27032, so 24.10.8 remains selectable in ZTE2WRT if you prefer Linux 6.6.
 
 ## 2. Prepare both OpenWrt images
 
@@ -19,7 +19,7 @@ Download the official unmodified release image from [downloads.openwrt.org](http
 
 - openwrt-25.12.6-ipq40xx-generic-zte_mf289f-initramfs-zImage.itb (or the 24.10.8 equivalent)
 
-Verify its SHA-256 against upstream sha256sums, then check U-Boot 2012.07 compatibility locally. Both [scripts/verify_initramfs.sh](../scripts/verify_initramfs.sh) and `mf289f-flasher verify-initramfs` bind the default configuration to the MF289F kernel/device tree, recompute its hashes, and reject unsupported hash algorithms or any external FIT ramdisk-1 overlay. The standalone shell verifier requires `u-boot-tools` and `device-tree-compiler`:
+Verify its SHA-256 against upstream sha256sums, then check U-Boot 2012.07 compatibility locally. Both [scripts/verify_initramfs.sh](../scripts/verify_initramfs.sh) and `zte2wrt verify-initramfs` bind the default configuration to the MF289F kernel/device tree, recompute its hashes, and reject unsupported hash algorithms or any external FIT ramdisk-1 overlay. The standalone shell verifier requires `u-boot-tools` and `device-tree-compiler`:
 
 ```bash
 ./scripts/verify_initramfs.sh openwrt-25.12.6-ipq40xx-generic-zte_mf289f-initramfs-zImage.itb
@@ -28,11 +28,11 @@ Verify its SHA-256 against upstream sha256sums, then check U-Boot 2012.07 compat
 > [!IMPORTANT]
 > Do not patch a custom FIT ramdisk-1 into initramfs-zImage.itb to pre-enable Wi-Fi in Stage 1. DE B08 U-Boot 2012.07's `ft_board_setup()` stack overwrites the tail bytes of small appended ramdisk-1 overlays, as detailed in [04-pitfalls-and-lessons-learned.md](04-pitfalls-and-lessons-learned.md). Use the unmodified official initramfs-zImage.itb and connect over the Ethernet LAN port for Stage 2, or compile a dedicated Buildroot initramfs without ramdisk-1.
 
-If your PC has no Ethernet port for Stage 2, you can build an optional temporary Wi-Fi setup initramfs from official OpenWrt sources via [.github/workflows/build-wifi-initramfs.yml](../.github/workflows/build-wifi-initramfs.yml) and [scripts/prepare_initramfs_wifi_files.sh](../scripts/prepare_initramfs_wifi_files.sh). Because the setup scripts are compiled directly into the kernel's embedded initramfs rather than appended as FIT ramdisk-1, the resulting .itb passes strict verification and can be selected directly in Web UI Step 1A or via `./mf289f-flasher wizard --initramfs <path-to-itb>`.
+If your PC has no Ethernet port for Stage 2, you can build an optional temporary Wi-Fi setup initramfs from official OpenWrt sources via [.github/workflows/build-wifi-initramfs.yml](../.github/workflows/build-wifi-initramfs.yml) and [scripts/prepare_initramfs_wifi_files.sh](../scripts/prepare_initramfs_wifi_files.sh). Because the setup scripts are compiled directly into the kernel's embedded initramfs rather than appended as FIT ramdisk-1, the resulting .itb passes strict verification and can be selected directly in Web UI Step 1A or via `./zte2wrt wizard --initramfs <path-to-itb>`.
 
 ### B. Stage 2 image: custom squashfs-sysupgrade.bin
 
-Use the [OpenWrt Firmware Selector](https://firmware-selector.openwrt.org/?version=25.12.6&target=ipq40xx%2Fgeneric&id=zte_mf289f) (or [24.10.8](https://firmware-selector.openwrt.org/?version=24.10.8&target=ipq40xx%2Fgeneric&id=zte_mf289f)) or [mf289f-flasher](../flasher/README.md) to build a custom squashfs-sysupgrade.bin with:
+Use the [OpenWrt Firmware Selector](https://firmware-selector.openwrt.org/?version=25.12.6&target=ipq40xx%2Fgeneric&id=zte_mf289f) (or [24.10.8](https://firmware-selector.openwrt.org/?version=24.10.8&target=ipq40xx%2Fgeneric&id=zte_mf289f)) or [ZTE2WRT](../flasher/README.md) to build a custom squashfs-sysupgrade.bin with:
 
 1. Packages:
    - For **OpenWrt 25.12.6** (default, apk): keep the pre-populated default MF289F packages in Customize installed packages and append [templates/openwrt-25.12-addon-packages.txt](../templates/openwrt-25.12-addon-packages.txt). Do not paste the older 24.10.8 opkg list onto 25.12.
@@ -84,7 +84,7 @@ For serial recovery or stock firmwares that lack the `CHANGE_MODE` / `chkSvr` pa
 
 ### Automatic stock root access (factory mode + chkSvr)
 
-Both `mf289f-flasher` and [scripts/mf289f_root.py](../scripts/mf289f_root.py) implement the two-step unauthenticated local root path discovered in stock ZTE MF289F userland (analyzed offline in Vodafone IT B01 and live-verified on Vodafone DE B08):
+Both `zte2wrt` and [scripts/mf289f_root.py](../scripts/mf289f_root.py) implement the two-step unauthenticated local root path discovered in stock ZTE MF289F userland (analyzed offline in Vodafone IT B01 and live-verified on Vodafone DE B08):
 
 1. **Auto-enabling factory mode (`CHANGE_MODE`):** `chkSvr` only listens on TCP 3535 while factory mode (`fac_mode=1`) is active. If TCP 3535 is closed because the router is in normal mode (`fac_mode=0`), the tool reads `wa_inner_version`, `cr_version`, and `RD` from `/goform/goform_get_cmd_process`, computes `AD = md5(md5(wa_inner_version + cr_version) + RD)`, and posts `isTest=false&goformId=CHANGE_MODE&change_mode=1&AD=<AD>` to `/goform/goform_set_cmd_process`. On the MF289F, this runs `mode_change 1` and starts `chkSvr` inside the running OS without rebooting; the tool then waits up to 6 seconds for TCP 3535 to open.
 2. **Non-blocking version read (`0xe6`):** A read-only `0xe6` request to TCP 3535 reads `cr_version`. Vodafone DE `CR_VDFDEMF289FV1.0.0B08` and Nordic `Nordic_MF286D_B14` are recognized reference versions. Other builds trigger a warning. A known model conflict stops installation. The MTD, UBI and stock FIT checks still apply.

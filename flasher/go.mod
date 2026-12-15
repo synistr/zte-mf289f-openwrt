@@ -1,4 +1,4 @@
-module github.com/synistr/zte-mf289f-openwrt/flasher
+module github.com/synistr/zte-openwrt-flasher/flasher
 
 go 1.26.12
 

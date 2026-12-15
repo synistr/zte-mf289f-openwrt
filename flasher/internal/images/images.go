@@ -17,8 +17,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/device"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/fit"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/device"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/fit"
 )
 
 const (
@@ -135,7 +135,7 @@ func (c *Client) fetchText(ctx context.Context, url string, maxBytes int64) (str
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("User-Agent", "mf289f-flasher/1.0")
+	req.Header.Set("User-Agent", "zte2wrt/1.0")
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
 		return "", err
@@ -156,7 +156,7 @@ func (c *Client) downloadToFile(ctx context.Context, url, tmpPath, expectedSHA25
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("User-Agent", "mf289f-flasher/1.0")
+	req.Header.Set("User-Agent", "zte2wrt/1.0")
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
 		return "", err
@@ -681,7 +681,7 @@ func (c *Client) BuildCustomSysupgradeASUForDeviceVersion(
 		Packages:     pkgs,
 		DiffPackages: false,
 		Defaults:     defaultsScript,
-		Client:       "mf289f-flasher/1.0",
+		Client:       "zte2wrt/1.0",
 	}
 	parsed, err := c.requestASUBuild(ctx, payload, emit)
 	if errors.Is(err, errASUSection) && payload.canRetrySection(requiredPkgs) {

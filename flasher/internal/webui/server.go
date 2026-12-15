@@ -15,15 +15,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/backup"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/device"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/fit"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/images"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stage1"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stage2"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stockroot"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/support"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/transport"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/backup"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/device"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/fit"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/images"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/stage1"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/stage2"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/stockroot"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/support"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/transport"
 )
 
 //go:embed static/*

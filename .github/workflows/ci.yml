@@ -67,20 +67,20 @@ jobs:
           set -euo pipefail
           OUT="$GITHUB_WORKSPACE/dist"
           mkdir -p "$OUT"
-          CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "$OUT/mf289f-flasher-linux-amd64" ./cmd/mf289f-flasher
-          CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$OUT/mf289f-flasher-linux-arm64" ./cmd/mf289f-flasher
-          CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$OUT/mf289f-flasher-darwin-arm64" ./cmd/mf289f-flasher
-          CGO_ENABLED=0 GOOS=darwin  GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "$OUT/mf289f-flasher-darwin-amd64" ./cmd/mf289f-flasher
-          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "$OUT/mf289f-flasher-windows-amd64.exe" ./cmd/mf289f-flasher
-          CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$OUT/mf289f-flasher-windows-arm64.exe" ./cmd/mf289f-flasher
-          "$OUT/mf289f-flasher-linux-amd64" version
-          "$OUT/mf289f-flasher-linux-amd64" help >/dev/null
-          (cd "$OUT" && sha256sum mf289f-flasher-* > SHA256SUMS)
+          CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "$OUT/zte2wrt-linux-amd64" ./cmd/zte2wrt
+          CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$OUT/zte2wrt-linux-arm64" ./cmd/zte2wrt
+          CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$OUT/zte2wrt-darwin-arm64" ./cmd/zte2wrt
+          CGO_ENABLED=0 GOOS=darwin  GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "$OUT/zte2wrt-darwin-amd64" ./cmd/zte2wrt
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "$OUT/zte2wrt-windows-amd64.exe" ./cmd/zte2wrt
+          CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$OUT/zte2wrt-windows-arm64.exe" ./cmd/zte2wrt
+          "$OUT/zte2wrt-linux-amd64" version
+          "$OUT/zte2wrt-linux-amd64" help >/dev/null
+          (cd "$OUT" && sha256sum zte2wrt-* > SHA256SUMS)
           cat "$OUT/SHA256SUMS"
 
       - name: Upload CI binaries artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mf289f-flasher-binaries
+          name: zte2wrt-binaries
           path: dist/
           retention-days: 30

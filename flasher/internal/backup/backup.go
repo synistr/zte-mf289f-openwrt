@@ -18,9 +18,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/device"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/fit"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/transport"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/device"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/fit"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/transport"
 )
 
 // PartitionSpec remains an alias for callers that render partition metadata.

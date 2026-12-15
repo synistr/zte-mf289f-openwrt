@@ -14,12 +14,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/backup"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/fit"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stage1"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stage2"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stockroot"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/transport"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/backup"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/fit"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/stage1"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/stage2"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/stockroot"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/transport"
 )
 
 type wizardFakeStock struct {
@@ -477,7 +477,7 @@ func TestWizardStage1RollbackGuidance(t *testing.T) {
 		t.Fatalf("expected critical error on Exit 32, got: %v", err)
 	}
 	if errOut := trFail.stderr.String(); !strings.Contains(errOut, "ROUTER NICHT NEU STARTEN") ||
-		!strings.Contains(errOut, "./mf289f-flasher root 'ubirsvol /dev/ubi0 -N kernel -S 34 && ubiupdatevol /dev/ubi0_0 /tmp/stock_kernel_backup.bin") ||
+		!strings.Contains(errOut, "./zte2wrt root 'ubirsvol /dev/ubi0 -N kernel -S 34 && ubiupdatevol /dev/ubi0_0 /tmp/stock_kernel_backup.bin") ||
 		!strings.Contains(errOut, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb") {
 		t.Fatalf("expected critical manual restore guidance on stderr, got:\n%s", errOut)
 	}
@@ -665,7 +665,7 @@ func TestWizardEmitsSupportReportOnBackupPartitionMismatch(t *testing.T) {
 		"### Device Support Report",
 		"CR_VDFITMF289F1V1.0.0B10 (untested)",
 		`mtd9: 02000000 00020000 "rootfs"`,
-		"https://github.com/synistr/zte-mf289f-openwrt/issues/new",
+		"https://github.com/synistr/zte-openwrt-flasher/issues/new",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("expected %q in wizard stdout:\n%s", want, out)
@@ -701,7 +701,7 @@ func TestWizardResumeCommands(t *testing.T) {
 				} else {
 					// Let the shell parse only the generated words, without running the installer.
 					out, err := exec.Command("sh", "-c", "printf '%s\\n' "+cmd).Output()
-					want := []string{"mf289f-flasher", "wizard", "--device", model, "--from", "stage2", "--sysupgrade", path}
+					want := []string{"zte2wrt", "wizard", "--device", model, "--from", "stage2", "--sysupgrade", path}
 					if err != nil || string(out) != strings.Join(want, "\n")+"\n" {
 						t.Fatalf("resume arguments %q, err=%v", out, err)
 					}

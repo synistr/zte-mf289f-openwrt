@@ -93,7 +93,7 @@ Three clean, upgrade-safe changes fix this without modifying the modem or patchi
    - Before: ~100 Mbps down, with CPU0 saturated and CPU1 to CPU3 idle at 0 IRQs.
    - After: up to 368.9 Mbps down with balanced load across all 4 cores: CPU0 at ~30%, CPU1 handling the USB 3 modem at ~56%, CPU2 at ~58%, and CPU3 handling 5 GHz Wi-Fi at ~60%.
 
-The MF289F flasher includes this tuning by default in custom builds. You can also enable it in Step 5. OpenWrt can reset the RPS masks after network and firewall changes. The flasher installs a [platform hook](../flasher/internal/tuning/install-packet-steering.sh) that runs OpenWrt steering first and reapplies the tuner in mode 2. It preserves any existing custom hook. For a manual installation, run the linked installer on the MF289F after installing the tuner. To undo the hook, remove only the copy marked `Managed by mf289f-flasher` and its entry in the sysupgrade configuration.
+ZTE2WRT includes this tuning by default in custom builds for the MF289F. You can also enable it in Step 5. OpenWrt can reset the RPS masks after network and firewall changes. The flasher installs a [platform hook](../flasher/internal/tuning/install-packet-steering.sh) that runs OpenWrt steering first and reapplies the tuner in mode 2. It preserves any existing custom hook. For a manual installation, run the linked installer on the MF289F after installing the tuner. To undo the hook, remove only the copy marked `Managed by mf289f-flasher` and its entry in the sysupgrade configuration.
 
 ### C. Automatic QMI LTE reconnect with Watchcat
 
@@ -102,7 +102,7 @@ OpenWrt's qmi.sh disables `--autoconnect` on Dual-Stack ipv4v6 sessions, and uqm
 > [!IMPORTANT]
 > Do not use Watchcat's built-in "Restart Interface" mode for QMI. It only toggles `ip link set wwan0 down/up`, which does not rebuild a dead QMI PDP session. Use Watchcat's "Run Script" mode, configured as `run_script`, instead so `ifdown lte && sleep 3 && ifup lte` runs cleanly without touching Wi-Fi or LAN.
 
-1. Copy [templates/lte-reconnect.sh](../templates/lte-reconnect.sh) to `/usr/sbin/lte-reconnect.sh` with `chmod 755` and add it to `/etc/sysupgrade.conf`, or install it in Step 5 of mf289f-flasher via the Web UI or wizard.
+1. Copy [templates/lte-reconnect.sh](../templates/lte-reconnect.sh) to `/usr/sbin/lte-reconnect.sh` with `chmod 755` and add it to `/etc/sysupgrade.conf`, or install it in Step 5 of ZTE2WRT via the Web UI or wizard.
 2. Configure Watchcat under Services > Watchcat:
    - Rule 1 for IPv4: Mode = Run Script, Period = 2m, Ping Period = 30s, Ping Hosts = "1.1.1.1 9.9.9.9", Interface = wwan0, Address Family = IPv4, Script = `/usr/sbin/lte-reconnect.sh`.
    - Rule 2 for IPv6: Mode = Run Script, Period = 3m, Ping Period = 60s, Ping Hosts = "2606:4700:4700::1111 2620:fe::fe", Interface = wwan0, Address Family = IPv6, Script = `/usr/sbin/lte-reconnect.sh`. A 60-second cooldown lock inside the script prevents duplicate reconnects.

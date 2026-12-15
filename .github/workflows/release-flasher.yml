@@ -1,4 +1,4 @@
-name: Release mf289f-flasher
+name: Release ZTE2WRT
 
 on:
   push:
@@ -107,14 +107,14 @@ jobs:
           set -euo pipefail
           OUT="$GITHUB_WORKSPACE/dist"
           mkdir -p "$OUT"
-          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "$OUT/mf289f-flasher-windows-amd64.exe" ./cmd/mf289f-flasher
-          CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$OUT/mf289f-flasher-windows-arm64.exe" ./cmd/mf289f-flasher
-          CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$OUT/mf289f-flasher-darwin-arm64" ./cmd/mf289f-flasher
-          CGO_ENABLED=0 GOOS=darwin  GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "$OUT/mf289f-flasher-darwin-amd64" ./cmd/mf289f-flasher
-          CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "$OUT/mf289f-flasher-linux-amd64" ./cmd/mf289f-flasher
-          CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$OUT/mf289f-flasher-linux-arm64" ./cmd/mf289f-flasher
-          "$OUT/mf289f-flasher-linux-amd64" version
-          (cd "$OUT" && sha256sum mf289f-flasher-* > SHA256SUMS)
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "$OUT/zte2wrt-windows-amd64.exe" ./cmd/zte2wrt
+          CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$OUT/zte2wrt-windows-arm64.exe" ./cmd/zte2wrt
+          CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$OUT/zte2wrt-darwin-arm64" ./cmd/zte2wrt
+          CGO_ENABLED=0 GOOS=darwin  GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "$OUT/zte2wrt-darwin-amd64" ./cmd/zte2wrt
+          CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "$OUT/zte2wrt-linux-amd64" ./cmd/zte2wrt
+          CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$OUT/zte2wrt-linux-arm64" ./cmd/zte2wrt
+          "$OUT/zte2wrt-linux-amd64" version
+          (cd "$OUT" && sha256sum zte2wrt-* > SHA256SUMS)
           ls -lh "$OUT"
           cat "$OUT/SHA256SUMS"
 
@@ -132,9 +132,9 @@ jobs:
           fi
           PREVIOUS_TAG="$(git describe --tags --abbrev=0 "${CURRENT_REF}^" 2>/dev/null || true)"
           {
-            echo "## mf289f-flasher ${TAG}"
+            echo "## ZTE2WRT ${TAG}"
             echo ""
-            echo "Single static binaries for migrating the ZTE MF289F or MF286D to OpenWrt without UART. We tested the original installation scripts on an MF289F Vodafone DE B08 Ver.A(T2). For the MF286D profile, a user [reported a successful installation on Nordic B14](https://github.com/synistr/zte-mf289f-openwrt/issues/1#issuecomment-7711742005) and a separate modem issue. No external runtime dependencies (no Python, no dumpimage, no external SSH client)."
+            echo "Single static binaries for migrating the ZTE MF289F or MF286D to OpenWrt without UART. We tested the original installation scripts on an MF289F Vodafone DE B08 Ver.A(T2). For the MF286D profile, a user [reported a successful installation on Nordic B14](https://github.com/synistr/zte-openwrt-flasher/issues/1#issuecomment-7711742005) and a separate modem issue. No external runtime dependencies (no Python, no dumpimage, no external SSH client)."
             echo ""
             echo "### What's changed"
             echo ""
@@ -154,16 +154,16 @@ jobs:
             echo ""
             echo "| Platform | File |"
             echo "|---|---|"
-            echo "| Windows (x64) | \`mf289f-flasher-windows-amd64.exe\` |"
-            echo "| Windows (ARM64) | \`mf289f-flasher-windows-arm64.exe\` |"
-            echo "| macOS (Apple Silicon) | \`mf289f-flasher-darwin-arm64\` |"
-            echo "| macOS (Intel) | \`mf289f-flasher-darwin-amd64\` |"
-            echo "| Linux (x86_64, static) | \`mf289f-flasher-linux-amd64\` |"
-            echo "| Linux (ARM64, static) | \`mf289f-flasher-linux-arm64\` |"
+            echo "| Windows (x64) | \`zte2wrt-windows-amd64.exe\` |"
+            echo "| Windows (ARM64) | \`zte2wrt-windows-arm64.exe\` |"
+            echo "| macOS (Apple Silicon) | \`zte2wrt-darwin-arm64\` |"
+            echo "| macOS (Intel) | \`zte2wrt-darwin-amd64\` |"
+            echo "| Linux (x86_64, static) | \`zte2wrt-linux-amd64\` |"
+            echo "| Linux (ARM64, static) | \`zte2wrt-linux-arm64\` |"
             echo ""
             echo "### Quick start"
             echo ""
-            echo "- Browser UI (default): run the binary directly (on macOS/Linux: \`chmod +x mf289f-flasher-* && ./mf289f-flasher-*\`)."
+            echo "- Browser UI (default): run the binary directly (on macOS/Linux: \`chmod +x zte2wrt-* && ./zte2wrt-*\`)."
             echo "- Guided terminal workflow: pass \`wizard\` (supports \`--from stage2\` / \`--from postinstall\` and \`--lang en|de\`)."
             echo "- Verify your download against \`SHA256SUMS\` before running."
             echo ""
@@ -175,7 +175,7 @@ jobs:
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
-            gh release edit "$TAG" --title "mf289f-flasher ${TAG}" --notes-file "$NOTES_FILE"
+            gh release edit "$TAG" --title "ZTE2WRT ${TAG}" --notes-file "$NOTES_FILE"
           else
             EXTRA_ARGS=()
             if [[ "$PRERELEASE" == "true" ]]; then
@@ -183,7 +183,7 @@ jobs:
             fi
             gh release create "$TAG" dist/* \
               --target "$GITHUB_SHA" \
-              --title "mf289f-flasher ${TAG}" \
+              --title "ZTE2WRT ${TAG}" \
               --notes-file "$NOTES_FILE" \
               "${EXTRA_ARGS[@]}"
           fi

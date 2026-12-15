@@ -16,16 +16,16 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/backup"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/device"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/fit"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/images"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stage1"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stage2"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stockroot"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/support"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/transport"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/webui"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/backup"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/device"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/fit"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/images"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/stage1"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/stage2"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/stockroot"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/support"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/transport"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/webui"
 	"golang.org/x/term"
 )
 
@@ -755,7 +755,7 @@ func (w *wizardApp) stage2ResumeCommand(path string) string {
 		// PowerShell uses two apostrophes inside a single-quoted literal.
 		arg = "'" + strings.ReplaceAll(path, "'", "''") + "'"
 	}
-	return fmt.Sprintf("mf289f-flasher wizard --device %s --from stage2 --sysupgrade %s", w.opts.deviceID, arg)
+	return fmt.Sprintf("zte2wrt wizard --device %s --from stage2 --sysupgrade %s", w.opts.deviceID, arg)
 }
 
 func (w *wizardApp) runStage2(ctx context.Context, sysRep *fit.SysupgradeReport, waitForInitramfs bool) error {
@@ -901,8 +901,8 @@ func (w *wizardApp) runStage2(ctx context.Context, sysRep *fit.SysupgradeReport,
 			"If needed, connect this PC to your new OpenWrt Wi-Fi or the LAN Ethernet port.",
 		))
 		fmt.Fprintln(w.stdout, w.tr(
-			"Zum späteren Prüfen: mf289f-flasher wizard --from postinstall",
-			"To verify later: mf289f-flasher wizard --from postinstall",
+			"Zum späteren Prüfen: zte2wrt wizard --from postinstall",
+			"To verify later: zte2wrt wizard --from postinstall",
 		))
 		retry, rerr := w.confirmDefaultYes(w.tr("Erneut auf den Neustart warten?", "Keep waiting for reboot?"))
 		if rerr != nil {
@@ -956,8 +956,8 @@ func (w *wizardApp) finish(ctx context.Context, justRebooted bool) error {
 			w.log("postinstall", w.tr("OpenWrt ist noch nicht gesund: ", "OpenWrt is not healthy yet: ")+strings.Join(append(report.Errors, report.Warnings...), "; "))
 		}
 		fmt.Fprintln(w.stdout, w.tr(
-			"Zum späteren Prüfen: mf289f-flasher wizard --from postinstall",
-			"To check later: mf289f-flasher wizard --from postinstall",
+			"Zum späteren Prüfen: zte2wrt wizard --from postinstall",
+			"To check later: zte2wrt wizard --from postinstall",
 		))
 		retry, rerr := w.confirmDefaultYes(w.tr("Post-Install-Prüfung erneut ausführen?", "Retry post-install verification?"))
 		if rerr != nil {
@@ -1094,7 +1094,7 @@ func cmdWizard(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if fs.NArg() != 0 {
-		fmt.Fprintln(stderr, "Usage: mf289f-flasher wizard [options]")
+		fmt.Fprintln(stderr, "Usage: zte2wrt wizard [options]")
 		return 2
 	}
 	lang, err := parseCLILang(opts.lang)

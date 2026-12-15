@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	"github.com/CalebQ42/squashfs"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/device"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/device"
 )
 
 // Use the reader with ARM BCJ support. OpenWrt uses this XZ filter on

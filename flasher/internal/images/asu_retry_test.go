@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/device"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/testdata"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/device"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/testdata"
 )
 
 const sectionFailure = "Error: Impossible package selection: missing (openwrt:section)"

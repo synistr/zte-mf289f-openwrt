@@ -1,5 +1,5 @@
 name: ZTE router compatibility report
-description: Submit a read-only mf289f-flasher report to help add support for another model or firmware.
+description: Submit a read-only ZTE2WRT report to help add support for another model or firmware.
 title: "[Compatibility]: "
 body:
   - type: markdown
@@ -13,7 +13,7 @@ body:
     id: report
     attributes:
       label: Generated device support report
-      description: Paste the complete Markdown produced by `mf289f-flasher report` or the Web UI's Create support report button.
+      description: Paste the complete Markdown produced by `zte2wrt report` or the Web UI's Create support report button.
       placeholder: Paste the generated report here.
     validations:
       required: true

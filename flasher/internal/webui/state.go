@@ -9,13 +9,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/backup"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/device"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/fit"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stage1"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stage2"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stockroot"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/support"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/backup"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/device"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/fit"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/stage1"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/stage2"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/stockroot"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/support"
 )
 
 const (
@@ -161,7 +161,7 @@ func NewAppState(workspaceDir string) (*AppState, error) {
 		subs:         make(map[chan sseEvent]struct{}),
 	}
 	s.loadPersisted()
-	s.Log("info", "system", fmt.Sprintf("mf289f-flasher started. Workspace: %s", absDir))
+	s.Log("info", "system", fmt.Sprintf("ZTE2WRT started. Workspace: %s", absDir))
 	return s, nil
 }
 

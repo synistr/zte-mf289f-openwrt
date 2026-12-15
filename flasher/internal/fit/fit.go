@@ -18,7 +18,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/device"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/device"
 )
 
 const (

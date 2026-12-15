@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/testdata"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/testdata"
 )
 
 // All paths below are ordinary files under t.TempDir. The script runs with

@@ -8,5 +8,7 @@ __pycache__/
 mf289f-workspace/
 flasher/mf289f-flasher
 flasher/mf289f-flasher.exe
+flasher/zte2wrt
+flasher/zte2wrt.exe
 flasher/dist/
 dist/

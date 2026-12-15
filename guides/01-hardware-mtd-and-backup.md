@@ -53,7 +53,7 @@ On stock Linux 3.14.77, gluebi also exposes the two UBI volumes inside mtd17 dyn
 
 ## 3. Full read-only backup of mtd0 to mtd19, 130 MiB
 
-Before modifying any flash partition, dump all 20 partitions and verify every single file. [mf289f-flasher](../flasher/README.md) automates this in Step 2 through the Web UI, the guided CLI wizard, or `mf289f-flasher backup`: if TCP 3535 is closed in normal mode, it enables factory mode automatically via the unauthenticated stock web API (`CHANGE_MODE`), reads `cr_version` through read-only chkSvr opcode 0xe6 (warning on untested builds instead of blocking), opens temporary root access through opcode 0xd1, and streams all 20 partitions to the PC. If you prefer minimal standalone tooling instead of the Go binary, use [scripts/mf289f_root.py](../scripts/mf289f_root.py) below (an already open root shell also works).
+Before modifying any flash partition, dump all 20 partitions and verify every single file. [ZTE2WRT](../flasher/README.md) automates this in Step 2 through the Web UI, the guided CLI wizard, or `zte2wrt backup`: if TCP 3535 is closed in normal mode, it enables factory mode automatically via the unauthenticated stock web API (`CHANGE_MODE`), reads `cr_version` through read-only chkSvr opcode 0xe6 (warning on untested builds instead of blocking), opens temporary root access through opcode 0xd1, and streams all 20 partitions to the PC. If you prefer minimal standalone tooling instead of the Go binary, use [scripts/mf289f_root.py](../scripts/mf289f_root.py) below (an already open root shell also works).
 
 ### Dump commands
 
@@ -115,7 +115,7 @@ On macOS, replace `md5sum "$out" | awk '{print $1}'` with `md5 -q "$out"` and `s
 
 ## 4. Offline U-Boot 2012.07 and stock boot-format verification
 
-Before flashing anything, verify these four items offline from mtd06.bin and mtd17.bin, which `mf289f-flasher audit-backup` automates:
+Before flashing anything, verify these four items offline from mtd06.bin and mtd17.bin, which `zte2wrt audit-backup` automates:
 
 1. U-Boot build identity in mtd06.bin:
    Vodafone DE B08 runs:
@@ -132,7 +132,7 @@ Before flashing anything, verify these four items offline from mtd06.bin and mtd
    - Confirm the same raw-FIT format on your own backup. If your unit has a different header, stop because the Stage 1 boot-format assumption does not match.
 
 3. FIT hash restriction in U-Boot 2012.07:
-   The `fit_image_check_hashes()` routine only supports crc32, sha1, and md5. Any FIT image containing a sha256 hash node fails with an unsupported-hash error and will not boot. Always verify every initramfs and sysupgrade kernel image offline using mf289f-flasher, [scripts/verify_initramfs.sh](../scripts/verify_initramfs.sh), or [scripts/verify_sysupgrade.py](../scripts/verify_sysupgrade.py).
+   The `fit_image_check_hashes()` routine only supports crc32, sha1, and md5. Any FIT image containing a sha256 hash node fails with an unsupported-hash error and will not boot. Always verify every initramfs and sysupgrade kernel image offline using ZTE2WRT, [scripts/verify_initramfs.sh](../scripts/verify_initramfs.sh), or [scripts/verify_sysupgrade.py](../scripts/verify_sysupgrade.py).
 
 4. ART calibration check in mtd09.bin:
    Confirm mtd09.bin is populated at precal@1000 and precal@5000, with ART+0x9000 filled with 0xff on Ver.A(T2).

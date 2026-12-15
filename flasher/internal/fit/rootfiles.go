@@ -10,7 +10,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/device"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/device"
 )
 
 var kernelReleasePattern = regexp.MustCompile("Linux-([0-9]+[.][0-9]+[.][0-9]+[a-zA-Z0-9._+-]*)$")

@@ -1,10 +1,10 @@
-# OpenWrt-Flasher für ZTE-LTE-Router
+# ZTE2WRT – OpenWrt-Flasher für ZTE-Router
 
 **Installiere OpenWrt über das lokale Netzwerk, ohne das Gehäuse zu öffnen, zu löten oder einen UART-Adapter anzuschließen.**
 
-[English version](README.md) · [Neueste Version herunterladen](https://github.com/synistr/zte-mf289f-openwrt/releases/latest) · [Kompatibilität](#kompatibilität) · [Erste Schritte](#herunterladen-und-starten) · [Problem melden](https://github.com/synistr/zte-mf289f-openwrt/issues)
+[English version](README.md) · [Neueste Version herunterladen](https://github.com/synistr/zte-openwrt-flasher/releases/latest) · [Kompatibilität](#kompatibilität) · [Erste Schritte](#herunterladen-und-starten) · [Problem melden](https://github.com/synistr/zte-openwrt-flasher/issues)
 
-Wir wollen mit einem Flasher möglichst viele LTE-Router von ZTE unterstützen. Die ersten beiden Geräteprofile gibt es für den **MF289F** und den **MF286D**.
+Mit ZTE2WRT wollen wir möglichst viele LTE-Router von ZTE unterstützen. Die ersten beiden Geräteprofile gibt es für den **MF289F** und den **MF286D**.
 
 Beide Router haben dieselben 20 Flash-Partitionen, die Firmware nummeriert sie aber unterschiedlich. Das Geräteprofil ordnet die Partitionen zu und legt fest, welche OpenWrt-Images zum Modell passen. Die [fünf Installationsschritte](#ablauf-im-überblick) bleiben gleich.
 
@@ -15,31 +15,31 @@ Ein Häkchen steht für eine erfolgreiche OpenWrt-Installation auf der jeweilige
 | Modell und Variante | Status | Was wir wissen |
 |---|---|---|
 | **MF289F Vodafone DE B08, Ver.A(T2)** | ✅ **Am Gerät getestet** | Wir haben OpenWrt 24.10.8 mit den ursprünglichen Skripten auf `CR_VDFDEMF289FV1.0.0B08` installiert. Später lief auf demselben Router auch 25.12.6. |
-| **MF286D** | ✅ **Unterstützt**<br>[Bericht einreichen][device-report] | [Nutzerbericht #1 (Nordic B14)](https://github.com/synistr/zte-mf289f-openwrt/issues/1#issuecomment-7711742005) bestätigt die erfolgreiche OpenWrt-Installation und nennt ein separates Modemproblem. |
+| **MF286D** | ✅ **Unterstützt**<br>[Bericht einreichen][device-report] | [Nutzerbericht #1 (Nordic B14)](https://github.com/synistr/zte-openwrt-flasher/issues/1#issuecomment-7711742005) bestätigt die erfolgreiche OpenWrt-Installation und nennt ein separates Modemproblem. |
 | **MF289F Vodafone IT B01 und T-Mobile PL** | 🔍 **Firmware analysiert**<br>[Bericht einreichen][device-report] | Beide Firmwareversionen verwenden denselben Zugriffsweg wie Vodafone DE B08. |
 | **MF289F Ver.A(T1)** | 📋 **[Bericht einreichen][device-report]** | Bei der Backup-Prüfung unterscheidet der Flasher [T1 und T2](guides/01-hardware-mtd-and-backup.md). Die vollständige Installation haben wir nur auf T2 getestet. |
 | **Andere regionale MF289F-Versionen** | 📋 **[Bericht einreichen][device-report]** | Wir vergleichen die Partitionstabelle mit der von Vodafone DE B08. |
 | **MF289D, MF297D, MF287 Pro, MF286C, MF282+** | 📋 **[Bericht einreichen][device-report]** | Für diese Modelle gibt es noch kein Installationsprofil. Ein rein lesender Gerätebericht hilft uns, Firmware und Partitionstabelle zu prüfen. |
 | **MF287+, MF286R, MF286A und MF286** | ⚠️ **Nicht unterstützt** | Die geprüfte Firmware unterstützt die Versionsabfrage. Ihr fehlt jedoch die Methode, die der Flasher für den Root-Zugriff verwendet. |
 
-[device-report]: https://github.com/synistr/zte-mf289f-openwrt/issues/new?template=compatibility_report.yml
+[device-report]: https://github.com/synistr/zte-openwrt-flasher/issues/new?template=compatibility_report.yml
 
 ### Weitere ZTE-Modelle unterstützen
 
-Die Partitionstabelle für das MF286D-Profil stammt aus dem [Bericht eines Nutzers](https://github.com/synistr/zte-mf289f-openwrt/issues/1). Dein Bericht zeigt uns, was wir übernehmen können und wo sich dein Modell oder deine Firmware unterscheidet.
+Die Partitionstabelle für das MF286D-Profil stammt aus dem [Bericht eines Nutzers](https://github.com/synistr/zte-openwrt-flasher/issues/1). Dein Bericht zeigt uns, was wir übernehmen können und wo sich dein Modell oder deine Firmware unterscheidet.
 
-1. Lade den [neuesten Flasher](https://github.com/synistr/zte-mf289f-openwrt/releases/latest) herunter.
+1. Lade den [neuesten Flasher](https://github.com/synistr/zte-openwrt-flasher/releases/latest) herunter. Bis einschließlich v1.1.2 ersetzt du in den Beispielen `zte2wrt` durch `mf289f-flasher`.
 2. Verbinde dich über das Original-LAN oder -WLAN mit dem Router.
 3. Erzeuge den rein lesenden Bericht:
 
    ```bash
-   ./mf289f-flasher-* report
+   ./zte2wrt-* report
    ```
 
    Unter Windows:
 
    ```powershell
-   .\mf289f-flasher-windows-amd64.exe report
+   .\zte2wrt-windows-amd64.exe report
    ```
 
    Alternativ öffnest du die Web-UI und wählst in Schritt 2 **Support-Bericht erstellen**. Falls der Router nicht unter `192.168.0.1` erreichbar ist, hänge `--router 192.168.x.1` an.
@@ -50,28 +50,30 @@ Die Partitionstabelle für das MF286D-Profil stammt aus dem [Bericht eines Nutze
 
 ## Herunterladen und starten
 
-Lade die passende Programmdatei und `SHA256SUMS` von der [neuesten Version](https://github.com/synistr/zte-mf289f-openwrt/releases/latest) herunter. Du brauchst weder das Admin-Passwort der Originalfirmware noch einen SSH-Server auf dem Router.
+Bis einschließlich v1.1.2 beginnen die Dateinamen mit `mf289f-flasher-`. Verwende in den folgenden Befehlen den Dateinamen deines Downloads.
+
+Lade die passende Programmdatei und `SHA256SUMS` von der [neuesten Version](https://github.com/synistr/zte-openwrt-flasher/releases/latest) herunter. Du brauchst weder das Admin-Passwort der Originalfirmware noch einen SSH-Server auf dem Router.
 
 Wähle in der Weboberfläche oder mit der Option `--device` im Assistenten das genaue Modell vom Typenschild deines Routers. Die Profilwahl ist unabhängig von Mobilfunkanbieter und SIM-Karte.
 
 ### Windows
 
-Starte `mf289f-flasher-windows-amd64.exe` per Doppelklick oder öffne den Terminal-Wizard in PowerShell:
+Starte `zte2wrt-windows-amd64.exe` per Doppelklick oder öffne den Terminal-Wizard in PowerShell:
 
 ```powershell
-.\mf289f-flasher-windows-amd64.exe wizard
+.\zte2wrt-windows-amd64.exe wizard
 ```
 
 ### Linux und macOS
 
 ```bash
-chmod +x mf289f-flasher-*
-./mf289f-flasher-*          # Geführte Browser-Oberfläche
-./mf289f-flasher-* wizard   # Geführter Terminal-Ablauf
+chmod +x zte2wrt-*
+./zte2wrt-*          # Geführte Browser-Oberfläche
+./zte2wrt-* wizard   # Geführter Terminal-Ablauf
 ```
 
 <p align="center">
-  <img src="assets/webui-de.png" alt="mf289f-flasher Web-UI" width="760">
+  <img src="assets/webui-de.png" alt="ZTE2WRT Web-UI" width="760">
 </p>
 
 ### Was der Flasher übernimmt
@@ -157,7 +159,7 @@ Erlaube den Flasher in der Windows-Firewall im **Privaten Netzwerk**. Der Router
 Prüfe `SHA256SUMS` und entferne anschließend das Quarantäne-Attribut der heruntergeladenen Datei:
 
 ```bash
-xattr -d com.apple.quarantine ./mf289f-flasher-*
+xattr -d com.apple.quarantine ./zte2wrt-*
 ```
 
 ### Linux
@@ -184,7 +186,7 @@ Go 1.26 oder neuer wird benötigt.
 ```bash
 cd flasher
 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" \
-  -o mf289f-flasher ./cmd/mf289f-flasher
+  -o zte2wrt ./cmd/zte2wrt
 ```
 
 Alle Befehle und Entwicklungsdetails stehen in der [Flasher-Dokumentation](flasher/README.md).

@@ -116,18 +116,18 @@ jobs:
             zlib1g-dev \
             zstd
 
-      - name: Setup Go for mf289f-flasher FIT verifier
+      - name: Setup Go for ZTE2WRT FIT verifier
         uses: actions/setup-go@v5
         with:
           go-version-file: flasher/go.mod
           cache-dependency-path: flasher/go.sum
 
-      - name: Build mf289f-flasher verifier binary
+      - name: Build ZTE2WRT verifier binary
         working-directory: flasher
         run: |
           set -euo pipefail
           go test ./...
-          go build -o "$RUNNER_TEMP/mf289f-flasher" ./cmd/mf289f-flasher
+          go build -o "$RUNNER_TEMP/zte2wrt" ./cmd/zte2wrt
 
       - name: Clone official OpenWrt release tag
         run: |
@@ -234,10 +234,10 @@ jobs:
           OUT_ITB="$DIST_DIR/$OUT_NAME"
           cp "$BUILT_ITB" "$OUT_ITB"
 
-          # 1. Hard gate via our own mf289f-flasher Go verifier:
+          # 1. Hard gate via our own ZTE2WRT Go verifier:
           #    enforces 0xd00dfeed, config@ap.dk04.1-c1, 0x80208000,
           #    crc32/sha1/md5 only (no sha256), and NO external ramdisk-1.
-          "$RUNNER_TEMP/mf289f-flasher" verify-initramfs "$OUT_ITB"
+          "$RUNNER_TEMP/zte2wrt" verify-initramfs "$OUT_ITB"
 
           # 2. Cross-check with U-Boot dumpimage and assert Stage-1 LEB safety ceiling
           DUMP_OUT="$(dumpimage -l "$OUT_ITB")"

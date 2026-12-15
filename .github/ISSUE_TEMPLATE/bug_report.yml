@@ -47,9 +47,9 @@ body:
     attributes:
       label: Tool used
       options:
-        - mf289f-flasher Web UI
-        - mf289f-flasher wizard (CLI)
-        - mf289f-flasher single-step subcommand
+        - ZTE2WRT Web UI
+        - ZTE2WRT wizard (CLI)
+        - ZTE2WRT single-step subcommand
         - Standalone scripts (mf289f_root.py / router_stage1_initramfs.sh)
     validations:
       required: true

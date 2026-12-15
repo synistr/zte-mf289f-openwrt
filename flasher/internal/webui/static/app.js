@@ -15,7 +15,7 @@
 
   const I18N = {
     de: {
-      "app.title": "ZTE MF289F / MF286D zu OpenWrt",
+      "app.title": "ZTE2WRT – OpenWrt-Flasher für ZTE-Router",
       "app.subtitle": "Wähle das Router-Modell unabhängig vom Mobilfunkanbieter.",
       "conn.connecting": "Starte…",
       "conn.connected": "App bereit",
@@ -25,7 +25,7 @@
       "critical.body":
         "Lass den Router unbedingt <strong>eingeschaltet</strong> und trenne nicht den Strom. Das Original-Kernel-Backup liegt noch im Arbeitsspeicher unter <code>/tmp/stock_kernel_backup.bin</code> und geht bei einem Neustart verloren. Stelle es sofort über ein Terminal auf diesem PC wieder her (oder führe den inneren Befehl direkt in deiner offenen Root-Shell aus):",
       "critical.verify":
-        'Die ursprüngliche LEB-Zahl, Backup-MD5, <code>upd_marker=0</code>, <code>corrupted=0</code> und der unveränderte <code>ubi_rootfs</code>-Zustand müssen bestätigt sein. Schlägt die manuelle Rücksicherung fehl, lass den Router eingeschaltet, sichere das Log und hol dir Hilfe über ein <a href="https://github.com/synistr/zte-mf289f-openwrt/issues" target="_blank" rel="noopener">GitHub-Issue</a> oder das <a href="https://forum.openwrt.org/" target="_blank" rel="noopener">OpenWrt-Forum</a>.',
+        'Die ursprüngliche LEB-Zahl, Backup-MD5, <code>upd_marker=0</code>, <code>corrupted=0</code> und der unveränderte <code>ubi_rootfs</code>-Zustand müssen bestätigt sein. Schlägt die manuelle Rücksicherung fehl, lass den Router eingeschaltet, sichere das Log und hol dir Hilfe über ein <a href="https://github.com/synistr/zte-openwrt-flasher/issues" target="_blank" rel="noopener">GitHub-Issue</a> oder das <a href="https://forum.openwrt.org/" target="_blank" rel="noopener">OpenWrt-Forum</a>.',
       "critical.missingAllocation":
         "Die ursprüngliche Kernel-LEB-Zahl fehlt im gespeicherten Ergebnis. Schreibe das Backup nicht blind. Ermittle zuerst <code>kernel(&lt;N&gt; LEBs)</code> aus der <code>PREFLIGHT_OK</code>-Zeile im vollständigen Log.",
       "critical.confirm": "Ich habe Kernel-LEBs, Originaldaten und den vollständigen UBI-Zustand wiederhergestellt und geprüft.",
@@ -337,7 +337,7 @@
       "rep.routerOutput": "Komplette Router-Ausgabe",
       "rep.rollbackOkTitle": "Was jetzt zu tun ist (Originalfirmware wurde wiederhergestellt)",
       "rep.rollbackOkSteps":
-        '<ol><li><strong>Originalzustand wiederhergestellt:</strong> Der Stock-Kernel (<code>ubi0_0</code>) wurde Byte für Byte aus dem RAM zurückgeschrieben und verifiziert (<code>upd_marker=0</code>, <code>corrupted=0</code>). Das Stock-Rootfs (<code>ubi0_1</code>) wurde nicht verändert.</li><li><strong>Ursache vor einem neuen Versuch prüfen:</strong> Öffne unten die Router-Ausgabe und prüfe den Speicherstatus per <code>./mf289f-flasher root \'ubinfo -a; dmesg | tail -n 40\'</code>, um NAND-Fehler oder steigende Bad PEBs auszuschließen.</li><li>Die RAM-Sicherung blockiert einen zweiten Versuch bis zum nächsten Start (Exit 35). Lösche sie nicht.</li><li>Du kannst die Originalfirmware weiterverwenden. Für einen neuen Versuch nach diesem bestätigten Rollback zuerst die Ursache klären, sauber in die Originalfirmware neu starten und dann in Schritt A den Flash-Status und die freien LEBs prüfen. Tritt der Rollback erneut auf, brich ab und hol dir mit dem Log Hilfe über ein <a href="https://github.com/synistr/zte-mf289f-openwrt/issues" target="_blank" rel="noopener">GitHub-Issue</a>, im <a href="https://forum.openwrt.org/" target="_blank" rel="noopener">OpenWrt-Forum</a> oder im <a href="https://openwrt.org/contact" target="_blank" rel="noopener">OpenWrt-Live-Chat (Matrix/IRC)</a>. Gib das erkannte Geräteprofil an und prüfe jeden Schreibbefehl selbst.</li></ol>',
+        '<ol><li><strong>Originalzustand wiederhergestellt:</strong> Der Stock-Kernel (<code>ubi0_0</code>) wurde Byte für Byte aus dem RAM zurückgeschrieben und verifiziert (<code>upd_marker=0</code>, <code>corrupted=0</code>). Das Stock-Rootfs (<code>ubi0_1</code>) wurde nicht verändert.</li><li><strong>Ursache vor einem neuen Versuch prüfen:</strong> Öffne unten die Router-Ausgabe und prüfe den Speicherstatus per <code>./zte2wrt root \'ubinfo -a; dmesg | tail -n 40\'</code>, um NAND-Fehler oder steigende Bad PEBs auszuschließen.</li><li>Die RAM-Sicherung blockiert einen zweiten Versuch bis zum nächsten Start (Exit 35). Lösche sie nicht.</li><li>Du kannst die Originalfirmware weiterverwenden. Für einen neuen Versuch nach diesem bestätigten Rollback zuerst die Ursache klären, sauber in die Originalfirmware neu starten und dann in Schritt A den Flash-Status und die freien LEBs prüfen. Tritt der Rollback erneut auf, brich ab und hol dir mit dem Log Hilfe über ein <a href="https://github.com/synistr/zte-openwrt-flasher/issues" target="_blank" rel="noopener">GitHub-Issue</a>, im <a href="https://forum.openwrt.org/" target="_blank" rel="noopener">OpenWrt-Forum</a> oder im <a href="https://openwrt.org/contact" target="_blank" rel="noopener">OpenWrt-Live-Chat (Matrix/IRC)</a>. Gib das erkannte Geräteprofil an und prüfe jeden Schreibbefehl selbst.</li></ol>',
       "rep.rollbackFailTitle": "Sofortmaßnahme (Router nicht neu starten)",
       "rep.rollbackFailSteps":
         "Folge dem roten Hinweisbanner ganz oben auf dieser Seite, um <code>/tmp/stock_kernel_backup.bin</code> manuell wiederherzustellen, bevor du den Router neu startest.",
@@ -389,7 +389,7 @@
     },
 
     en: {
-      "app.title": "ZTE MF289F / MF286D to OpenWrt",
+      "app.title": "ZTE2WRT – OpenWrt Flasher for ZTE Routers",
       "app.subtitle": "Choose the router model regardless of carrier.",
       "conn.connecting": "Starting…",
       "conn.connected": "App ready",
@@ -399,7 +399,7 @@
       "critical.body":
         "Keep the router <strong>powered on</strong> and do not unplug power. The stock kernel backup is still in RAM at <code>/tmp/stock_kernel_backup.bin</code> and will be lost on reboot. Restore it immediately from a terminal on this PC (or run the inner command directly if you have an open root shell):",
       "critical.verify":
-        'The original LEB count, backup MD5, <code>upd_marker=0</code>, <code>corrupted=0</code>, and unchanged <code>ubi_rootfs</code> state must all be confirmed. If manual restore fails, keep the router powered on, save the log, and get help through a <a href="https://github.com/synistr/zte-mf289f-openwrt/issues" target="_blank" rel="noopener">GitHub issue</a> or the <a href="https://forum.openwrt.org/" target="_blank" rel="noopener">OpenWrt Forum</a>.',
+        'The original LEB count, backup MD5, <code>upd_marker=0</code>, <code>corrupted=0</code>, and unchanged <code>ubi_rootfs</code> state must all be confirmed. If manual restore fails, keep the router powered on, save the log, and get help through a <a href="https://github.com/synistr/zte-openwrt-flasher/issues" target="_blank" rel="noopener">GitHub issue</a> or the <a href="https://forum.openwrt.org/" target="_blank" rel="noopener">OpenWrt Forum</a>.',
       "critical.missingAllocation":
         "The original kernel LEB count is missing from the saved result. Do not write the backup blindly. First recover <code>kernel(&lt;N&gt; LEBs)</code> from the <code>PREFLIGHT_OK</code> line in the complete log.",
       "critical.confirm": "I restored and verified the kernel LEB allocation, original bytes, and complete UBI state.",
@@ -711,7 +711,7 @@
       "rep.routerOutput": "Full router output",
       "rep.rollbackOkTitle": "What to do now (stock firmware was restored)",
       "rep.rollbackOkSteps":
-        '<ol><li><strong>Stock state restored:</strong> The stock kernel (<code>ubi0_0</code>) was restored byte-for-byte from RAM and verified (<code>upd_marker=0</code>, <code>corrupted=0</code>). Stock rootfs (<code>ubi0_1</code>) was not modified.</li><li><strong>Investigate before retrying:</strong> Expand the router output below and inspect flash health via <code>./mf289f-flasher root \'ubinfo -a; dmesg | tail -n 40\'</code> to check for NAND errors or growing bad PEBs.</li><li>The RAM backup blocks a second attempt during this boot (exit 35). Do not delete it.</li><li>You can keep using the stock firmware. To retry after this verified rollback, first resolve the cause, reboot cleanly into stock firmware, then repeat Step A to check flash health and free LEBs. If it rolls back again, stop retrying and get help with the log through a <a href="https://github.com/synistr/zte-mf289f-openwrt/issues" target="_blank" rel="noopener">GitHub issue</a>, the <a href="https://forum.openwrt.org/" target="_blank" rel="noopener">OpenWrt Forum</a>, or <a href="https://openwrt.org/contact" target="_blank" rel="noopener">OpenWrt Matrix/IRC</a>. Include the detected device profile and verify every write command yourself.</li></ol>',
+        '<ol><li><strong>Stock state restored:</strong> The stock kernel (<code>ubi0_0</code>) was restored byte-for-byte from RAM and verified (<code>upd_marker=0</code>, <code>corrupted=0</code>). Stock rootfs (<code>ubi0_1</code>) was not modified.</li><li><strong>Investigate before retrying:</strong> Expand the router output below and inspect flash health via <code>./zte2wrt root \'ubinfo -a; dmesg | tail -n 40\'</code> to check for NAND errors or growing bad PEBs.</li><li>The RAM backup blocks a second attempt during this boot (exit 35). Do not delete it.</li><li>You can keep using the stock firmware. To retry after this verified rollback, first resolve the cause, reboot cleanly into stock firmware, then repeat Step A to check flash health and free LEBs. If it rolls back again, stop retrying and get help with the log through a <a href="https://github.com/synistr/zte-openwrt-flasher/issues" target="_blank" rel="noopener">GitHub issue</a>, the <a href="https://forum.openwrt.org/" target="_blank" rel="noopener">OpenWrt Forum</a>, or <a href="https://openwrt.org/contact" target="_blank" rel="noopener">OpenWrt Matrix/IRC</a>. Include the detected device profile and verify every write command yourself.</li></ol>',
       "rep.rollbackFailTitle": "Immediate action required (do not reboot)",
       "rep.rollbackFailSteps":
         "Follow the red recovery banner at the top of this page to restore <code>/tmp/stock_kernel_backup.bin</code> manually before rebooting the router.",
@@ -1126,7 +1126,7 @@
     $("criticalVerifyNote").innerHTML = t(criticalUBIState ? "critical.ubiVerify" : hasRollbackAllocation ? "critical.verify" : "critical.missingAllocation");
     $("criticalConfirmText").textContent = t(criticalUBIState ? "critical.ubiConfirm" : "critical.confirm");
     if (hasRollbackAllocation) {
-      $("criticalRestoreCommand").textContent = `./mf289f-flasher root 'ubirsvol /dev/ubi0 -N kernel -S ${originalKernelLEBs} && ubiupdatevol /dev/ubi0_0 /tmp/stock_kernel_backup.bin && sync && printf "LEBs=" && cat /sys/class/ubi/ubi0_0/reserved_ebs && printf "upd_marker/corrupted=" && cat /sys/class/ubi/ubi0_0/upd_marker /sys/class/ubi/ubi0_0/corrupted && head -c "$(wc -c < /tmp/stock_kernel_backup.bin)" /dev/ubi0_0 | md5sum && ubinfo -a'`;
+      $("criticalRestoreCommand").textContent = `./zte2wrt root 'ubirsvol /dev/ubi0 -N kernel -S ${originalKernelLEBs} && ubiupdatevol /dev/ubi0_0 /tmp/stock_kernel_backup.bin && sync && printf "LEBs=" && cat /sys/class/ubi/ubi0_0/reserved_ebs && printf "upd_marker/corrupted=" && cat /sys/class/ubi/ubi0_0/upd_marker /sys/class/ubi/ubi0_0/corrupted && head -c "$(wc -c < /tmp/stock_kernel_backup.bin)" /dev/ubi0_0 | md5sum && ubinfo -a'`;
     }
     $("criticalRestoreCommand").classList.toggle("hidden", criticalUBIState || !hasRollbackAllocation);
 

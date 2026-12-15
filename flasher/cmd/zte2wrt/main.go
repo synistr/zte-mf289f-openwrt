@@ -17,16 +17,16 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/backup"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/device"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/fit"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/images"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stage1"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stage2"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/stockroot"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/support"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/transport"
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/webui"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/backup"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/device"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/fit"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/images"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/stage1"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/stage2"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/stockroot"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/support"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/transport"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/webui"
 )
 
 const defaultAddr = "127.0.0.1:18289"
@@ -61,7 +61,7 @@ func runWithInput(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 		case "stage2":
 			return cmdStage2(args[1:], stdout, stderr)
 		case "version":
-			fmt.Fprintf(stdout, "mf289f-flasher v%s (targets: ZTE MF289F + MF286D -> OpenWrt, default %s, %s/%s)\n",
+			fmt.Fprintf(stdout, "ZTE2WRT v%s (targets: ZTE MF289F + MF286D -> OpenWrt, default %s, %s/%s)\n",
 				webui.AppVersion, images.DefaultOpenWrtVersion, runtime.GOOS, runtime.GOARCH)
 			return 0
 		case "help":
@@ -78,20 +78,20 @@ func runWithInput(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 
 func printUsage(w io.Writer) {
 	if detectSystemLang() == "de" {
-		fmt.Fprintf(w, `mf289f-flasher v%s - ZTE MF289F / MF286D -> OpenWrt %s
+		fmt.Fprintf(w, `ZTE2WRT v%s - ZTE MF289F / MF286D -> OpenWrt %s
 
 Verwendung:
-  mf289f-flasher [Optionen]                  Startet die localhost-Web-UI und öffnet den Browser
-  mf289f-flasher wizard [Optionen]           Geführter CLI-Ablauf wie in der Web-UI (--from, --lang de|en)
-  mf289f-flasher root [Optionen] [command]   Führt einen Befehl über chkSvr als root aus (Standard: id)
-  mf289f-flasher report [Optionen]           Erstellt einen Read-only-Gerätebericht für ein GitHub-Issue
-  mf289f-flasher backup [Optionen]           Automatisches 20-Partitionen-Backup über chkSvr
-  mf289f-flasher stage1 [Optionen]           Stage-1-Preflight oder Flash über chkSvr
-  mf289f-flasher stage2 [Optionen]           Stage-2-Prüfung oder sysupgrade über OpenWrt-SSH
-  mf289f-flasher verify-initramfs <file.itb> Pure-Go Offline-Prüfung (FIT + eingebettete Geräteidentität)
-  mf289f-flasher verify-sysupgrade <file.bin> Pure-Go Offline-Prüfung (SquashFS + FIT + Rootfs-Headroom)
-  mf289f-flasher audit-backup <backup-dir>   Pure-Go Prüfung aller 20 Partitionen (130 MiB) + U-Boot/ART/UBI-Audit
-  mf289f-flasher version                     Version & Zielplattform anzeigen
+  zte2wrt [Optionen]                  Startet die localhost-Web-UI und öffnet den Browser
+  zte2wrt wizard [Optionen]           Geführter CLI-Ablauf wie in der Web-UI (--from, --lang de|en)
+  zte2wrt root [Optionen] [command]   Führt einen Befehl über chkSvr als root aus (Standard: id)
+  zte2wrt report [Optionen]           Erstellt einen Read-only-Gerätebericht für ein GitHub-Issue
+  zte2wrt backup [Optionen]           Automatisches 20-Partitionen-Backup über chkSvr
+  zte2wrt stage1 [Optionen]           Stage-1-Preflight oder Flash über chkSvr
+  zte2wrt stage2 [Optionen]           Stage-2-Prüfung oder sysupgrade über OpenWrt-SSH
+  zte2wrt verify-initramfs <file.itb> Pure-Go Offline-Prüfung (FIT + eingebettete Geräteidentität)
+  zte2wrt verify-sysupgrade <file.bin> Pure-Go Offline-Prüfung (SquashFS + FIT + Rootfs-Headroom)
+  zte2wrt audit-backup <backup-dir>   Pure-Go Prüfung aller 20 Partitionen (130 MiB) + U-Boot/ART/UBI-Audit
+  zte2wrt version                     Version & Zielplattform anzeigen
 
 Optionen (Web-UI):
   --addr string       Localhost-Adresse (Standard: %s; nur Loopback erlaubt)
@@ -112,20 +112,20 @@ Gemeinsame SSH-Optionen für wizard und stage2:
 `, webui.AppVersion, images.TargetOpenWrtVersion, defaultAddr)
 		return
 	}
-	fmt.Fprintf(w, `mf289f-flasher v%s - ZTE MF289F / MF286D -> OpenWrt %s
+	fmt.Fprintf(w, `ZTE2WRT v%s - ZTE MF289F / MF286D -> OpenWrt %s
 
 Usage:
-  mf289f-flasher [options]                   Start the localhost Web UI and open the browser
-  mf289f-flasher wizard [options]            Guided CLI workflow matching the Web UI (--from, --lang en|de)
-  mf289f-flasher root [options] [command]    Run a root command through chkSvr (default: id)
-  mf289f-flasher report [options]            Collect a read-only device support report for GitHub Issues
-  mf289f-flasher backup [options]            Automated 20-partition full backup through chkSvr
-  mf289f-flasher stage1 [options]            Stage 1 preflight or ubi0_0 flash through chkSvr
-  mf289f-flasher stage2 [options]            Stage 2 initramfs inspect or sysupgrade over OpenWrt SSH
-  mf289f-flasher verify-initramfs <file.itb> Pure-Go offline verification (FIT + embedded device identity)
-  mf289f-flasher verify-sysupgrade <file.bin> Pure-Go offline verification (SquashFS + FIT + rootfs headroom)
-  mf289f-flasher audit-backup <backup-dir>   Pure-Go audit of all 20 partitions (130 MiB) + U-Boot/ART/UBI
-  mf289f-flasher version                     Print version and target platform
+  zte2wrt [options]                   Start the localhost Web UI and open the browser
+  zte2wrt wizard [options]            Guided CLI workflow matching the Web UI (--from, --lang en|de)
+  zte2wrt root [options] [command]    Run a root command through chkSvr (default: id)
+  zte2wrt report [options]            Collect a read-only device support report for GitHub Issues
+  zte2wrt backup [options]            Automated 20-partition full backup through chkSvr
+  zte2wrt stage1 [options]            Stage 1 preflight or ubi0_0 flash through chkSvr
+  zte2wrt stage2 [options]            Stage 2 initramfs inspect or sysupgrade over OpenWrt SSH
+  zte2wrt verify-initramfs <file.itb> Pure-Go offline verification (FIT + embedded device identity)
+  zte2wrt verify-sysupgrade <file.bin> Pure-Go offline verification (SquashFS + FIT + rootfs headroom)
+  zte2wrt audit-backup <backup-dir>   Pure-Go audit of all 20 partitions (130 MiB) + U-Boot/ART/UBI
+  zte2wrt version                     Print version and target platform
 
 Web UI options:
   --addr string       Loopback bind address (default: %s; loopback only)
@@ -158,8 +158,8 @@ func cmdVerifyInitramfs(args []string, stdout, stderr io.Writer) int {
 	}
 	if fs.NArg() != 1 {
 		fmt.Fprintln(stderr, trLang(lang,
-			"Verwendung: mf289f-flasher verify-initramfs <openwrt-...-initramfs-zImage.itb>",
-			"Usage: mf289f-flasher verify-initramfs <openwrt-...-initramfs-zImage.itb>"))
+			"Verwendung: zte2wrt verify-initramfs <openwrt-...-initramfs-zImage.itb>",
+			"Usage: zte2wrt verify-initramfs <openwrt-...-initramfs-zImage.itb>"))
 		return 2
 	}
 	rep, err := fit.VerifyInitramfs(fs.Arg(0), *allowRamdisk)
@@ -197,8 +197,8 @@ func cmdVerifySysupgrade(args []string, stdout, stderr io.Writer) int {
 	}
 	if fs.NArg() != 1 {
 		fmt.Fprintln(stderr, trLang(lang,
-			"Verwendung: mf289f-flasher verify-sysupgrade <openwrt-...-squashfs-sysupgrade.bin>",
-			"Usage: mf289f-flasher verify-sysupgrade <openwrt-...-squashfs-sysupgrade.bin>"))
+			"Verwendung: zte2wrt verify-sysupgrade <openwrt-...-squashfs-sysupgrade.bin>",
+			"Usage: zte2wrt verify-sysupgrade <openwrt-...-squashfs-sysupgrade.bin>"))
 		return 2
 	}
 	rep, err := fit.VerifySysupgrade(fs.Arg(0))
@@ -246,8 +246,8 @@ func cmdAuditBackup(args []string, stdout, stderr io.Writer) int {
 	}
 	if fs.NArg() != 1 {
 		fmt.Fprintln(stderr, trLang(lang,
-			"Verwendung: mf289f-flasher audit-backup <backup-verzeichnis>",
-			"Usage: mf289f-flasher audit-backup <backup-dir>"))
+			"Verwendung: zte2wrt audit-backup <backup-verzeichnis>",
+			"Usage: zte2wrt audit-backup <backup-dir>"))
 		return 2
 	}
 	m, err := backup.VerifyExistingBackupDir(fs.Arg(0))
@@ -319,13 +319,13 @@ func (o *stockCLIFlags) probeStockTarget(ctx context.Context, lang string, clien
 	}
 	if rep.VerifiedFirmware {
 		fmt.Fprintf(stderr, trLang(lang,
-			"[mf289f] %s bei %s bestätigt: %s\n",
-			"[mf289f] Confirmed %s at %s: %s\n"),
+			"[zte2wrt] %s bei %s bestätigt: %s\n",
+			"[zte2wrt] Confirmed %s at %s: %s\n"),
 			rep.Firmware, rep.RouterIP, rep.Identity)
 	} else {
 		fmt.Fprintf(stderr, trLang(lang,
-			"[mf289f] WARNUNG: Ungetestete Firmware %q bei %s (%s); fahre mit exakten Geräteprofil-/MTD-/UBI-/FIT-Prüfungen fort\n",
-			"[mf289f] WARNING: untested firmware %q at %s (%s); continuing with exact device-profile/MTD/UBI/FIT checks\n"),
+			"[zte2wrt] WARNUNG: Ungetestete Firmware %q bei %s (%s); fahre mit exakten Geräteprofil-/MTD-/UBI-/FIT-Prüfungen fort\n",
+			"[zte2wrt] WARNING: untested firmware %q at %s (%s); continuing with exact device-profile/MTD/UBI/FIT checks\n"),
 			rep.Firmware, rep.RouterIP, rep.Identity)
 	}
 	return rep, nil
@@ -349,15 +349,15 @@ func emitCLISupportReport(ctx context.Context, lang string, runner transport.Run
 	sr, err := support.Collect(collectCtx, runner, opts)
 	if err != nil {
 		fmt.Fprintf(stderr, trLang(lang,
-			"[mf289f] Hinweis: Support-Bericht konnte nicht gesammelt werden: %v\n",
-			"[mf289f] Note: could not collect device support report: %v\n"), err)
+			"[zte2wrt] Hinweis: Support-Bericht konnte nicht gesammelt werden: %v\n",
+			"[zte2wrt] Note: could not collect device support report: %v\n"), err)
 		return
 	}
 	if saveDir != "" {
 		if savedPath, saveErr := support.SaveToWorkspace(saveDir, sr); saveErr == nil {
 			fmt.Fprintf(stderr, trLang(lang,
-				"[mf289f] Read-only-Support-Bericht gespeichert unter: %s\n",
-				"[mf289f] Read-only support report saved to: %s\n"), savedPath)
+				"[zte2wrt] Read-only-Support-Bericht gespeichert unter: %s\n",
+				"[zte2wrt] Read-only support report saved to: %s\n"), savedPath)
 		}
 	}
 	fmt.Fprintln(stdout)
@@ -367,8 +367,8 @@ func emitCLISupportReport(ctx context.Context, lang string, runner transport.Run
 	fmt.Fprint(stdout, sr.Markdown)
 	fmt.Fprintln(stdout, "=======================================================================================")
 	fmt.Fprintf(stderr, trLang(lang,
-		"[mf289f] GitHub-Issue erstellen: %s\n",
-		"[mf289f] Open GitHub issue: %s\n"), sr.IssueURL)
+		"[zte2wrt] GitHub-Issue erstellen: %s\n",
+		"[zte2wrt] Open GitHub issue: %s\n"), sr.IssueURL)
 }
 
 func cmdReport(args []string, stdout, stderr io.Writer) int {
@@ -382,8 +382,8 @@ func cmdReport(args []string, stdout, stderr io.Writer) int {
 	}
 	if fs.NArg() != 0 {
 		fmt.Fprintln(stderr, trLang(lang,
-			"Verwendung: mf289f-flasher report [--output device-support-report.md] [Live-Optionen]",
-			"Usage: mf289f-flasher report [--output device-support-report.md] [live options]"))
+			"Verwendung: zte2wrt report [--output device-support-report.md] [Live-Optionen]",
+			"Usage: zte2wrt report [--output device-support-report.md] [live options]"))
 		return 2
 	}
 	client := o.client()
@@ -416,14 +416,14 @@ func cmdReport(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		fmt.Fprintf(stderr, trLang(lang,
-			"[mf289f] Support-Bericht gespeichert: %s\n",
-			"[mf289f] Support report saved: %s\n"), *outPath)
+			"[zte2wrt] Support-Bericht gespeichert: %s\n",
+			"[zte2wrt] Support report saved: %s\n"), *outPath)
 	} else {
 		fmt.Fprint(stdout, sr.Markdown)
 	}
 	fmt.Fprintf(stderr, trLang(lang,
-		"[mf289f] GitHub-Issue erstellen: %s\n",
-		"[mf289f] Open GitHub issue: %s\n"), sr.IssueURL)
+		"[zte2wrt] GitHub-Issue erstellen: %s\n",
+		"[zte2wrt] Open GitHub issue: %s\n"), sr.IssueURL)
 	return 0
 }
 
@@ -440,8 +440,8 @@ func cmdRoot(args []string, stdout, stderr io.Writer) int {
 	}
 	if fs.NArg() > 1 {
 		fmt.Fprintln(stderr, trLang(lang,
-			"Verwendung: mf289f-flasher root [Optionen] ['shell befehl']",
-			"Usage: mf289f-flasher root [options] ['shell command']"))
+			"Verwendung: zte2wrt root [Optionen] ['shell befehl']",
+			"Usage: zte2wrt root [options] ['shell command']"))
 		return 2
 	}
 	command := "id"
@@ -461,8 +461,8 @@ func cmdRoot(args []string, stdout, stderr io.Writer) int {
 	}
 	if !stockroot.IsVerifiedFirmware(firmware) {
 		fmt.Fprintf(stderr, trLang(lang,
-			"[mf289f] WARNUNG: Ungetestete Firmware %q; fahre mit strikten Profilprüfungen fort\n",
-			"[mf289f] WARNING: untested firmware %q; continuing with strict profile checks\n"),
+			"[zte2wrt] WARNUNG: Ungetestete Firmware %q; fahre mit strikten Profilprüfungen fort\n",
+			"[zte2wrt] WARNING: untested firmware %q; continuing with strict profile checks\n"),
 			firmware)
 	}
 
@@ -493,8 +493,8 @@ func cmdRoot(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	fmt.Fprintf(stderr, trLang(lang,
-		"[mf289f] %d Bytes verifiziert, sha256=%s, Router-Exit=%d\n",
-		"[mf289f] verified %d bytes, sha256=%s, router exit=%d\n"),
+		"[zte2wrt] %d Bytes verifiziert, sha256=%s, Router-Exit=%d\n",
+		"[zte2wrt] verified %d bytes, sha256=%s, router exit=%d\n"),
 		res.Bytes, res.SHA256, res.ExitCode)
 	return res.ExitCode
 }
@@ -510,8 +510,8 @@ func cmdBackup(args []string, stdout, stderr io.Writer) int {
 	}
 	if fs.NArg() != 0 {
 		fmt.Fprintln(stderr, trLang(lang,
-			"Verwendung: mf289f-flasher backup [--dir backup-mtd00-mtd19] [Live-Optionen]",
-			"Usage: mf289f-flasher backup [--dir backup-mtd00-mtd19] [live options]"))
+			"Verwendung: zte2wrt backup [--dir backup-mtd00-mtd19] [Live-Optionen]",
+			"Usage: zte2wrt backup [--dir backup-mtd00-mtd19] [live options]"))
 		return 2
 	}
 	client := o.client()
@@ -577,7 +577,7 @@ func printStage1RollbackGuidance(w io.Writer, lang string, res *stage1.Result) {
 		fmt.Fprintln(w, trLang(lang,
 			"  2. Ursache prüfen, bevor du es erneut versuchst:",
 			"  2. Investigate before retrying:"))
-		fmt.Fprintln(w, "     ./mf289f-flasher root 'ubinfo -a; dmesg | tail -n 40'")
+		fmt.Fprintln(w, "     ./zte2wrt root 'ubinfo -a; dmesg | tail -n 40'")
 		fmt.Fprintln(w, trLang(lang,
 			"  3. Um auf Stock-Firmware zu bleiben, kannst du den Router normal weiterverwenden oder neu starten.",
 			"  3. To stay on stock firmware, you can keep using the router normally or reboot it cleanly."))
@@ -588,8 +588,8 @@ func printStage1RollbackGuidance(w io.Writer, lang string, res *stage1.Result) {
 			"     Nur nach bestätigtem Rollback und geklärter Ursache für einen neuen Versuch sauber in die Originalfirmware starten. Dann Preflight und freie LEBs erneut prüfen.",
 			"     Retry only after a verified rollback and after resolving the cause. Boot the stock firmware cleanly, then repeat the preflight and check free LEBs."))
 		fmt.Fprintln(w, trLang(lang,
-			"     GitHub-Issues: https://github.com/synistr/zte-mf289f-openwrt/issues",
-			"     GitHub issues: https://github.com/synistr/zte-mf289f-openwrt/issues"))
+			"     GitHub-Issues: https://github.com/synistr/zte-openwrt-flasher/issues",
+			"     GitHub issues: https://github.com/synistr/zte-openwrt-flasher/issues"))
 		fmt.Fprintln(w, trLang(lang,
 			"     OpenWrt-Forum / Live-Chat (Matrix/IRC): https://forum.openwrt.org/ | https://openwrt.org/contact",
 			"     OpenWrt Forum / live chat (Matrix/IRC): https://forum.openwrt.org/ | https://openwrt.org/contact"))
@@ -608,7 +608,7 @@ func printStage1RollbackGuidance(w io.Writer, lang string, res *stage1.Result) {
 			"  2. Stelle zuerst die ursprüngliche Kernel-LEB-Zahl wieder her und schreibe erst danach das RAM-Backup:",
 			"  2. Restore the original kernel LEB allocation first, and only then write the RAM backup:"))
 		if res.OriginalKernelLEBs > 0 {
-			fmt.Fprintf(w, "     ./mf289f-flasher root 'ubirsvol /dev/ubi0 -N kernel -S %d && ubiupdatevol /dev/ubi0_0 /tmp/stock_kernel_backup.bin && sync && printf \"LEBs=\" && cat /sys/class/ubi/ubi0_0/reserved_ebs && printf \"upd_marker/corrupted=\" && cat /sys/class/ubi/ubi0_0/upd_marker /sys/class/ubi/ubi0_0/corrupted && head -c \"$(wc -c < /tmp/stock_kernel_backup.bin)\" /dev/ubi0_0 | md5sum && ubinfo -a'\n", res.OriginalKernelLEBs)
+			fmt.Fprintf(w, "     ./zte2wrt root 'ubirsvol /dev/ubi0 -N kernel -S %d && ubiupdatevol /dev/ubi0_0 /tmp/stock_kernel_backup.bin && sync && printf \"LEBs=\" && cat /sys/class/ubi/ubi0_0/reserved_ebs && printf \"upd_marker/corrupted=\" && cat /sys/class/ubi/ubi0_0/upd_marker /sys/class/ubi/ubi0_0/corrupted && head -c \"$(wc -c < /tmp/stock_kernel_backup.bin)\" /dev/ubi0_0 | md5sum && ubinfo -a'\n", res.OriginalKernelLEBs)
 		} else {
 			fmt.Fprintln(w, trLang(lang,
 				"     Die ursprüngliche LEB-Zahl fehlt im Ergebnis. Nicht blind schreiben: im PREFLIGHT_OK-Log kernel(<N> LEBs) ermitteln und zuerst ubirsvol mit exakt N ausführen.",
@@ -626,8 +626,8 @@ func printStage1RollbackGuidance(w io.Writer, lang string, res *stage1.Result) {
 			"  4. Falls auch die manuelle Wiederherstellung fehlschlägt: Router anlassen, Logs sichern und Hilfe holen (3,3-V-UART bleibt als letzte Option):",
 			"  4. If manual restore still fails: leave the router powered on, save the logs, and get help (3.3 V UART remains the final recovery path):"))
 		fmt.Fprintln(w, trLang(lang,
-			"     GitHub-Issues: https://github.com/synistr/zte-mf289f-openwrt/issues",
-			"     GitHub issues: https://github.com/synistr/zte-mf289f-openwrt/issues"))
+			"     GitHub-Issues: https://github.com/synistr/zte-openwrt-flasher/issues",
+			"     GitHub issues: https://github.com/synistr/zte-openwrt-flasher/issues"))
 		fmt.Fprintln(w, trLang(lang,
 			"     OpenWrt-Forum / Live-Chat (Matrix/IRC): https://forum.openwrt.org/ | https://openwrt.org/contact",
 			"     OpenWrt Forum / live chat (Matrix/IRC): https://forum.openwrt.org/ | https://openwrt.org/contact"))
@@ -678,8 +678,8 @@ func cmdStage1(args []string, stdout, stderr io.Writer) int {
 	}
 	if fs.NArg() != 0 || *imagePath == "" || (*mode != stage1.ModePreflight && *mode != stage1.ModeExecute) {
 		fmt.Fprintln(stderr, trLang(lang,
-			"Verwendung: mf289f-flasher stage1 --image openwrt-...-initramfs-zImage.itb [--backup-dir dir] [--mode preflight|execute] [--confirm] [Live-Optionen]",
-			"Usage: mf289f-flasher stage1 --image openwrt-...-initramfs-zImage.itb [--backup-dir dir] [--mode preflight|execute] [--confirm] [live options]"))
+			"Verwendung: zte2wrt stage1 --image openwrt-...-initramfs-zImage.itb [--backup-dir dir] [--mode preflight|execute] [--confirm] [Live-Optionen]",
+			"Usage: zte2wrt stage1 --image openwrt-...-initramfs-zImage.itb [--backup-dir dir] [--mode preflight|execute] [--confirm] [live options]"))
 		return 2
 	}
 	if *mode == stage1.ModeExecute && !*confirm {
@@ -801,8 +801,8 @@ func cmdStage2(args []string, stdout, stderr io.Writer) int {
 	}
 	if fs.NArg() != 0 || (*mode != "inspect" && *mode != "execute") {
 		fmt.Fprintln(stderr, trLang(lang,
-			"Verwendung: mf289f-flasher stage2 [--mode inspect|execute] [--image openwrt-...-squashfs-sysupgrade.bin] [--confirm] [--ssh-host 192.168.1.1]",
-			"Usage: mf289f-flasher stage2 [--mode inspect|execute] [--image openwrt-...-squashfs-sysupgrade.bin] [--confirm] [--ssh-host 192.168.1.1]"))
+			"Verwendung: zte2wrt stage2 [--mode inspect|execute] [--image openwrt-...-squashfs-sysupgrade.bin] [--confirm] [--ssh-host 192.168.1.1]",
+			"Usage: zte2wrt stage2 [--mode inspect|execute] [--image openwrt-...-squashfs-sysupgrade.bin] [--confirm] [--ssh-host 192.168.1.1]"))
 		return 2
 	}
 	if *mode == "execute" {
@@ -885,8 +885,8 @@ func cmdStage2(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	fmt.Fprintln(stdout, trLang(lang,
-		"STAGE2_SYSUPGRADE_STARTED. Strom NICHT trennen! Einige Minuten warten, danach mit 'mf289f-flasher wizard --from postinstall' prüfen.",
-		"STAGE2_SYSUPGRADE_STARTED. Do NOT unplug power! Allow several minutes, then verify with 'mf289f-flasher wizard --from postinstall'."))
+		"STAGE2_SYSUPGRADE_STARTED. Strom NICHT trennen! Einige Minuten warten, danach mit 'zte2wrt wizard --from postinstall' prüfen.",
+		"STAGE2_SYSUPGRADE_STARTED. Do NOT unplug power! Allow several minutes, then verify with 'zte2wrt wizard --from postinstall'."))
 	return 0
 }
 
@@ -907,7 +907,7 @@ func validateLoopbackAddr(addr string) error {
 
 func cmdServe(args []string, stdout, stderr io.Writer) int {
 	lang := detectSystemLang()
-	fs := flag.NewFlagSet("mf289f-flasher", flag.ContinueOnError)
+	fs := flag.NewFlagSet("zte2wrt", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() { printUsage(stderr) }
 
@@ -971,7 +971,7 @@ func cmdServe(args []string, stdout, stderr io.Writer) int {
 
 	uiURL := "http://" + ln.Addr().String()
 	fmt.Fprintf(stdout, "=================================================================\n")
-	fmt.Fprintf(stdout, "  ZTE MF289F / MF286D -> OpenWrt %s Flasher (v%s)\n", images.TargetOpenWrtVersion, webui.AppVersion)
+	fmt.Fprintf(stdout, "  ZTE2WRT - ZTE MF289F / MF286D -> OpenWrt %s (v%s)\n", images.TargetOpenWrtVersion, webui.AppVersion)
 	fmt.Fprintf(stdout, "  Web UI    : %s\n", uiURL)
 	fmt.Fprintf(stdout, "  Workspace : %s\n", absWork)
 	fmt.Fprint(stdout, trLang(lang,

@@ -4,7 +4,7 @@
 # Run this script directly ON the router (from /tmp/) only AFTER:
 #   1. Completing a full verified read-only backup of mtd0..mtd19,
 #   2. Confirming the running stock kernel uses raw FIT format (d00dfeed at offset 0),
-#   3. Verifying the OpenWrt initramfs-zImage.itb on your PC with verify_initramfs.sh or mf289f-flasher.
+#   3. Verifying the OpenWrt initramfs-zImage.itb on your PC with verify_initramfs.sh or ZTE2WRT.
 #
 # What this script touches:
 #   - ONLY UBI volume ubi0_0 ("kernel") inside the profile's rootfs MTD.

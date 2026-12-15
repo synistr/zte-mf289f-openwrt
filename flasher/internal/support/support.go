@@ -14,12 +14,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/transport"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/transport"
 )
 
 const (
 	// NewIssueBaseURL is the GitHub issue creation endpoint for this repository.
-	NewIssueBaseURL = "https://github.com/synistr/zte-mf289f-openwrt/issues/new"
+	NewIssueBaseURL = "https://github.com/synistr/zte-openwrt-flasher/issues/new"
 
 	// ReportFilename is the default filename written inside the flasher workspace.
 	ReportFilename = "device-support-report.md"
@@ -331,7 +331,7 @@ func sanitizeTableCell(s string) string {
 func FormatMarkdown(r *Report) string {
 	var b strings.Builder
 	b.WriteString("### Device Support Report\n\n")
-	b.WriteString("_Collected read-only by mf289f-flasher. No flash was modified by this report, and no MAC addresses, IMEI, NVRAM, credentials, or raw ART calibration bytes are included._\n\n")
+	b.WriteString("_Collected read-only by ZTE2WRT. No flash was modified by this report, and no MAC addresses, IMEI, NVRAM, credentials, or raw ART calibration bytes are included._\n\n")
 
 	b.WriteString("| Field | Value |\n")
 	b.WriteString("|---|---|\n")
