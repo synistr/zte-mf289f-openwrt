@@ -14,7 +14,7 @@ Schau in der [Kompatibilitätstabelle](#kompatibilität) nach deiner Hardwarever
 
 Wähle das Modell vom Typenschild des Routers. Vodafone DE B08 und Nordic B14 sind Referenzversionen. Die Wahl des Profils ist unabhängig von Mobilfunkanbieter und SIM-Karte.
 
-[Lade den neuesten Flasher herunter](https://github.com/synistr/zte-mf289f-openwrt/releases/latest). Wähle das Modell in der Weboberfläche oder über die Option `--device` im Assistenten. Das MF286D-Profil bleibt experimentell. Hinweise zum Modemproblem bei Nordic B14 findest du unter [Kompatibilität](#kompatibilität).
+[Lade den neuesten Flasher herunter](https://github.com/synistr/zte-mf289f-openwrt/releases/latest). Wähle das Modell in der Weboberfläche oder über die Option `--device` im Assistenten. Das MF286D-Profil bleibt experimentell. Ein Nutzer meldete bei Nordic B14 ein separates Modemproblem.
 
 Bei unbekannter Firmware erscheint eine Warnung. Erkennt der Flasher ein anderes Modell, bricht er die Installation ab. Partitionstabelle, UBI-Zuordnung, Sicherung und Images müssen zum gewählten Gerät passen. Die Partitionstabelle allein belegt keine Kompatibilität des Bootloaders.
 
@@ -51,11 +51,10 @@ Den [Gerätebericht](#support-für-einen-weiteren-zte-router-ermöglichen) kanns
 | Modell und Variante | Status | Was wir wissen |
 |---|---|---|
 | **MF289F Vodafone DE B08, Ver.A(T2)** | ✅ **Am Gerät getestet** | Wir haben OpenWrt 24.10.8 mit den ursprünglichen Skripten installiert. Später lief auf demselben Router auch 25.12.6. |
-| **MF286D Nordic B14** | ✅ **Von einem Nutzer bestätigt** ([#1](https://github.com/synistr/zte-mf289f-openwrt/issues/1#issuecomment-7711742005)) | Der Nutzer meldete ein separates Problem mit der Modemfirmware B14. Die offiziellen OpenWrt-Images für 24.10.8 und 25.12.6 bestanden die Offline-Prüfungen. |
+| **MF286D** | ✅ **Nordic B14** ([Nutzerbericht #1](https://github.com/synistr/zte-mf289f-openwrt/issues/1#issuecomment-7711742005)) | Die Firmware anderer Anbieter kann abweichen. Schick uns bitte einen [Gerätebericht][device-report], damit wir bei Bedarf Unterstützung für deine Variante nachreichen können. |
 | **MF289F Vodafone IT B01 und T-Mobile PL** | 🔍 **Firmware analysiert**<br>[Gerätebericht gesucht][device-report] | Beide Firmwareversionen verwenden denselben Zugriffsweg wie Vodafone DE B08. |
-| **MF286D T-Mobile PL** | 🔍 **Firmware analysiert**<br>[Gerätebericht gesucht][device-report] | Die T-Mobile-Firmware verwendet denselben Zugriffsweg wie Nordic B14. |
 | **MF289F Ver.A(T1)** | 📋 **[Gerätebericht gesucht][device-report]** | Bei der Backup-Prüfung unterscheidet der Flasher [T1 und T2](guides/01-hardware-mtd-and-backup.md). Die vollständige Installation haben wir nur auf T2 getestet. |
-| **Andere regionale MF289F- und MF286D-Versionen** | 📋 **[Gerätebericht gesucht][device-report]** | Wir vergleichen die Partitionstabelle beim MF289F mit Vodafone DE B08 und beim MF286D mit Nordic B14. |
+| **Andere regionale MF289F-Versionen** | 📋 **[Gerätebericht gesucht][device-report]** | Wir vergleichen die Partitionstabelle mit der von Vodafone DE B08. |
 | **MF289D, MF297D, MF287 Pro, MF286C, MF282+** | 📋 **[Gerätebericht gesucht][device-report]** | Für diese Modelle gibt es noch kein Installationsprofil. Ein rein lesender Gerätebericht hilft uns, Firmware und Partitionstabelle zu prüfen. |
 | **MF287+, MF286R, MF286A und MF286** | ⚠️ **Nicht unterstützt** | Die geprüfte Firmware unterstützt die Versionsabfrage. Ihr fehlt aber die Funktion, mit der der Flasher die Installation startet. |
 
