@@ -77,6 +77,8 @@
       "status.stage2Started": "Installation gestartet",
       "status.allHealthy": "Alles gesund",
       "status.unconfirmed": "Status unbestätigt",
+      "rep.cleanupUnconfirmed": "Entfernen des Stock-Volumes unbestätigt. Strom angeschlossen lassen und die UBI-Volumes erneut prüfen.",
+      "status.withWarnings": "Mit Hinweisen geprüft",
       "rep.unconfirmed": "Installationsstatus unbestätigt. Strom angeschlossen lassen und den Router vor einem erneuten Versuch prüfen.",
       "status.pending": "Ersteinrichtung läuft",
       "status.checkNeeded": "Bitte prüfen",
@@ -446,6 +448,8 @@
       "status.stage2Started": "Install started",
       "status.allHealthy": "All healthy",
       "status.unconfirmed": "Status unconfirmed",
+      "rep.cleanupUnconfirmed": "Stock volume removal unconfirmed. Keep power connected and inspect the UBI volumes again.",
+      "status.withWarnings": "Verified with warnings",
       "rep.unconfirmed": "Upgrade status unconfirmed. Keep power connected and inspect the router before retrying.",
       "status.pending": "First boot in progress",
       "status.checkNeeded": "Needs attention",
@@ -857,7 +861,7 @@
       };
     }
     if (!st.sysupgrade || !st.stage2_inspect?.ready_for_stage2) gates.stage2_flash_ready = false;
-    if (!st.stage2_result?.flash_unconfirmed && (!st.sysupgrade || st.stage2_result?.image_md5 !== st.sysupgrade.md5)) {
+    if (!st.stage2_result?.flash_unconfirmed && !st.stage2_result?.cleanup_unconfirmed && (!st.sysupgrade || st.stage2_result?.image_md5 !== st.sysupgrade.md5)) {
       st.stage2_result = null;
     }
     return st;
@@ -1080,6 +1084,8 @@
     const activeDeviceID = selectedDevice();
     const st = stateForDevice(state, activeDeviceID);
     const g = st.gates;
+    const pendingInstall = st.stage2_result?.flash_unconfirmed || st.stage2_result?.cleanup_unconfirmed;
+    const postWarnings = st.post_install?.all_healthy && st.post_install.warnings?.length > 0;
 
     $("workspacePath").textContent = st.workspace_dir || "";
     if (!$("backupDirInput").value && st.backup_dir) {
@@ -1154,7 +1160,7 @@
     markStep(
       4,
       Boolean(st.stage2_result?.flash_initiated),
-      st.stage2_result?.flash_unconfirmed
+      pendingInstall
         ? t("status.unconfirmed")
         : st.stage2_result?.flash_initiated
         ? t("status.running")
@@ -1165,7 +1171,7 @@
     markStep(
       5,
       Boolean(st.post_install?.all_healthy),
-      st.post_install?.all_healthy ? t("status.done") : t("status.afterInstall")
+      postWarnings ? t("status.withWarnings") : st.post_install?.all_healthy ? t("status.done") : t("status.afterInstall")
     );
 
     // --- Step 1: Images ---
@@ -1344,7 +1350,9 @@
     $("btnS1AutoExecute").disabled = !g.stage1_execute_ready || st.busy;
     $("btnS1RelayExecute").disabled = !g.stage1_execute_ready;
     $("btnS1SSHExecute").disabled = !g.stage1_execute_ready || st.busy;
-    $("btnS1AutoReboot").disabled = !g.stage1_complete || g.critical_rollback_hold || st.busy;
+    const rebootReady = g.stage1_complete && g.stage1_reboot_ready && !g.critical_rollback_hold && !st.busy;
+    $("btnS1AutoReboot").disabled = !rebootReady;
+    $("btnS1SSHReboot").disabled = !rebootReady;
 
     if (!g.stage1_execute_ready) {
       for (const id of ["s1AutoConfirmChk", "s1RelayConfirmChk", "s1SSHConfirmChk"]) $(id).checked = false;
@@ -1361,10 +1369,10 @@
 
     renderStage1Box($("stage1PreflightReport"), st.stage1_preflight, t("rep.preflightResult"));
     renderStage1Box($("stage1ExecuteReport"), st.stage1_execute, t("rep.stage1Result"));
-    $("stage1RebootCard").classList.toggle("hidden", !g.stage1_complete || g.critical_rollback_hold);
+    $("stage1RebootCard").classList.toggle("hidden", !rebootReady);
 
     // --- Step 4: Stage 2 ---
-    if (st.stage2_result?.flash_unconfirmed) {
+    if (pendingInstall) {
       setStatus($("stage2Badge"), t("status.unconfirmed"), "text-warn");
     } else if (st.stage2_result?.flash_initiated) {
       setStatus($("stage2Badge"), t("status.stage2Started"), "text-ok", true);
@@ -1424,11 +1432,15 @@
     if (st.stage2_result) {
       const r = st.stage2_result;
       const box = $("stage2FlashReport");
+      const status = pendingInstall
+        ? t(r.cleanup_unconfirmed ? "rep.cleanupUnconfirmed" : "rep.unconfirmed")
+        : r.message || (r.flash_initiated ? t("rep.started") : t("rep.aborted"));
       box.className = `report-box ${r.flash_initiated ? "ok" : "danger"}`;
       box.innerHTML = renderKV([
-        [t("rep.status"), esc(r.flash_unconfirmed ? t("rep.unconfirmed") : r.message || (r.flash_initiated ? t("rep.started") : t("rep.aborted")))],
+        [t("rep.status"), esc(status)],
+        ...(r.openwrt_release ? [["OpenWrt", esc(r.openwrt_release)]] : []),
         [t("rep.imageMd5"), esc(r.image_md5)],
-        [t("rep.ubiRootfsRemoved"), esc(yn(r.removed_stock_ubi_rootfs))],
+        [t("rep.ubiRootfsRemoved"), esc(r.cleanup_unconfirmed ? t("status.unconfirmed") : yn(r.removed_stock_ubi_rootfs))],
         ...(r.sysupgrade_test_attempted || r.sysupgrade_test_passed
           ? [[t("rep.freeLebs"), esc(String(r.avail_lebs_after_rm))]]
           : []),
@@ -1447,9 +1459,9 @@
       const p = st.post_install;
       setStatus(
         $("postInstallBadge"),
-        p.first_boot_pending ? t("status.pending") : p.all_healthy ? t("status.allHealthy") : t("status.checkNeeded"),
-        p.all_healthy ? "text-ok" : "text-warn",
-        Boolean(p.all_healthy)
+        p.first_boot_pending ? t("status.pending") : postWarnings ? t("status.withWarnings") : p.all_healthy ? t("status.allHealthy") : t("status.checkNeeded"),
+        p.all_healthy && !postWarnings ? "text-ok" : "text-warn",
+        Boolean(p.all_healthy && !postWarnings)
       );
       const box = $("postInstallReport");
       box.className = `report-box ${p.all_healthy && !p.warnings?.length ? "ok" : "warn"}`;
@@ -1552,7 +1564,7 @@
     el.innerHTML =
       `<div class="report-title">${esc(title)}, Exit ${esc(res.exit_code)}</div>` +
       renderKV([
-        [t("rep.status"), esc(res.summary)],
+        [t("rep.status"), esc(res.status === "stage1_verified_ok" ? t("status.stage1Done") : res.summary)],
         ...(res.warnings?.length ? [[t("rep.warnings"), esc(res.warnings.join(" | "))]] : []),
         ...(res.stock_fit_magic
           ? [[t("rep.stockMagic"), esc(`${res.stock_fit_magic}, ${t("rep.stockFitFormat")}`)]]

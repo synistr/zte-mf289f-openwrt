@@ -1134,8 +1134,8 @@ func (s *Server) beginStage1(en bool, mode, selected string, confirmed bool, via
 	st.stage1Attempt++
 	st.stage1Preflight = nil
 	st.stage1Execute = nil
+	st.stage1RebootPending = false
 	st.stage2Inspect = nil
-	st.stage2Result = nil
 	st.postInstall = nil
 	if err := st.savePersistedLocked(); err != nil {
 		return nil, nil, 0, fmt.Errorf("cannot save Stage 1 state: %w", err)
@@ -1212,6 +1212,12 @@ func (s *Server) recordStage1Attempt(res *stage1.Result, attempt uint64) {
 	} else {
 		s.State.stage1Preflight = nil
 		s.State.stage1Execute = res
+		s.State.stage1RebootPending = res.Status == stage1.StatusStage1VerifiedOK && !res.DoNotReboot
+		if s.State.stage1RebootPending {
+			// A new verified Stage 1 supersedes an earlier installation. A
+			// diagnostic preflight alone must not erase a pending Stage 2.
+			s.State.stage2Result = nil
+		}
 	}
 	s.State.savePersistedLocked()
 	s.State.mu.Unlock()
@@ -1314,9 +1320,9 @@ func (s *Server) beginStage1Reboot(w http.ResponseWriter, en bool) *fit.Initramf
 	st := s.State
 	st.mu.Lock()
 	g := st.computeGatesLocked()
-	if g.CriticalRollbackHold || !g.Stage1Complete {
+	if !g.Stage1RebootReady {
 		st.mu.Unlock()
-		writeJSONError(w, http.StatusPreconditionFailed, tr(en, "Neustart erst nach STAGE1_VERIFIED_OK erlaubt", "Reboot requires STAGE1_VERIFIED_OK"))
+		writeJSONError(w, http.StatusPreconditionFailed, tr(en, "Keine offene Neustartfreigabe für Stage 1.", "No pending Stage 1 reboot approval."))
 		return nil
 	}
 	image := st.initramfs
@@ -1328,6 +1334,24 @@ func (s *Server) beginStage1Reboot(w http.ResponseWriter, en bool) *fit.Initramf
 	}
 	st.broadcastState()
 	return image
+}
+
+// Save consumption before dispatch. A lost response must not authorize
+// another reboot, including when a different transport is selected.
+func (s *Server) consumeStage1Reboot(w http.ResponseWriter) bool {
+	st := s.State
+	st.mu.Lock()
+	st.stage1RebootPending = false
+	err := st.savePersistedLocked()
+	if err != nil {
+		st.stage1RebootPending = true // no command was dispatched
+	}
+	st.mu.Unlock()
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return false
+	}
+	return true
 }
 
 func (s *Server) handleStage1AutoReboot(w http.ResponseWriter, r *http.Request) {
@@ -1357,6 +1381,9 @@ func (s *Server) handleStage1AutoReboot(w http.ResponseWriter, r *http.Request) 
 	s.recordStockRoot(rep)
 	if err := device.CheckStockModel(image.DeviceID, rep.DeviceID, rep.Firmware); err != nil {
 		writeJSONError(w, http.StatusPreconditionFailed, err.Error())
+		return
+	}
+	if !s.consumeStage1Reboot(w) {
 		return
 	}
 	if err := stage1.TriggerReboot(ctx, client); err != nil {
@@ -1542,6 +1569,9 @@ func (s *Server) handleStage1SSHReboot(w http.ResponseWriter, r *http.Request) {
 	exec := s.SSHFactory(req.toConfig("192.168.0.1"))
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	if !s.consumeStage1Reboot(w) {
+		return
+	}
 	if err := stage1.TriggerReboot(ctx, exec); err != nil {
 		writeJSONError(w, http.StatusBadGateway, err.Error())
 		return
@@ -1587,6 +1617,7 @@ func (s *Server) handleStage1AckCriticalReset(w http.ResponseWriter, r *http.Req
 		return
 	}
 	s.State.stage1Execute = nil
+	s.State.stage1RebootPending = false
 	s.State.stage1Preflight = nil
 	s.State.savePersistedLocked()
 	s.State.mu.Unlock()
@@ -1634,6 +1665,11 @@ func (s *Server) handleStage2Inspect(w http.ResponseWriter, r *http.Request) {
 		}
 		s.State.mu.Lock()
 		s.State.stage2Inspect = rep
+		if rep.MTDValid && (rep.IsInitramfs || rep.HasOverlay) {
+			// Manual reboots do not pass through the reboot endpoint.
+			s.State.stage1RebootPending = false
+			s.State.stage1Preflight = nil
+		}
 		s.State.mu.Unlock()
 		if rep.ReadyForStage2 {
 			for _, warn := range rep.Warnings {
@@ -1732,11 +1768,12 @@ func (s *Server) handleStage2Flash(w http.ResponseWriter, r *http.Request) {
 
 	exec := s.SSHFactory(req.toConfig("192.168.1.1"))
 	go func() {
-		res, fErr := stage2.ExecuteSelectedSysupgrade(ctx, exec, image,
+		res, fErr := stage2.ExecuteWithCheckpoints(ctx, exec, image,
 			func(sent, total int64) {
 				s.State.updateProgress(sent, total, tr(en, "Übertrage sysupgrade.bin nach /tmp/...", "Uploading sysupgrade.bin to /tmp/..."))
 			},
 			func(msg string) { s.State.Log("info", "stage2", msg) },
+			s.State.saveStage2Checkpoint,
 		)
 		// A failed preflight can return nil. Clear any earlier install status.
 		s.State.mu.Lock()
@@ -1879,6 +1916,10 @@ func (s *Server) handlePostInstallVerify(w http.ResponseWriter, r *http.Request)
 		}
 		s.State.mu.Lock()
 		s.State.postInstall = rep
+		if rep.MTDValid && rep.OpenWrtRelease != "" {
+			s.State.stage1RebootPending = false
+			s.State.stage1Preflight = nil
+		}
 		if rep.IsPermanent {
 			s.State.stage2Inspect = nil
 		}
@@ -1888,8 +1929,8 @@ func (s *Server) handlePostInstallVerify(w http.ResponseWriter, r *http.Request)
 				s.State.Log("warn", "postinstall", tr(en, "WARNUNG: ", "WARNING: ")+warn)
 			}
 			s.State.Log("ok", "postinstall", fmt.Sprintf(tr(en,
-				"Permanentes OpenWrt %s vollständig gesund! UBI (kernel+rootfs+rootfs_data, %d Bad PEBs), Overlay=%s, Radios=%d, X24=%v",
-				"Permanent OpenWrt %s healthy! UBI (kernel+rootfs+rootfs_data, %d bad PEBs), Overlay=%s, Radios=%d, X24=%v",
+				"Permanentes OpenWrt %s und UBI geprüft (kernel+rootfs+rootfs_data, %d Bad PEBs), Overlay=%s, Radios=%d, X24=%v",
+				"Permanent OpenWrt %s and UBI verified (kernel+rootfs+rootfs_data, %d bad PEBs), overlay=%s, radios=%d, X24=%v",
 			), rep.OpenWrtRelease, rep.BadPEBs, rep.OverlaySummary, len(rep.Radios), rep.HasModemWDM))
 		} else {
 			s.State.Log("warn", "postinstall", tr(en, "Post-Install-Prüfung meldet Hinweise: ", "Post-install verification warnings: ")+strings.Join(append(rep.Errors, rep.Warnings...), "; "))

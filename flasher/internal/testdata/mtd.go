@@ -75,3 +75,9 @@ mtd17: 00010000 00010000 "0:APPSBLENV"
 mtd18: 000c0000 00010000 "0:APPSBL"
 mtd19: 00050000 00010000 "0:reserved1"
 `
+
+// PermanentMounts converts the MF289F 24.10.8 mount output to /proc/mounts format.
+const PermanentMounts = `/dev/root /rom squashfs ro,relatime,errors=continue 0 0
+/dev/ubi0_2 /overlay ubifs rw,noatime,assert=read-only,ubi=0,vol=2 0 0
+overlayfs:/overlay / overlay rw,noatime,lowerdir=/,upperdir=/overlay/upper,workdir=/overlay/work,uuid=on 0 0
+`

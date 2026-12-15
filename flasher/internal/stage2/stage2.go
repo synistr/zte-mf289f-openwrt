@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"path"
 	"regexp"
 	"sort"
 	"strconv"
@@ -87,23 +88,24 @@ type InitramfsInspectReport struct {
 
 // SysupgradeRunResult captures the outcome of Stage 2 permanent flashing.
 type SysupgradeRunResult struct {
-	StartedAt        string `json:"started_at"`
-	ImagePath        string `json:"image_path"`
-	ImageSHA256      string `json:"image_sha256"`
-	DeviceID         string `json:"device_id"`
-	OpenWrtRelease   string `json:"openwrt_release"`
-	FlashUnconfirmed bool   `json:"flash_unconfirmed,omitempty"`
-	ImageMD5         string `json:"image_md5"`
-	ImageSize        int64  `json:"image_size"`
-	RemovedStockVol  bool   `json:"removed_stock_ubi_rootfs"`
-	AvailLEBsBefore  int64  `json:"avail_lebs_before"`
-	AvailLEBsAfterRM int64  `json:"avail_lebs_after_rm"`
-	TestAttempted    bool   `json:"sysupgrade_test_attempted"`
-	TestPassed       bool   `json:"sysupgrade_test_passed"`
-	FlashInitiated   bool   `json:"flash_initiated"`
-	TestOutput       string `json:"test_output,omitempty"`
-	FlashOutput      string `json:"flash_output,omitempty"`
-	Message          string `json:"message"`
+	StartedAt          string `json:"started_at"`
+	ImagePath          string `json:"image_path"`
+	ImageSHA256        string `json:"image_sha256"`
+	DeviceID           string `json:"device_id"`
+	OpenWrtRelease     string `json:"openwrt_release"`
+	CleanupUnconfirmed bool   `json:"cleanup_unconfirmed,omitempty"`
+	FlashUnconfirmed   bool   `json:"flash_unconfirmed,omitempty"`
+	ImageMD5           string `json:"image_md5"`
+	ImageSize          int64  `json:"image_size"`
+	RemovedStockVol    bool   `json:"removed_stock_ubi_rootfs"`
+	AvailLEBsBefore    int64  `json:"avail_lebs_before"`
+	AvailLEBsAfterRM   int64  `json:"avail_lebs_after_rm"`
+	TestAttempted      bool   `json:"sysupgrade_test_attempted"`
+	TestPassed         bool   `json:"sysupgrade_test_passed"`
+	FlashInitiated     bool   `json:"flash_initiated"`
+	TestOutput         string `json:"test_output,omitempty"`
+	FlashOutput        string `json:"flash_output,omitempty"`
+	Message            string `json:"message"`
 }
 
 // CheckImage binds a verified sysupgrade to the inspected OpenWrt board.
@@ -339,18 +341,24 @@ func ExecuteSysupgrade(
 	onProgress func(sent, total int64),
 	onLog func(string),
 ) (*SysupgradeRunResult, error) {
-	return executeSysupgrade(ctx, exec, sysupgradePath, "", onProgress, onLog)
+	return executeSysupgrade(ctx, exec, sysupgradePath, "", onProgress, onLog, nil)
 }
 
 // ExecuteSelectedSysupgrade binds the upload to the selection confirmed by the user.
 func ExecuteSelectedSysupgrade(ctx context.Context, exec SSHExecutor, image *fit.SysupgradeReport, onProgress func(int64, int64), onLog func(string)) (*SysupgradeRunResult, error) {
+	return ExecuteWithCheckpoints(ctx, exec, image, onProgress, onLog, nil)
+}
+
+// ExecuteWithCheckpoints persists a copy of the pending operation before
+// each irreversible command. A failed save stops the command from running.
+func ExecuteWithCheckpoints(ctx context.Context, exec SSHExecutor, image *fit.SysupgradeReport, onProgress func(int64, int64), onLog func(string), save func(SysupgradeRunResult) error) (*SysupgradeRunResult, error) {
 	if image == nil || image.SHA256 == "" {
 		return nil, errors.New("select and verify the sysupgrade image before confirming")
 	}
-	return executeSysupgrade(ctx, exec, image.Path, image.SHA256, onProgress, onLog)
+	return executeSysupgrade(ctx, exec, image.Path, image.SHA256, onProgress, onLog, save)
 }
 
-func executeSysupgrade(ctx context.Context, exec SSHExecutor, sysupgradePath, expectedSHA256 string, onProgress func(int64, int64), onLog func(string)) (*SysupgradeRunResult, error) {
+func executeSysupgrade(ctx context.Context, exec SSHExecutor, sysupgradePath, expectedSHA256 string, onProgress func(int64, int64), onLog func(string), save func(SysupgradeRunResult) error) (*SysupgradeRunResult, error) {
 	emit := func(msg string) {
 		if onLog != nil {
 			onLog(msg)
@@ -452,6 +460,13 @@ func executeSysupgrade(ctx context.Context, exec SSHExecutor, sysupgradePath, ex
 		return out, fmt.Errorf("UBI preflight failed: %w", err)
 	}
 	if inspect.HasStockRootfs {
+		out.CleanupUnconfirmed = true
+		if save != nil {
+			if err := save(*out); err != nil {
+				out.CleanupUnconfirmed = false
+				return out, fmt.Errorf("cannot save Stage 2 state before stock removal: %w", err)
+			}
+		}
 		emit("Image and projected UBI space verified. Removing stock ubi_rootfs...")
 		rmRes, err := exec.Run(ctx, "ubirmvol /dev/ubi0 -N ubi_rootfs")
 		if err != nil {
@@ -465,6 +480,7 @@ func executeSysupgrade(ctx context.Context, exec SSHExecutor, sysupgradePath, ex
 		if err != nil {
 			return out, fmt.Errorf("could not confirm stock removal: %w", err)
 		}
+		out.CleanupUnconfirmed = false
 		out.RemovedStockVol = true
 		if err := ubi.checkUpgradeSpace(sysRep); err != nil {
 			return out, fmt.Errorf("UBI check after stock removal failed: %w", err)
@@ -493,6 +509,13 @@ func executeSysupgrade(ctx context.Context, exec SSHExecutor, sysupgradePath, ex
 	emit("sysupgrade -T -n passed.")
 
 	// 8. Launch `sysupgrade -n` (expected to terminate Dropbear and reboot router autonomously)
+	if save != nil {
+		pending := *out
+		pending.FlashUnconfirmed = true
+		if err := save(pending); err != nil {
+			return out, fmt.Errorf("cannot save Stage 2 state before sysupgrade, keep the router powered: %w", err)
+		}
+	}
 	emit("Starting permanent flash: sysupgrade -n " + RemoteSysupgradePath + ". Do not unplug power!")
 	flashCmd := fmt.Sprintf("sysupgrade -n %s", transport.ShellQuote(RemoteSysupgradePath))
 	flashRes, flashErr := exec.Run(ctx, flashCmd)
@@ -590,14 +613,14 @@ func isExpectedSysupgradeDisconnect(err error) bool {
 
 // CheckInstallation compares the live system with the image actually handed off.
 func (rep *PostInstallReport) CheckInstallation(run *SysupgradeRunResult) {
-	if run == nil || (!run.FlashInitiated && !run.FlashUnconfirmed) {
+	if run == nil || (!run.FlashInitiated && !run.FlashUnconfirmed && !run.CleanupUnconfirmed) {
 		return
 	}
 	if run.DeviceID != "" && rep.DeviceID != run.DeviceID {
 		rep.Errors = append(rep.Errors, fmt.Sprintf("running device %q differs from expected %q", rep.DeviceID, run.DeviceID))
 	}
 	if run.OpenWrtRelease != "" && rep.OpenWrtRelease != run.OpenWrtRelease {
-		rep.Errors = append(rep.Errors, fmt.Sprintf("running OpenWrt %q differs from installed image %q", rep.OpenWrtRelease, run.OpenWrtRelease))
+		rep.Errors = append(rep.Errors, fmt.Sprintf("running OpenWrt %q differs from selected image %q", rep.OpenWrtRelease, run.OpenWrtRelease))
 	}
 	if len(rep.Errors) > 0 {
 		rep.AllHealthy = false
@@ -621,20 +644,32 @@ func tuningActive(text string) bool {
 }
 
 func permanentMounts(mounts string) bool {
-	var rom, overlay bool
+	var rom, overlay, root bool
 	for line := range strings.SplitSeq(mounts, "\n") {
 		f := strings.Fields(line)
 		if len(f) < 4 {
 			continue
 		}
+		options := "," + f[3] + ","
+		writable := strings.Contains(options, ",rw,") && !strings.Contains(options, ",ro,")
 		switch f[1] {
+		case "/":
+			// A mounted data volume alone does not mean the active root uses it.
+			root = false
+			if f[2] == "overlay" && writable {
+				for opt := range strings.SplitSeq(f[3], ",") {
+					if upper, ok := strings.CutPrefix(opt, "upperdir="); ok {
+						root = strings.HasPrefix(path.Clean(upper), "/overlay/")
+					}
+				}
+			}
 		case "/rom":
 			rom = f[2] == "squashfs"
 		case "/overlay":
-			overlay = f[2] == "ubifs" && (f[0] == "/dev/ubi0_2" || f[0] == "ubi0:rootfs_data" || f[0] == "ubi:rootfs_data") && strings.Contains(","+f[3]+",", ",rw,")
+			overlay = f[2] == "ubifs" && (f[0] == "/dev/ubi0_2" || f[0] == "ubi0:rootfs_data" || f[0] == "ubi:rootfs_data") && writable
 		}
 	}
-	return rom && overlay
+	return rom && overlay && root
 }
 
 // VerifyPostInstall checks the running system independently of the expected image.
@@ -739,7 +774,7 @@ printf '===CRASHES===\n'; dmesg 2>/dev/null | grep -Ei 'ath10k.*(crash|panic|fir
 	}
 
 	if !rep.IsPermanent {
-		rep.Errors = append(rep.Errors, "Expected SquashFS /rom and a writable UBIFS /overlay on rootfs_data. The router may still be running initramfs.")
+		rep.Errors = append(rep.Errors, "Expected SquashFS on /rom, writable UBIFS on /overlay (rootfs_data), and a writable overlay root (/) with upperdir under /overlay.")
 	}
 	if rep.BadPEBs > 0 {
 		rep.Warnings = append(rep.Warnings, fmt.Sprintf("ubi0 reports bad_peb_count=%d on mtd%d (factory or worn NAND blocks; UBI handles them automatically while all volumes stay healthy).", rep.BadPEBs, ubi.mtdNum))
@@ -752,6 +787,15 @@ printf '===CRASHES===\n'; dmesg 2>/dev/null | grep -Ei 'ath10k.*(crash|panic|fir
 	}
 	if !rep.HasModemWDM {
 		rep.Warnings = append(rep.Warnings, "/dev/cdc-wdm0 not found (check Snapdragon X24 QMI device node).")
+	}
+	var inactive []string
+	for _, radio := range rep.Radios {
+		if !radio.Up {
+			inactive = append(inactive, radio.Name)
+		}
+	}
+	if len(inactive) != 0 {
+		rep.Warnings = append(rep.Warnings, fmt.Sprintf("Wi-Fi inactive on %s. If Wi-Fi should be enabled, check the wireless configuration after first boot.", strings.Join(inactive, ", ")))
 	}
 	if len(rep.Radios) < 2 {
 		rep.Warnings = append(rep.Warnings, fmt.Sprintf("wifi status reports %d radio(s) (this profile expects two radios).", len(rep.Radios)))

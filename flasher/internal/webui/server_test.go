@@ -389,6 +389,17 @@ func TestStockRootProbeAndAutomaticStage1API(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("automatic reboot endpoint failed: %d %s", rec.Code, rec.Body.String())
 	}
+	if g := st.Snapshot().Gates; !g.Stage1Complete || g.Stage1RebootReady {
+		t.Fatalf("verified result should survive consumption of its reboot approval: %+v", g)
+	}
+	srv.SSHFactory = func(transport.SSHConfig) stage2.SSHExecutor {
+		t.Fatal("a second reboot reached the other transport")
+		return nil
+	}
+	rec = doAuthedJSON(t, srv, http.MethodPost, "/api/stage1/ssh/reboot", map[string]any{"confirm_reboot": true})
+	if rec.Code != http.StatusPreconditionFailed {
+		t.Fatalf("second reboot returned %d", rec.Code)
+	}
 }
 
 type fakeStage2Exec struct {
@@ -420,7 +431,7 @@ func (f *fakeStage2Exec) UploadBytes(ctx context.Context, data []byte, remotePat
 func (f *fakeStage2Exec) Run(ctx context.Context, cmd string) (*transport.ShellResult, error) {
 	mounts := "rootfs / rootfs rw 0 0\n"
 	if f.permanent {
-		mounts = "/dev/root /rom squashfs ro 0 0\n/dev/ubi0_2 /overlay ubifs rw 0 0\n"
+		mounts = testdata.PermanentMounts
 	}
 	switch {
 	case strings.Contains(cmd, "===RADIOS==="):

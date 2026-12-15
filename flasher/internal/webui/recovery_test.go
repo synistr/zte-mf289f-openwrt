@@ -285,12 +285,13 @@ func TestReloadRequiresMatchingSelectionAndCurrentApproval(t *testing.T) {
 	state.initramfs, state.sysupgrade = itb, sys
 	result := &stage1.Result{Mode: stage1.ModeExecute, Status: stage1.StatusStage1VerifiedOK, ImageMD5: itb.MD5, VerifiedMD5: itb.MD5}
 	state.stage1Execute = result
+	state.stage1RebootPending = true
 	state.postInstall = &stage2.PostInstallReport{AllHealthy: true}
 	if err := state.savePersistedLocked(); err != nil {
 		t.Fatal(err)
 	}
 	state.Close()
-	if s := reload(); !s.Gates.Stage1Complete || s.Sysupgrade == nil || s.PostInstall != nil {
+	if s := reload(); !s.Gates.Stage1Complete || !s.Gates.Stage1RebootReady || s.Sysupgrade == nil || s.PostInstall != nil {
 		t.Fatal("expected current approval and verified selection, without stale health")
 	}
 	// The same path still contains a supported image, but its SHA-256 changed.
@@ -302,7 +303,18 @@ func TestReloadRequiresMatchingSelectionAndCurrentApproval(t *testing.T) {
 		t.Fatal("a replacement image inherited an earlier approval")
 	}
 
-	legacy := persistedState{InitramfsPath: itbPath, SysupgradePath: sysPath, Stage1Execute: result}
+	// A workspace predating the separate reboot approval may show the result,
+	// but cannot establish whether a reboot has already been requested.
+	legacy := persistedState{Version: workspaceVersion, InitramfsPath: itbPath, SysupgradePath: sysPath, Stage1Execute: result}
+	raw, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(dir, "workspace-state.json"), raw)
+	if g := reload().Gates; !g.Stage1Complete || g.Stage1RebootReady {
+		t.Fatalf("old result must not authorize a reboot: %+v", g)
+	}
+	legacy.Version = 0
 	for _, hold := range []bool{false, true} {
 		result.DoNotReboot = hold
 		if hold {
@@ -317,5 +329,170 @@ func TestReloadRequiresMatchingSelectionAndCurrentApproval(t *testing.T) {
 		if s.Gates.Stage1Complete || s.Gates.CriticalRollbackHold != hold || s.Sysupgrade != nil {
 			t.Fatalf("unexpected legacy approvals: %+v", s.Gates)
 		}
+	}
+}
+
+// Only use in-memory router responses. Capture the exact file visible to a
+// restarted flasher at each point before a router reply becomes available.
+type checkpointExec struct {
+	*fakeStage2Exec
+	dir                        string
+	beforeRemoval, beforeFlash []byte
+	reboots                    int
+	noAck, wrongRelease        bool
+}
+
+func (f *checkpointExec) Run(ctx context.Context, cmd string) (*transport.ShellResult, error) {
+	var dst *[]byte
+	switch {
+	case strings.Contains(cmd, "REBOOT_SCHEDULED"):
+		f.reboots++
+		if f.noAck {
+			return nil, io.ErrUnexpectedEOF
+		}
+		return &transport.ShellResult{Stdout: "REBOOT_SCHEDULED\n"}, nil
+	case strings.HasPrefix(cmd, "ubirmvol "):
+		dst = &f.beforeRemoval
+	case strings.HasPrefix(cmd, "sysupgrade -n "):
+		dst = &f.beforeFlash
+	}
+	if dst != nil {
+		raw, err := os.ReadFile(filepath.Join(f.dir, "workspace-state.json"))
+		if err != nil {
+			return nil, err
+		}
+		*dst = raw
+	}
+	res, err := f.fakeStage2Exec.Run(ctx, cmd)
+	if f.wrongRelease && res != nil && strings.Contains(cmd, "===OVERLAY===") {
+		res.Stdout = strings.Replace(res.Stdout, "24.10.8", "25.12.6", 1)
+	}
+	return res, err
+}
+
+func TestRebootAndStage2Recovery(t *testing.T) {
+	kernel := buildTestFIT("ARM OpenWrt Linux-6.6.144", "sha1")
+	image := buildTestSysTar(kernel)
+	for _, mode := range []string{"confirmed", "manual", "lost_ack", "save_error"} {
+		t.Run(mode, func(t *testing.T) {
+			fake := &checkpointExec{fakeStage2Exec: &fakeStage2Exec{uploaded: map[string][]byte{}, hasStockRootfs: true}, dir: t.TempDir(), noAck: mode == "lost_ack"}
+			open := func(dir string) *Server {
+				t.Helper()
+				st, err := NewAppState(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(st.Close)
+				srv, err := NewServer(st)
+				if err != nil {
+					t.Fatal(err)
+				}
+				srv.SSHFactory = func(transport.SSHConfig) stage2.SSHExecutor { return fake }
+				return srv
+			}
+			call := func(s *Server, action string, code int) StateSnapshot {
+				t.Helper()
+				body := map[string]any{"host": "127.0.0.1"}
+				if action == "stage1/ssh/reboot" {
+					body["confirm_reboot"] = true
+				}
+				if action == "stage2/flash" {
+					body["confirm"] = true
+				}
+				rec := doAuthedJSON(t, s, "POST", "/api/"+action, body)
+				if rec.Code != code {
+					t.Fatalf("%s: HTTP %d: %s", action, rec.Code, rec.Body.String())
+				}
+				return waitIdle(t, s.State)
+			}
+			s := open(fake.dir)
+			for kind, b := range map[string][]byte{"initramfs": kernel, "sysupgrade": image} {
+				if r := uploadMultipart(t, s, "/api/images/upload?kind="+kind, kind+".bin", b); r.Code != 200 {
+					t.Fatal(r.Body.String())
+				}
+			}
+			snap := s.State.Snapshot()
+			sum := snap.Initramfs.MD5
+			s.recordStage1Result(stage1.ParseResult(stage1.ModeExecute, 0, sum, "STAGE1_VERIFIED_OK: md5="+sum+"\n"))
+			if !s.State.Snapshot().Gates.Stage1RebootReady {
+				t.Fatal("missing initial reboot approval")
+			}
+			switch mode {
+			case "save_error":
+				if err := os.Mkdir(filepath.Join(fake.dir, "workspace-state.json.tmp"), 0700); err != nil {
+					t.Fatal(err)
+				}
+				call(s, "stage1/ssh/reboot", 500)
+				if fake.reboots != 0 || !s.State.Snapshot().Gates.Stage1RebootReady {
+					t.Fatal("unsaved approval consumed or command dispatched")
+				}
+				return
+			case "confirmed":
+				call(s, "stage1/ssh/reboot", 200)
+			case "lost_ack":
+				call(s, "stage1/ssh/reboot", 502)
+			}
+			if mode != "manual" {
+				s.State.Close()
+				s = open(fake.dir)
+				call(s, "stage1/ssh/reboot", 412)
+				if fake.reboots != 1 {
+					t.Fatal("duplicate reboot after reload")
+				}
+				if mode == "lost_ack" {
+					return
+				}
+			}
+			ready := call(s, "stage2/inspect", 202)
+			if !ready.Gates.Stage2FlashReady || ready.Gates.Stage1RebootReady {
+				t.Fatal("bad permissions after initramfs detection")
+			}
+			call(s, "stage1/ssh/reboot", 412)
+			if mode == "manual" {
+				s.State.Close()
+				call(open(fake.dir), "stage1/ssh/reboot", 412)
+				return
+			}
+			result := call(s, "stage2/flash", 202)
+			if result.Stage2Result == nil || !result.Stage2Result.FlashInitiated {
+				t.Fatal("missing simulated handoff")
+			}
+			fake.permanent = true
+			if post := call(s, "postinstall/verify", 202).PostInstall; post == nil || !post.AllHealthy {
+				t.Fatal("expected a successful normal install")
+			}
+			call(s, "stage1/ssh/reboot", 412)
+			if fake.reboots != 1 {
+				t.Fatal("another reboot ran after permanent installation")
+			}
+			fake.wrongRelease = true
+			for i, raw := range [][]byte{fake.beforeRemoval, fake.beforeFlash} {
+				dir := t.TempDir()
+				if len(raw) == 0 {
+					t.Fatal("missing on-disk checkpoint")
+				}
+				if err := os.WriteFile(filepath.Join(dir, "workspace-state.json"), raw, 0600); err != nil {
+					t.Fatal(err)
+				}
+				reopened := open(dir)
+				loaded := reopened.State.Snapshot()
+				r := loaded.Stage2Result
+				if r == nil || r.DeviceID != "mf289f" || r.OpenWrtRelease != "24.10.8" || r.ImageSHA256 != snap.Sysupgrade.SHA256 {
+					t.Fatalf("lost target in checkpoint %d: %+v", i, r)
+				}
+				launch := i == 1
+				if r.FlashInitiated || r.CleanupUnconfirmed == launch || r.FlashUnconfirmed != launch || r.TestPassed != launch || r.RemovedStockVol != launch {
+					t.Fatalf("wrong checkpoint %d: %+v", i, r)
+				}
+				if loaded.Gates.Stage2FlashReady || loaded.Gates.Stage1RebootReady {
+					t.Fatal("unexpected permission after interruption")
+				}
+				post := call(reopened, "postinstall/verify", 202).PostInstall
+				if post == nil || post.AllHealthy || !strings.Contains(strings.Join(post.Errors, " "), "24.10.8") {
+					t.Fatal("lost release binding")
+				}
+				call(reopened, "stage1/ssh/reboot", 412)
+			}
+		})
 	}
 }

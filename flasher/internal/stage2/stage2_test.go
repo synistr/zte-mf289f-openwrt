@@ -72,6 +72,7 @@ type fakeRouter struct {
 	ubiDetached        bool
 	attachCmds         []string
 	defaultsPending    string
+	wifiOff            bool
 	irqSetupCmd        string
 	uploaded           map[string][]byte
 }
@@ -146,6 +147,9 @@ func (f *fakeRouter) Run(ctx context.Context, cmd string) (*transport.ShellResul
 
 	case strings.Contains(cmd, "===UNAME===") && strings.Contains(cmd, "===OVERLAY==="):
 		wifiJSON := `{"radio0":{"up":true,"config":{"band":"2g","channel":"1","country":"DE"},"interfaces":[{"config":{"ssid":"MF289F-OpenWrt-2G"}}]},"radio1":{"up":true,"config":{"band":"5g","channel":"36","country":"DE"},"interfaces":[{"config":{"ssid":"MF289F-OpenWrt-5G"}}]}}`
+		if f.wifiOff {
+			wifiJSON = strings.ReplaceAll(wifiJSON, `"up":true`, `"up":false,"disabled":true`)
+		}
 		out := fmt.Sprintf(
 			"===UNAME===\n%s\n===BOARD===\n%s\n===RELEASE===\n%s\n===MOUNTS===\n%s\n===MTD===\n%s\n===OVERLAY===\n/dev/ubi0_2 13.3M 0.7M 12.6M 5%% /overlay\n===WIFI===\n%s\n===MODEM===\n/dev/cdc-wdm0\n/dev/ttyUSB0\n===TUNING===\nflow=1\nirq=1\nsteering=2\nusb=2\nath0=4\nath1=8\nwwan0=d\nphy1-ap0=7\n===DEFAULTS===\n%s\n===CRASHES===\n",
 			f.uname, f.boardName, f.release, f.mounts, f.procMTD, wifiJSON, f.defaultsPending,
@@ -596,7 +600,7 @@ func TestStage2FinalRejectionAndRetry(t *testing.T) {
 
 func TestVerifyPostInstall(t *testing.T) {
 	r := newInitramfsRouter()
-	r.mounts = "/dev/root /rom squashfs ro 0 0\n/dev/ubi0_2 /overlay ubifs rw 0 0\n"
+	r.mounts = testdata.PermanentMounts
 	r.permanentUBI = true
 	rep, err := VerifyPostInstall(context.Background(), r, nil)
 	if err != nil {
@@ -605,6 +609,14 @@ func TestVerifyPostInstall(t *testing.T) {
 	if !rep.AllHealthy || !rep.IsPermanent || !rep.UBILayoutOK || !rep.HasModemWDM || !rep.MultiCoreTuningActive || len(rep.Radios) != 2 || !rep.Radios[0].Up || !rep.Radios[1].Up {
 		t.Fatalf("unexpected post-install report: %+v", rep)
 	}
+
+	// Both radios can be intentionally disabled on an otherwise valid install.
+	r.wifiOff = true
+	off, err := VerifyPostInstall(t.Context(), r, nil)
+	if err != nil || !off.AllHealthy || len(off.Radios) != 2 || !strings.Contains(strings.Join(off.Warnings, " "), "Wi-Fi inactive on radio0, radio1") {
+		t.Fatalf("missing warning for inactive radios: %+v, %v", off, err)
+	}
+	r.wifiOff = false
 
 	// Nonzero bad PEBs on permanent OpenWrt should remain healthy with a warning
 	r.badPEBs = 2
@@ -666,7 +678,7 @@ func TestInspectInitramfsAttachesUBIWhenDetached(t *testing.T) {
 
 func TestInstallIRQTuningReloadsPacketSteeringAndGuardsRcLocal(t *testing.T) {
 	r := newInitramfsRouter()
-	r.mounts = "/dev/root /rom squashfs ro 0 0\n/dev/ubi0_2 /overlay ubifs rw 0 0\n"
+	r.mounts = testdata.PermanentMounts
 	r.permanentUBI = true
 	if err := InstallIRQTuning(context.Background(), r, nil); err != nil {
 		t.Fatalf("InstallIRQTuning failed: %v", err)
@@ -710,7 +722,7 @@ func TestConfirmedImageReplaced(t *testing.T) {
 }
 
 func TestPermanentReadback(t *testing.T) {
-	const mounts = "/dev/root /rom squashfs ro 0 0\n/dev/ubi0_2 /overlay ubifs rw 0 0\n"
+	const mounts = testdata.PermanentMounts
 	for _, tc := range []struct{ name, from, to string }{
 		{"count", "VOL_COUNT=3", "VOL_COUNT=4"},
 		{"zero_capacity", "rootfs_data|136|17268736", "rootfs_data|0|0"},
@@ -720,6 +732,13 @@ func TestPermanentReadback(t *testing.T) {
 		{"volatile", "/dev/ubi0_2 /overlay ubifs", "tmpfs /overlay tmpfs"},
 		{"readonly", "ubifs rw", "ubifs ro"},
 		{"missing_rom", "/rom", "/missing"},
+		{"volatile_root", "overlayfs:/overlay / overlay", "tmpfs / tmpfs"},
+		{"readonly_root", "/ overlay rw,", "/ overlay ro,"},
+		{"missing_root", " / overlay ", " /elsewhere overlay "},
+		{"missing_upper", "upperdir=", "other="},
+		{"volatile_upper", "upperdir=/overlay/upper", "upperdir=/tmp/upper"},
+		{"wrong_upper", "upperdir=/overlay/upper", "upperdir=/overlay2/upper"},
+		{"outside_upper", "upperdir=/overlay/upper", "upperdir=/overlay/../tmp/upper"},
 		{"release", "DISTRIB_RELEASE=", "MISSING="},
 		{"wrong_release", "24.10.8", "25.12.6"},
 	} {
@@ -756,5 +775,43 @@ func TestTuningRequiresLiveMasks(t *testing.T) {
 		if tuningActive(bad) {
 			t.Fatalf("unverified masks accepted: %q", bad)
 		}
+	}
+}
+
+func TestCheckpointFailureStopsNextCommand(t *testing.T) {
+	img, err := fit.VerifySysupgrade(writeValidSysupgradeFixture(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		stock  bool
+		stopAt int
+		steps  string
+	}{
+		{"before removal", true, 1, "ubi md5 fwtool ubi"},
+		{"before launch", true, 2, "ubi md5 fwtool ubi remove ubi test"},
+		{"kernel only retry", false, 1, "ubi md5 ubi test"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newInitramfsRouter()
+			r.hasStockRootfs = tc.stock
+			saves := 0
+			save := func(pending SysupgradeRunResult) error {
+				saves++
+				if pending.FlashInitiated || pending.ImageSHA256 != img.SHA256 ||
+					pending.FlashUnconfirmed != pending.TestPassed || pending.CleanupUnconfirmed == pending.TestPassed {
+					t.Fatalf("unexpected checkpoint: %+v", pending)
+				}
+				if saves == tc.stopAt {
+					return os.ErrPermission
+				}
+				return nil
+			}
+			result, err := ExecuteWithCheckpoints(t.Context(), r, img, nil, nil, save)
+			if err == nil || !strings.Contains(err.Error(), "cannot save") || saves != tc.stopAt || strings.Join(r.steps, " ") != tc.steps || result == nil || result.FlashInitiated || result.FlashUnconfirmed || result.CleanupUnconfirmed {
+				t.Fatalf("saves=%d steps=%v result=%+v err=%v", saves, r.steps, result, err)
+			}
+		})
 	}
 }

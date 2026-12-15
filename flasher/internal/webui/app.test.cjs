@@ -145,3 +145,35 @@ test("uncertain handoff and pending defaults are never displayed as final result
   assert.equal(element("s2ConfirmChk").checked, false);
   assert.match(element("postInstallBadge").innerHTML, /first boot/i);
 });
+
+test("a completed Stage 1 retains its report after the reboot approval is used", async () => {
+  const snapshot = {
+    initramfs: { device_id: "mf289f", md5: "abc", fit: {} },
+    stage1_execute: { status: "stage1_verified_ok", image_md5: "abc", summary: "Trigger reboot now" },
+    gates: { stage1_complete: true, stage1_reboot_ready: true },
+  };
+  const { element, push } = await start(snapshot);
+  assert.equal(element("stage1RebootCard").classList.contains("hidden"), false);
+  assert.equal(element("btnS1AutoReboot").disabled, false);
+  push({ ...snapshot, gates: { stage1_complete: true, stage1_reboot_ready: false } });
+  assert.equal(element("stage1RebootCard").classList.contains("hidden"), true);
+  assert.equal(element("btnS1AutoReboot").disabled, true);
+  assert.equal(element("btnS1SSHReboot").disabled, true);
+  assert.match(element("stage1Badge").innerHTML, /verified/i);
+  assert.doesNotMatch(element("stage1ExecuteReport").innerHTML, /trigger reboot/i);
+});
+
+test("interrupted cleanup and inactive Wi-Fi remain visible", async () => {
+  const { element, push } = await start({
+    gates: {},
+    stage2_result: { cleanup_unconfirmed: true, image_md5: "abc", openwrt_release: "25.12.6" },
+  });
+  assert.match(element("stage2FlashReport").innerHTML, /volume removal unconfirmed/i);
+  assert.match(element("stage2FlashReport").innerHTML, /25\.12\.6/);
+  assert.doesNotMatch(element("stage2FlashReport").innerHTML, /aborted/i);
+  assert.match(element("stage2Badge").innerHTML, /unconfirmed/i);
+  push({ gates: {}, post_install: { all_healthy: true, warnings: ["Wi-Fi inactive on radio0, radio1"] } });
+  assert.match(element("postInstallBadge").innerHTML, /warnings/i);
+  assert.doesNotMatch(element("postInstallBadge").innerHTML, /all healthy/i);
+  assert.match(element("postInstallReport").innerHTML, /radio0, radio1/);
+});
