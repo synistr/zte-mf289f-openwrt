@@ -16,7 +16,7 @@ The complete migration has been tested on the **ZTE MF289F with Vodafone DE B08,
 
 Choose the model printed on the router. Vodafone DE B08 and Nordic B14 are reference firmware builds. The carrier and SIM do not determine the profile.
 
-[Download the latest flasher](https://github.com/synistr/zte-mf289f-openwrt/releases/latest). Select the model in the Web UI or use the wizard’s `--device` option. Only the MF289F Ver.A(T2) on Vodafone DE B08 has a confirmed end-to-end installation. The MF286D profile is experimental.
+[Download the latest flasher](https://github.com/synistr/zte-mf289f-openwrt/releases/latest). Select the model in the Web UI or use the wizard’s `--device` option. The MF286D profile remains experimental. See [Compatibility](#compatibility) for the Nordic B14 modem issue.
 
 An unfamiliar firmware version triggers a warning. A recognized different model blocks installation. The partition layout, UBI attachment, backup and images must match the selected device. Matching partitions alone cannot establish bootloader compatibility.
 
@@ -53,7 +53,7 @@ You can help add support in about one minute:
 | **MF289F Vodafone DE B08, Ver.A(T2)** | ✅ **Live verified** | Complete backup, temporary boot, and permanent OpenWrt installation tested end to end. |
 | **MF289F Vodafone IT B01 and T-Mobile PL** | ✅ **Exact root path confirmed in firmware** | Decompilation confirms the same factory-mode activation, `chkSvr` service, version-read command, and `0xd1` root command handler. Live installation reports are wanted. |
 | **Other MF289F regional builds and Ver.A(T1)** | ⚡ **Highly likely compatible — report wanted** | The analyzed regional builds share the exact path. The flasher permits installation after a warning while retaining all exact device-profile, MTD, UBI, and stock-FIT guards. |
-| **MF286D Nordic B14** | 🧪 **Reference report available** | A real device report establishes the partition layout. Official OpenWrt 24.10.8 and 25.12.6 images passed offline checks. The first complete hardware installation remains unconfirmed. |
+| **MF286D Nordic B14** | ✅ **Successful installation reported** ([#1](https://github.com/synistr/zte-mf289f-openwrt/issues/1#issuecomment-7711742005)) | The user also reported a problem with the B14 modem firmware under OpenWrt. Official OpenWrt 24.10.8 and 25.12.6 images passed offline checks. |
 | **MF286D T-Mobile PL and other regional builds** | **Untested installation** | The same MF286D profile applies across carriers. Each build needs its own compatibility evidence. Reports welcome. |
 | **MF289D, MF297D, MF287 Pro, MF286C, MF282+**, and other ZTE routers | ⚡ **Highly likely affected — report wanted** | The factory stack is shared across this ZTE router family. The read-only report checks whether each firmware has the same handler and maps its partition layout. |
 | **MF287+, MF286R, MF286A, and MF286** | ⚠️ **Current method unsupported** | Factory mode and version reading are present, while the required `0xd1` command handler is absent. |
