@@ -1,28 +1,32 @@
-# ZTE MF289F / MF286D: OpenWrt-Flasher ohne UART
+# OpenWrt-Flasher für ZTE-LTE-Router
 
-**Der Flasher hat eigene Hardwareprofile für den MF289F und den MF286D. Für weitere ZTE-LTE-Router ist ein rein lesender Kompatibilitätsbericht verfügbar.**
+**Installiere OpenWrt über das lokale Netzwerk, ohne das Gehäuse zu öffnen, zu löten oder einen UART-Adapter anzuschließen.**
 
-[English version](README.md) · [Neueste Version herunterladen](https://github.com/synistr/zte-mf289f-openwrt/releases/latest) · [Installationsanleitung](guides/02-openwrt-installation.md) · [Problem melden](https://github.com/synistr/zte-mf289f-openwrt/issues)
+[English version](README.md) · [Neueste Version herunterladen](https://github.com/synistr/zte-mf289f-openwrt/releases/latest) · [Kompatibilität](#kompatibilität) · [Erste Schritte](#herunterladen-und-starten) · [Problem melden](https://github.com/synistr/zte-mf289f-openwrt/issues)
 
-Installiere OpenWrt auf dem Vodafone-DE-MF289F vollständig über die Netzwerkverbindung. Das Gehäuse bleibt geschlossen, und weder Löten, UART-Adapter, Admin-Passwort noch ein SSH-Server auf der Originalfirmware werden benötigt.
+Wir wollen mit einem Flasher möglichst viele LTE-Router von ZTE unterstützen. Die ersten beiden Geräteprofile gibt es für den **MF289F** und den **MF286D**.
 
-Schau in der [Kompatibilitätstabelle](#kompatibilität) nach deiner Hardwareversion und Originalfirmware. Ein Häkchen steht für eine erfolgreiche OpenWrt-Installation.
+Beide Router haben dieselben 20 Flash-Partitionen, die Firmware nummeriert sie aber unterschiedlich. Das Geräteprofil ordnet die Partitionen zu und legt fest, welche OpenWrt-Images zum Modell passen. Die [fünf Installationsschritte](#ablauf-im-überblick) bleiben gleich.
 
-## Wähle deinen Weg
+## Kompatibilität
 
-### OpenWrt auf einem unterstützten MF289F oder MF286D installieren
+Ein Häkchen steht für eine erfolgreiche OpenWrt-Installation auf der jeweiligen Variante. Fehlt dein Modell oder deine Firmware, kannst du uns einen [Kompatibilitätsbericht schicken](#weitere-zte-modelle-unterstützen), ohne deinen Router zu flashen.
 
-Wähle das Modell vom Typenschild des Routers. Vodafone DE B08 und Nordic B14 sind Referenzversionen. Die Wahl des Profils ist unabhängig von Mobilfunkanbieter und SIM-Karte.
+| Modell und Variante | Status | Was wir wissen |
+|---|---|---|
+| **MF289F Vodafone DE B08, Ver.A(T2)** | ✅ **Am Gerät getestet** | Wir haben OpenWrt 24.10.8 mit den ursprünglichen Skripten auf `CR_VDFDEMF289FV1.0.0B08` installiert. Später lief auf demselben Router auch 25.12.6. |
+| **MF286D** | ✅ **Nordic B14** ([Nutzerbericht #1](https://github.com/synistr/zte-mf289f-openwrt/issues/1#issuecomment-7711742005)) | Experimentelles Profil. Der Nutzer meldete bei B14 ein separates Modemproblem. [Andere Firmwareversion melden][device-report] |
+| **MF289F Vodafone IT B01 und T-Mobile PL** | 🔍 **Firmware analysiert**<br>[Gerätebericht gesucht][device-report] | Beide Firmwareversionen verwenden denselben Zugriffsweg wie Vodafone DE B08. |
+| **MF289F Ver.A(T1)** | 📋 **[Gerätebericht gesucht][device-report]** | Bei der Backup-Prüfung unterscheidet der Flasher [T1 und T2](guides/01-hardware-mtd-and-backup.md). Die vollständige Installation haben wir nur auf T2 getestet. |
+| **Andere regionale MF289F-Versionen** | 📋 **[Gerätebericht gesucht][device-report]** | Wir vergleichen die Partitionstabelle mit der von Vodafone DE B08. |
+| **MF289D, MF297D, MF287 Pro, MF286C, MF282+** | 📋 **[Gerätebericht gesucht][device-report]** | Für diese Modelle gibt es noch kein Installationsprofil. Ein rein lesender Gerätebericht hilft uns, Firmware und Partitionstabelle zu prüfen. |
+| **MF287+, MF286R, MF286A und MF286** | ⚠️ **Nicht unterstützt** | Die geprüfte Firmware unterstützt die Versionsabfrage. Ihr fehlt aber die Funktion, mit der der Flasher die Installation startet. |
 
-[Lade den neuesten Flasher herunter](https://github.com/synistr/zte-mf289f-openwrt/releases/latest). Wähle das Modell in der Weboberfläche oder über die Option `--device` im Assistenten. Das MF286D-Profil bleibt experimentell. Ein Nutzer meldete bei Nordic B14 ein separates Modemproblem.
+[device-report]: https://github.com/synistr/zte-mf289f-openwrt/issues/new?template=compatibility_report.yml
 
-Bei unbekannter Firmware erscheint eine Warnung. Erkennt der Flasher ein anderes Modell, bricht er die Installation ab. Partitionstabelle, UBI-Zuordnung, Sicherung und Images müssen zum gewählten Gerät passen. Die Partitionstabelle allein belegt keine Kompatibilität des Bootloaders.
+### Weitere ZTE-Modelle unterstützen
 
-### Support für einen weiteren ZTE-Router ermöglichen
-
-Du hast einen **MF289D, MF297D, MF287 Pro, MF286C, MF282+**, eine ungetestete MF286D- oder MF289F-Firmware oder einen anderen ZTE-LTE-Router?
-
-Mit etwa einer Minute Aufwand kannst du helfen, weitere Modelle zu unterstützen:
+Die Partitionstabelle für das MF286D-Profil stammt aus dem [Bericht eines Nutzers](https://github.com/synistr/zte-mf289f-openwrt/issues/1). Dein Bericht zeigt uns, was wir übernehmen können und wo sich dein Modell oder deine Firmware unterscheidet.
 
 1. Lade den [neuesten Flasher](https://github.com/synistr/zte-mf289f-openwrt/releases/latest) herunter.
 2. Verbinde dich über das Original-LAN oder -WLAN mit dem Router.
@@ -42,27 +46,13 @@ Mit etwa einer Minute Aufwand kannst du helfen, weitere Modelle zu unterstützen
 4. Füge das erzeugte Markdown in das [Formular für den Kompatibilitätsbericht][device-report] ein.
 
 > [!IMPORTANT]
-> Der Befehl `report` arbeitet ausschließlich lesend. Er schreibt niemals in den Flash und entfernt automatisch MAC-Adressen, IMEI, Zugangsdaten und rohe WLAN-Kalibrierungsdaten. Auch ein bisher ungetesteter Router liefert nützliche Informationen über Firmware und Partitionslayout.
-
-## Kompatibilität
-
-Den [Gerätebericht](#support-für-einen-weiteren-zte-router-ermöglichen) kannst du direkt mit der Originalfirmware erstellen. Dafür musst du nichts flashen.
-
-| Modell und Variante | Status | Was wir wissen |
-|---|---|---|
-| **MF289F Vodafone DE B08, Ver.A(T2)** | ✅ **Am Gerät getestet** | Wir haben OpenWrt 24.10.8 mit den ursprünglichen Skripten installiert. Später lief auf demselben Router auch 25.12.6. |
-| **MF286D** | ✅ **Nordic B14** ([Nutzerbericht #1](https://github.com/synistr/zte-mf289f-openwrt/issues/1#issuecomment-7711742005)) | Die Firmware anderer Anbieter kann abweichen. Schick uns bitte einen [Gerätebericht][device-report], damit wir bei Bedarf Unterstützung für deine Variante nachreichen können. |
-| **MF289F Vodafone IT B01 und T-Mobile PL** | 🔍 **Firmware analysiert**<br>[Gerätebericht gesucht][device-report] | Beide Firmwareversionen verwenden denselben Zugriffsweg wie Vodafone DE B08. |
-| **MF289F Ver.A(T1)** | 📋 **[Gerätebericht gesucht][device-report]** | Bei der Backup-Prüfung unterscheidet der Flasher [T1 und T2](guides/01-hardware-mtd-and-backup.md). Die vollständige Installation haben wir nur auf T2 getestet. |
-| **Andere regionale MF289F-Versionen** | 📋 **[Gerätebericht gesucht][device-report]** | Wir vergleichen die Partitionstabelle mit der von Vodafone DE B08. |
-| **MF289D, MF297D, MF287 Pro, MF286C, MF282+** | 📋 **[Gerätebericht gesucht][device-report]** | Für diese Modelle gibt es noch kein Installationsprofil. Ein rein lesender Gerätebericht hilft uns, Firmware und Partitionstabelle zu prüfen. |
-| **MF287+, MF286R, MF286A und MF286** | ⚠️ **Nicht unterstützt** | Die geprüfte Firmware unterstützt die Versionsabfrage. Ihr fehlt aber die Funktion, mit der der Flasher die Installation startet. |
-
-[device-report]: https://github.com/synistr/zte-mf289f-openwrt/issues/new?template=compatibility_report.yml
+> Der Befehl `report` arbeitet ausschließlich lesend. Er schreibt niemals in den Flash und entfernt automatisch MAC-Adressen, IMEI, Zugangsdaten und rohe WLAN-Kalibrierungsdaten.
 
 ## Herunterladen und starten
 
-Lade die passende Programmdatei und `SHA256SUMS` von der [neuesten Version](https://github.com/synistr/zte-mf289f-openwrt/releases/latest) herunter.
+Lade die passende Programmdatei und `SHA256SUMS` von der [neuesten Version](https://github.com/synistr/zte-mf289f-openwrt/releases/latest) herunter. Du brauchst weder das Admin-Passwort der Originalfirmware noch einen SSH-Server auf dem Router.
+
+Wähle in der Weboberfläche oder mit der Option `--device` im Assistenten das genaue Modell vom Typenschild deines Routers. Die Profilwahl ist unabhängig von Mobilfunkanbieter und SIM-Karte.
 
 ### Windows
 
@@ -84,7 +74,7 @@ chmod +x mf289f-flasher-*
   <img src="assets/webui-de.png" alt="mf289f-flasher Web-UI" width="760">
 </p>
 
-Der Flasher übernimmt:
+### Was der Flasher übernimmt
 
 - Erkennung der Originalfirmware und Aktivierung des Factory-Modus
 - Temporären Root-Zugriff über den vorhandenen `chkSvr`-Dienst
@@ -99,14 +89,13 @@ Der Flasher übernimmt:
 > [!CAUTION]
 > Lass den Router während der Installation eingeschaltet. Falls er nicht mehr startet, kann die Wiederherstellung das Öffnen des Gehäuses und einen 3,3-V-UART-Adapter erfordern.
 
-Wichtige Voraussetzungen:
+Als Referenz dienen Vodafone DE B08 beim MF289F und Nordic B14 beim MF286D. Bei unbekannter Firmware warnt der Flasher. Erkennt er ein anderes Modell, bricht er die Installation ab.
 
-- Unser Testgerät war ein **MF289F Ver.A(T2) mit Vodafone DE B08 `CR_VDFDEMF289FV1.0.0B08`**.
 - In Schritt 1 wird Internetzugang benötigt, um die OpenWrt-Images herunterzuladen und vorzubereiten.
 - Verwende nach Stage 1 Ethernet, sofern du für den MF289F kein [Image mit Setup-WLAN](scripts/prepare_initramfs_wifi_files.sh) vorbereitet hast.
 - Der Flasher sichert und prüft alle 20 Partitionen vor dem ersten Schreibzugriff.
 - Verwende für jeden einzelnen Router einen eigenen Sicherungsordner. Lassen sich vorhandene Dateien nicht anhand des Manifests prüfen, bewahre sie auf und wähle einen neuen Ordner. Die Modellbezeichnung allein identifiziert kein einzelnes Gerät.
-- Das MF289F-Partitionslayout ist gegenüber dem MF286D invertiert. Der Flasher prüft die tatsächliche Partitionstabelle, bevor ein Schreibzugriff erlaubt wird.
+- Vor dem Schreiben prüft der Flasher, ob Partitionstabelle, UBI-Zuordnung, Sicherung und Images zum gewählten Profil passen. Die Partitionstabelle allein belegt keine Kompatibilität des Bootloaders.
 - Scheitert die Größenänderung des Kernel-Volumes oder lässt sich der Schreibvorgang nicht bestätigen, versucht der Flasher in Stage 1 einen Rollback aus dem RAM und meldet das Ergebnis.
 
 ## Ablauf im Überblick
@@ -114,7 +103,7 @@ Wichtige Voraussetzungen:
 ```text
 1. Images vorbereiten
    Offizielles initramfs herunterladen und prüfen
-   Eigenes sysupgrade-Image bauen und prüfen
+   Standard- oder angepasstes sysupgrade-Image vorbereiten und prüfen
 
 2. Prüfen und sichern
    Factory-Modus aktivieren
@@ -138,7 +127,7 @@ Wichtige Voraussetzungen:
    OpenWrt-Konfigurationsbackup speichern
 ```
 
-Die [manuelle Installationsanleitung](guides/02-openwrt-installation.md) beschreibt den MF289F. Verwende für den MF286D das [zugehörige Flasher-Profil](flasher/README.md).
+Die [Flasher-Dokumentation](flasher/README.md) beschreibt beide Profile. Die [manuelle Installationsanleitung](guides/02-openwrt-installation.md) verwendet die Images und Partitionsnummern des MF289F.
 
 ## So funktioniert der Root-Zugriff auf der Originalfirmware
 
@@ -210,12 +199,12 @@ Alle Befehle und Entwicklungsdetails stehen in der [Flasher-Dokumentation](flash
 - Bewahre das gesamte Backup privat auf. Es enthält gerätespezifische Kalibrierungsdaten, MAC-Adressen und Zugangsdaten.
 - ART, MAC und Konfiguration liegen beim MF289F auf mtd9, mtd10 und mtd12, beim MF286D auf mtd1, mtd2 und mtd4.
 
-Für die serielle Wiederherstellung gibt es die [OpenWrt-Anleitung für UART und TFTP](https://openwrt.org/toh/zte/mf289f).
+Für die serielle Wiederherstellung gibt es die OpenWrt-Anleitungen für UART und TFTP zum [MF289F](https://openwrt.org/toh/zte/mf289f) und [MF286D](https://openwrt.org/toh/zte/mf286d).
 
 ## Dokumentation
 
 - [Hardware, Partitionen und Backup](guides/01-hardware-mtd-and-backup.md)
-- [OpenWrt-Installation](guides/02-openwrt-installation.md)
+- [Manuelle OpenWrt-Installation für den MF289F](guides/02-openwrt-installation.md)
 - [WLAN, LTE und Einrichtung nach der Installation](guides/03-wifi-lte-and-post-install.md)
 - [Fallstricke und Erkenntnisse](guides/04-pitfalls-and-lessons-learned.md)
 - [Flasher-Befehle und Entwicklung](flasher/README.md)
