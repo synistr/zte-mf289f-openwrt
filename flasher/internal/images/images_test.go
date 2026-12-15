@@ -267,7 +267,12 @@ func TestDownloadOfficialInitramfsAndChecksumVerification(t *testing.T) {
 
 func TestBuildCustomSysupgradeASU(t *testing.T) {
 	kernel := buildValidTestFIT("ARM OpenWrt Linux-6.12.112", "sha1")
-	root := testdata.BuildRootFSWithExtraPackages("zte_mf289f", AddedPackages())
+	wifi := WifiDefaultsConfig{WPA2Key: "VeryStrongPassphrase25126!"}
+	defaults, err := RenderFirstBootDefaults(DefaultsForDevice(wifi, "mf289f"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := testdata.BuildASURootFS("zte_mf289f", AddedPackages(), DefaultOpenWrtVersion, defaults)
 	sysTar := buildValidTestSysupgradeTar(kernel, root)
 	sum := sha256.Sum256(sysTar)
 	wantSHA := hex.EncodeToString(sum[:])
@@ -358,7 +363,7 @@ func TestBuildCustomSysupgradeASU(t *testing.T) {
 	rep, err := client.BuildCustomSysupgradeASU(
 		context.Background(),
 		t.TempDir(),
-		WifiDefaultsConfig{WPA2Key: "VeryStrongPassphrase25126!"},
+		wifi,
 		nil,
 		nil,
 		nil,
@@ -369,23 +374,38 @@ func TestBuildCustomSysupgradeASU(t *testing.T) {
 	if rep.SHA256 != wantSHA || rep.Board != "zte_mf289f" {
 		t.Fatalf("unexpected ASU sysupgrade report: %+v", rep)
 	}
+	if !slices.Contains(rep.RootfsVerifiedFiles, "etc/uci-defaults/99-asu-defaults") {
+		t.Fatal("first-boot defaults not verified")
+	}
+	// The same ASU artifact and manifest are invalid for another request.
+	other := wifi
+	other.WPA2Key = strings.Repeat("X", len(wifi.WPA2Key))
+	dir := t.TempDir()
+	if _, err := client.BuildCustomSysupgradeASU(t.Context(), dir, other, nil, nil, nil); err == nil ||
+		!strings.Contains(err.Error(), "first-boot defaults") ||
+		strings.Contains(err.Error(), other.WPA2Key) || strings.Contains(err.Error(), wifi.WPA2Key) {
+		t.Fatal("stale defaults were accepted or private contents were exposed")
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+		t.Fatal("unverified download retained after rejecting defaults")
+	}
 	invalidManifestSHA.Store(true)
 	if _, err := client.BuildCustomSysupgradeASU(
-		context.Background(), t.TempDir(), WifiDefaultsConfig{WPA2Key: "VeryStrongPassphrase25126!"}, nil, nil, nil,
+		context.Background(), t.TempDir(), wifi, nil, nil, nil,
 	); err == nil || !strings.Contains(err.Error(), "invalid SHA-256") {
 		t.Fatalf("expected missing ASU image checksum to fail closed, got %v", err)
 	}
 	invalidManifestSHA.Store(false)
 	badBinDir.Store(true)
 	if _, err := client.BuildCustomSysupgradeASU(
-		context.Background(), t.TempDir(), WifiDefaultsConfig{WPA2Key: "VeryStrongPassphrase25126!"}, nil, nil, nil,
+		context.Background(), t.TempDir(), wifi, nil, nil, nil,
 	); err == nil || !strings.Contains(err.Error(), "unsafe bin_dir") {
 		t.Fatalf("expected unsafe bin_dir rejection, got %v", err)
 	}
 	badBinDir.Store(false)
 	badImgName.Store(true)
 	if _, err := client.BuildCustomSysupgradeASU(
-		context.Background(), t.TempDir(), WifiDefaultsConfig{WPA2Key: "VeryStrongPassphrase25126!"}, nil, nil, nil,
+		context.Background(), t.TempDir(), wifi, nil, nil, nil,
 	); err == nil || !strings.Contains(err.Error(), "unsafe image filename") {
 		t.Fatalf("expected unsafe image filename rejection, got %v", err)
 	}
@@ -427,5 +447,27 @@ func TestNewClientResolvesVersionSpecificReleaseURL(t *testing.T) {
 	override := &Client{ReleaseBaseURL: "http://127.0.0.1:9999/custom/"}
 	if got, want := override.releaseBaseFor("24.10.8"), "http://127.0.0.1:9999/custom"; got != want {
 		t.Fatalf("override releaseBaseFor = %q, want %q", got, want)
+	}
+}
+
+func TestBuildMatchesSquashFSReleaseAndDefaults(t *testing.T) {
+	kernel := buildValidTestFIT("ARM OpenWrt Linux-6.12.112", "sha1")
+	for _, tc := range []struct{ name, release, actual, wantErr string }{
+		{"missing", "25.12.6", "", "first-boot defaults"},
+		{"wrong_release", "24.10.8", "requested\n", "expected \"25.12.6\""},
+		{"same_length", "25.12.6", "different\n", "first-boot defaults"},
+		{"exact", "25.12.6", "requested\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := testdata.BuildASURootFS("zte_mf289f", AddedPackages(), tc.release, tc.actual)
+			path := filepath.Join(t.TempDir(), "custom.bin")
+			if err := os.WriteFile(path, buildValidTestSysupgradeTar(kernel, root), 0600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := fit.VerifySysupgradeForBuild(path, "mf289f", "25.12.6", "requested\n")
+			if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("expected %q, got %v", tc.wantErr, err)
+			}
+		})
 	}
 }

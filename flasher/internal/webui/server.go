@@ -349,6 +349,33 @@ func (s *Server) handleDownloadInitramfs(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusAccepted, map[string]any{"started": true})
 }
 
+// Reserve the whole selection attempt, including local uploads and path checks.
+// A failed or interrupted replacement leaves the previous file on disk but
+// cannot silently reuse its selection or its approval, even after a restart.
+func (s *Server) beginImageSelection(w http.ResponseWriter, kind, task string, cancellable bool) (context.Context, bool) {
+	st := s.State
+	st.mu.Lock()
+	ctx, err := st.startTaskLocked(task, cancellable)
+	if err != nil {
+		st.mu.Unlock()
+		writeJSONError(w, http.StatusConflict, err.Error())
+		return nil, false
+	}
+	if kind == "sysupgrade" {
+		st.sysupgrade = nil
+		st.stage2Inspect = nil
+		err = st.savePersistedLocked()
+	}
+	st.mu.Unlock()
+	if err != nil {
+		st.finishTask(err)
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return nil, false
+	}
+	st.broadcastState()
+	return ctx, true
+}
+
 func (s *Server) handleDownloadSysupgrade(w http.ResponseWriter, r *http.Request) {
 	en := reqIsEnglish(r)
 	ver, deviceID, err := decodeOptionalVersion(r)
@@ -356,12 +383,10 @@ func (s *Server) handleDownloadSysupgrade(w http.ResponseWriter, r *http.Request
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	ctx, err := s.State.startTask("Download OpenWrt "+ver+" sysupgrade", true)
-	if err != nil {
-		writeJSONError(w, http.StatusConflict, err.Error())
+	ctx, ok := s.beginImageSelection(w, "sysupgrade", "Download OpenWrt "+ver+" sysupgrade", true)
+	if !ok {
 		return
 	}
-	s.State.broadcastState()
 	go func() {
 		imgDir := filepath.Join(s.State.workspaceDir, "images")
 		rep, dlErr := s.ImagesClient.DownloadOfficialSysupgradeForDeviceVersion(ctx, ver, deviceID, imgDir,
@@ -411,17 +436,16 @@ func (s *Server) handleBuildASU(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("unsupported device profile %q", req.DeviceID))
 		return
 	}
+	ctx, ok := s.beginImageSelection(w, "sysupgrade", tr(en, "OpenWrt "+ver+" Custom-Image-Build", "OpenWrt "+ver+" custom image build"), true)
+	if !ok {
+		return
+	}
 	req.Wifi = images.DefaultsForDevice(req.Wifi, req.DeviceID)
 	if _, err := req.Wifi.NormalizeAndValidate(); err != nil {
+		s.State.finishTask(err)
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	ctx, err := s.State.startTask(tr(en, "OpenWrt "+ver+" Custom-Image-Build", "OpenWrt "+ver+" custom image build"), true)
-	if err != nil {
-		writeJSONError(w, http.StatusConflict, err.Error())
-		return
-	}
-	s.State.broadcastState()
 	go func() {
 		imgDir := filepath.Join(s.State.workspaceDir, "images")
 		rep, bErr := s.ImagesClient.BuildCustomSysupgradeASUForDeviceVersion(ctx, ver, req.DeviceID, imgDir, req.Wifi, req.ExtraPackages,
@@ -497,6 +521,10 @@ func (s *Server) handleUploadImage(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "query parameter ?kind=initramfs|sysupgrade required")
 		return
 	}
+	if _, ok := s.beginImageSelection(w, kind, tr(en, "Prüfe lokales Image", "Verifying local image"), false); !ok {
+		return
+	}
+	defer s.State.finishTask(nil)
 	r.Body = http.MaxBytesReader(w, r.Body, images.MaxImageBytes+2*1024*1024)
 	if err := r.ParseMultipartForm(4 << 20); err != nil {
 		writeJSONError(w, http.StatusBadRequest, tr(en, "Multipart-Upload fehlgeschlagen: ", "Multipart upload failed: ")+err.Error())
@@ -542,6 +570,10 @@ func (s *Server) handleSelectImagePath(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, tr(en, "kind muss 'initramfs' oder 'sysupgrade' sein", "kind must be 'initramfs' or 'sysupgrade'"))
 		return
 	}
+	if _, ok := s.beginImageSelection(w, req.Kind, tr(en, "Prüfe lokales Image", "Verifying local image"), false); !ok {
+		return
+	}
+	defer s.State.finishTask(nil)
 	p := strings.TrimSpace(req.Path)
 	if p == "" {
 		writeJSONError(w, http.StatusBadRequest, tr(en, "Dateipfad darf nicht leer sein", "File path cannot be empty"))
@@ -575,13 +607,11 @@ func (s *Server) verifyAndStoreImage(w http.ResponseWriter, en bool, kind, path,
 		if s.State.stage1Preflight != nil && s.State.stage1Preflight.ImageMD5 != rep.MD5 {
 			s.State.stage1Preflight = nil
 		}
-		s.State.savePersistedLocked()
 		s.State.mu.Unlock()
 		s.State.Log("ok", "images", fmt.Sprintf(tr(en,
 			"Initramfs verifiziert: %s (%d B, %d LEBs, md5=%s, hashes=%v)",
 			"Initramfs verified: %s (%d B, %d LEBs, md5=%s, hashes=%v)"),
 			filepath.Base(path), rep.Size, rep.NeededLEBs, rep.MD5, rep.FIT.HashAlgos))
-		s.State.broadcastState()
 		writeJSON(w, http.StatusOK, map[string]any{"report": rep})
 
 	case "sysupgrade":
@@ -600,13 +630,11 @@ func (s *Server) verifyAndStoreImage(w http.ResponseWriter, en bool, kind, path,
 		s.State.mu.Lock()
 		s.State.sysupgrade = rep
 		s.State.stage2Inspect = nil
-		s.State.savePersistedLocked()
 		s.State.mu.Unlock()
 		s.State.Log("ok", "images", fmt.Sprintf(tr(en,
 			"Sysupgrade verifiziert: %s (%d B, Headroom %.2f MiB, md5=%s, hashes=%v)",
 			"Sysupgrade verified: %s (%d B, headroom %.2f MiB, md5=%s, hashes=%v)"),
 			filepath.Base(path), rep.Size, float64(rep.HeadroomBytes)/1048576.0, rep.MD5, rep.FIT.HashAlgos))
-		s.State.broadcastState()
 		writeJSON(w, http.StatusOK, map[string]any{"report": rep})
 	}
 }
@@ -1780,7 +1808,11 @@ func (s *Server) handleStage2Flash(w http.ResponseWriter, r *http.Request) {
 		s.State.stage2Result = res
 		s.State.mu.Unlock()
 		if fErr != nil {
-			s.State.Log("error", "stage2", tr(en, "Stage-2 Flash fehlgeschlagen: ", "Stage 2 install failed: ")+fErr.Error())
+			if res != nil && (res.FlashUnconfirmed || res.CleanupUnconfirmed) {
+				s.State.Log("warn", "stage2", tr(en, "Status unbestätigt. Strom angeschlossen lassen. ", "Status unconfirmed. Keep power connected. ")+fErr.Error())
+			} else {
+				s.State.Log("error", "stage2", tr(en, "Stage-2 Flash fehlgeschlagen: ", "Stage 2 install failed: ")+fErr.Error())
+			}
 			s.State.finishTask(fErr)
 			return
 		}
@@ -1791,10 +1823,9 @@ func (s *Server) handleStage2Flash(w http.ResponseWriter, r *http.Request) {
 }
 
 type waitRebootReq struct {
-	Host           string `json:"host"`
-	Port           int    `json:"port"`
-	InitialDelayS  int    `json:"initial_delay_s"`
-	TimeoutSeconds int    `json:"timeout_s"`
+	sshConnReq
+	InitialDelayS  int `json:"initial_delay_s"`
+	TimeoutSeconds int `json:"timeout_s"`
 }
 
 func (s *Server) handleStage2WaitReboot(w http.ResponseWriter, r *http.Request) {
@@ -1804,14 +1835,8 @@ func (s *Server) handleStage2WaitReboot(w http.ResponseWriter, r *http.Request) 
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	host := strings.TrimSpace(req.Host)
-	if host == "" {
-		host = "192.168.1.1"
-	}
-	port := req.Port
-	if port <= 0 {
-		port = 22
-	}
+	cfg := req.toConfig("192.168.1.1")
+	host, port := cfg.Host, cfg.Port
 	timeout := req.TimeoutSeconds
 	if timeout <= 0 || timeout > 300 {
 		timeout = 180
@@ -1846,8 +1871,8 @@ func (s *Server) handleStage2WaitReboot(w http.ResponseWriter, r *http.Request) 
 		}
 
 		s.State.Log("info", "stage2", fmt.Sprintf(tr(en, "Prüfe Erreichbarkeit von %s:%d ...", "Checking reachability of %s:%d ..."), host, port))
-		if err := transport.WaitForTCP(wCtx, host, port, 3*time.Second); err != nil {
-			s.State.Log("warn", "stage2", fmt.Sprintf(tr(en, "Timeout beim Warten auf %s:%d: %v. Bitte prüfen, ob das Ethernet-Kabel am LAN-Port steckt.", "Timed out waiting for %s:%d: %v. Make sure Ethernet is plugged into the LAN port."), host, port, err))
+		if err := stage2.WaitForPermanentOpenWrt(wCtx, s.SSHFactory(cfg), 3*time.Second); err != nil {
+			s.State.Log("warn", "stage2", fmt.Sprintf(tr(en, "Permanentes OpenWrt unter %s:%d noch nicht bestätigt (%v). Strom angeschlossen lassen und SSH-Verbindung prüfen.", "Permanent OpenWrt at %s:%d not confirmed yet (%v). Keep power connected and check SSH connectivity."), host, port, err))
 			s.State.finishTask(err)
 			return
 		}
@@ -1888,17 +1913,31 @@ func (s *Server) handlePostInstallVerify(w http.ResponseWriter, r *http.Request)
 			rep  *stage2.PostInstallReport
 			vErr error
 		)
-		const maxSettlingRetries = 4
-		for attempt := 0; attempt <= maxSettlingRetries; attempt++ {
+		const settlingRetries = 4
+		maxRetries := settlingRetries
+		if expected != nil && (expected.FlashInitiated || expected.FlashUnconfirmed) {
+			// Step 5 can be opened directly, skipping the reboot wait. Bound
+			// the entire retry window even when SSH itself times out slowly.
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, 3*time.Minute)
+			defer cancel()
+			maxRetries = 36
+		}
+		for attempt := 0; attempt <= maxRetries; attempt++ {
 			rep, vErr = stage2.VerifyPostInstall(ctx, exec, func(msg string) {
 				s.State.Log("info", "postinstall", msg)
 			})
 			if vErr == nil {
 				rep.CheckInstallation(expected)
-				if (!rep.FirstBootPending && rep.IsPermanent) || attempt == maxSettlingRetries {
+				// Once the permanent root is up, retain the shorter setup
+				// window and show pending defaults instead of a boot timeout.
+				if rep.IsPermanent {
+					maxRetries = min(maxRetries, attempt+settlingRetries)
+				}
+				if (!rep.FirstBootPending && rep.IsPermanent) || attempt == maxRetries {
 					break
 				}
-			} else if attempt == maxSettlingRetries || ctx.Err() != nil || expected == nil {
+			} else if attempt == maxRetries || ctx.Err() != nil || expected == nil {
 				s.State.Log("error", "postinstall", tr(en, "Post-Install-Prüfung fehlgeschlagen: ", "Post-install verification failed: ")+vErr.Error())
 				s.State.finishTask(vErr)
 				return
@@ -1952,11 +1991,14 @@ func (s *Server) handleInstallIRQTuning(w http.ResponseWriter, r *http.Request) 
 		writeJSONError(w, http.StatusConflict, err.Error())
 		return
 	}
+	s.State.mu.Lock()
+	expected := s.State.stage2Result
+	s.State.mu.Unlock()
 	s.State.broadcastState()
 
 	exec := s.SSHFactory(req.toConfig("192.168.1.1"))
 	go func() {
-		if iErr := stage2.InstallIRQTuning(ctx, exec, func(msg string) { s.State.Log("info", "postinstall", msg) }); iErr != nil {
+		if iErr := stage2.InstallIRQTuning(ctx, exec, expected, func(msg string) { s.State.Log("info", "postinstall", msg) }); iErr != nil {
 			s.State.Log("error", "postinstall", tr(en, "4-Kern-Fix fehlgeschlagen: ", "4-core fix failed: ")+iErr.Error())
 			s.State.finishTask(iErr)
 			return
@@ -1979,11 +2021,14 @@ func (s *Server) handleInstallWatchcatHelper(w http.ResponseWriter, r *http.Requ
 		writeJSONError(w, http.StatusConflict, err.Error())
 		return
 	}
+	s.State.mu.Lock()
+	expected := s.State.stage2Result
+	s.State.mu.Unlock()
 	s.State.broadcastState()
 
 	exec := s.SSHFactory(req.toConfig("192.168.1.1"))
 	go func() {
-		if iErr := stage2.InstallWatchcatLTEReconnect(ctx, exec, func(msg string) { s.State.Log("info", "postinstall", msg) }); iErr != nil {
+		if iErr := stage2.InstallWatchcatLTEReconnect(ctx, exec, expected, func(msg string) { s.State.Log("info", "postinstall", msg) }); iErr != nil {
 			s.State.Log("error", "postinstall", tr(en, "Watchcat-Helfer fehlgeschlagen: ", "Watchcat helper failed: ")+iErr.Error())
 			s.State.finishTask(iErr)
 			return

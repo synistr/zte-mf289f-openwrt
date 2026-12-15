@@ -766,3 +766,17 @@ func TestWizardRejectsWrongReleaseAndPendingSetup(t *testing.T) {
 		})
 	}
 }
+
+func TestWizardUnconfirmedInstallKeepsTarget(t *testing.T) {
+	tr := newWizardTestRunWithOpts(t, wizardOptions{
+		fromStep: "stage2", sysupgradePath: "custom-sysupgrade.bin",
+	}, "ja\nnein\n")
+	tr.app.hooks.executeStage2 = func(context.Context, stage2.SSHExecutor, *fit.SysupgradeReport) (*stage2.SysupgradeRunResult, error) {
+		tr.flash++
+		return &stage2.SysupgradeRunResult{FlashUnconfirmed: true, OpenWrtRelease: "24.10.8"}, errors.New("unconfirmed exit 143")
+	}
+	err := tr.app.execute(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "differs from selected image") || tr.flash != 1 || tr.waitReboots != 1 || tr.installWatch != 0 || tr.installIRQ != 0 {
+		t.Fatalf("flash=%d wait=%d post=%d err=%v", tr.flash, tr.waitReboots, tr.post, err)
+	}
+}

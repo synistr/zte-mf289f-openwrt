@@ -166,19 +166,19 @@ func newWizardApp(opts wizardOptions, stdin io.Reader, stdout, stderr io.Writer)
 			}
 			return w.hooks.waitSSH(ctx, host, port)
 		},
-		waitSSH: func(ctx context.Context, host string, port int) error {
+		waitSSH: func(ctx context.Context, _ string, _ int) error {
 			waitCtx, cancel := context.WithTimeout(ctx, 180*time.Second)
 			defer cancel()
-			return transport.WaitForTCP(waitCtx, host, port, 2*time.Second)
+			return stage2.WaitForPermanentOpenWrt(waitCtx, w.ssh(), 2*time.Second)
 		},
 		verifyPost: func(ctx context.Context, runner transport.Runner) (*stage2.PostInstallReport, error) {
 			return stage2.VerifyPostInstall(ctx, runner, func(msg string) { w.log("postinstall", msg) })
 		},
 		installIRQ: func(ctx context.Context, exec stage2.SSHExecutor) error {
-			return stage2.InstallIRQTuning(ctx, exec, func(msg string) { w.log("postinstall", msg) })
+			return stage2.InstallIRQTuning(ctx, exec, w.lastInstall, func(msg string) { w.log("postinstall", msg) })
 		},
 		installWatchcat: func(ctx context.Context, exec stage2.SSHExecutor) error {
-			return stage2.InstallWatchcatLTEReconnect(ctx, exec, func(msg string) { w.log("postinstall", msg) })
+			return stage2.InstallWatchcatLTEReconnect(ctx, exec, w.lastInstall, func(msg string) { w.log("postinstall", msg) })
 		},
 		collectSupport: support.Collect,
 		sleep: func(ctx context.Context, d time.Duration) error {
@@ -852,18 +852,29 @@ func (w *wizardApp) runStage2(ctx context.Context, sysRep *fit.SysupgradeReport,
 		return errors.New(w.tr("Stage 2 vor dem Flash abgebrochen", "Stage 2 aborted before flashing"))
 	}
 	result, err := w.hooks.executeStage2(ctx, w.ssh(), sysRep)
-	if err != nil {
-		return fmt.Errorf("stage 2: %w", err)
-	}
-	if !result.FlashInitiated {
-		return errors.New(w.tr("sysupgrade wurde nicht gestartet", "sysupgrade did not start"))
+	if result != nil && result.FlashUnconfirmed {
+		// Do not retry the write. Keep the target for the read-only boot check.
+		if err != nil {
+			w.log("stage2", err.Error())
+		}
+		fmt.Fprintln(w.stdout, w.tr(
+			"Installationsstatus unbestätigt. Strom angeschlossen lassen. Warte auf permanentes OpenWrt.",
+			"Installation unconfirmed. Keep power connected. Waiting for permanent OpenWrt.",
+		))
+	} else {
+		if err != nil {
+			return fmt.Errorf("stage 2: %w", err)
+		}
+		if result == nil || !result.FlashInitiated {
+			return errors.New(w.tr("sysupgrade wurde nicht gestartet", "sysupgrade did not start"))
+		}
+		w.log("stage2", result.Message)
+		fmt.Fprintln(w.stdout, w.tr(
+			"\nsysupgrade läuft. Strom NICHT trennen! Warte ggf. einige Minuten auf den Neustart.",
+			"\nsysupgrade is running. Do NOT unplug power. Wait up to several minutes for reboot.",
+		))
 	}
 	w.lastInstall = result
-	w.log("stage2", result.Message)
-	fmt.Fprintln(w.stdout, w.tr(
-		"\nsysupgrade läuft. Strom NICHT trennen! Warte ggf. einige Minuten auf den Neustart.",
-		"\nsysupgrade is running. Do NOT unplug power. Wait up to several minutes for reboot.",
-	))
 	if w.usedBuildrootWiFi {
 		fmt.Fprintln(w.stdout, w.tr(
 			"Hinweis: Das temporäre Setup-WLAN ist nach dem Neustart weg. Verbinde diesen PC danach mit deinem dauerhaften OpenWrt-WLAN oder dem LAN-Port.",

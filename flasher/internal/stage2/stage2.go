@@ -159,6 +159,13 @@ var (
 	reHex32 = regexp.MustCompile(`\b([0-9a-fA-F]{32})\b`)
 )
 
+// A nonzero remote status is a ShellResult, not necessarily a transport error.
+// Require a final record even on exit 0 so truncated probes cannot look complete.
+func completeProbe(res *transport.ShellResult) bool {
+	return res != nil && res.ExitCode == 0 &&
+		strings.HasSuffix(strings.TrimSpace(res.Stdout), "\n===PROBE_DONE===")
+}
+
 // InspectInitramfs runs read-only hardware, MTD, UBI, Wi-Fi, and X24 modem checks inside OpenWrt initramfs.
 func InspectInitramfs(ctx context.Context, runner transport.Runner, onLog func(string)) (*InitramfsInspectReport, error) {
 	emit := func(msg string) {
@@ -186,9 +193,14 @@ printf '===RADIOS===\n'; ls -1 /sys/class/ieee80211 2>/dev/null || true
 printf '===MODEM===\n'; ls -1 /dev/cdc-wdm0 /dev/ttyUSB* 2>/dev/null || true
 printf '===USBID===\n'; grep -l '^19d2$' /sys/bus/usb/devices/*/idVendor 2>/dev/null | while read f; do d="$(dirname "$f")"; printf '%s:%s\n' "$(cat "$d/idVendor" 2>/dev/null)" "$(cat "$d/idProduct" 2>/dev/null)"; done
 printf '===DMESG===\n'; dmesg 2>/dev/null | grep -E 'ath10k|qmi_wwan|19d2|ubi0' | tail -n 25 || true
+printf '===PROBE_DONE===\n'
 `)
 	if err != nil {
 		return nil, fmt.Errorf("SSH system probe failed: %w", err)
+	}
+
+	if !completeProbe(sysRes) {
+		return nil, errors.New("incomplete or unsuccessful initramfs probe, inspect the router again")
 	}
 
 	sections := parseTaggedSections(sysRes.Stdout)
@@ -546,14 +558,10 @@ func executeSysupgrade(ctx context.Context, exec SSHExecutor, sysupgradePath, ex
 		return out, errors.New("sysupgrade -n returned no shell result; flash state is unconfirmed, do NOT unplug power and inspect the router")
 	}
 
+	// The SSH session can terminate before its output is delivered. A status
+	// alone cannot establish that NAND was left untouched.
 	if flashRes.ExitCode != 0 {
-		if flashRes.ExitCode > 0 && !strings.Contains(out.FlashOutput, sysupgradeHandoffLog) {
-			out.FlashUnconfirmed = false
-			out.Message = ""
-		} else {
-			return out, fmt.Errorf("sysupgrade -n returned exit %d with unconfirmed flash state. Do not unplug power: %s", flashRes.ExitCode, out.FlashOutput)
-		}
-		return out, fmt.Errorf("sysupgrade -n aborted synchronously with exit %d: %s", flashRes.ExitCode, out.FlashOutput)
+		return out, fmt.Errorf("sysupgrade -n returned exit %d with unconfirmed flash state. Do not unplug power: %s", flashRes.ExitCode, out.FlashOutput)
 	}
 	if !strings.Contains(flashRes.Stdout+"\n"+flashRes.Stderr, sysupgradeHandoffLog) {
 		return out, errors.New("sysupgrade -n returned success without the OpenWrt commencement marker; flash state is unconfirmed, do not unplug power and inspect the router")
@@ -613,7 +621,8 @@ func isExpectedSysupgradeDisconnect(err error) bool {
 
 // CheckInstallation compares the live system with the image actually handed off.
 func (rep *PostInstallReport) CheckInstallation(run *SysupgradeRunResult) {
-	if run == nil || (!run.FlashInitiated && !run.FlashUnconfirmed && !run.CleanupUnconfirmed) {
+	// Older workspaces could drop FlashUnconfirmed on a missing marker.
+	if run == nil || (!run.FlashInitiated && !run.FlashUnconfirmed && !run.CleanupUnconfirmed && !run.TestPassed) {
 		return
 	}
 	if run.DeviceID != "" && rep.DeviceID != run.DeviceID {
@@ -672,6 +681,33 @@ func permanentMounts(mounts string) bool {
 	return rom && overlay && root
 }
 
+// WaitForPermanentOpenWrt waits for a read-only reply from the booted
+// system. A local forwarding socket can accept connections throughout reboot.
+// Leave the final health and version checks to the independent follow-up.
+func WaitForPermanentOpenWrt(ctx context.Context, runner transport.Runner, interval time.Duration) error {
+	var lastErr error
+	for {
+		if err := ctx.Err(); err != nil {
+			if lastErr != nil {
+				return fmt.Errorf("%w (last OpenWrt probe: %v)", err, lastErr)
+			}
+			return err
+		}
+		rep, err := VerifyPostInstall(ctx, runner, nil)
+		if err == nil && rep.DeviceID != "" && rep.OpenWrtRelease != "" && rep.IsPermanent {
+			return nil
+		}
+		lastErr = err
+		if err == nil {
+			lastErr = errors.New("permanent OpenWrt root or board not detected yet")
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(interval):
+		}
+	}
+}
+
 // VerifyPostInstall checks the running system independently of the expected image.
 func VerifyPostInstall(ctx context.Context, runner transport.Runner, onLog func(string)) (*PostInstallReport, error) {
 	emit := func(msg string) {
@@ -707,11 +743,12 @@ for net in wwan0 phy1-ap0; do
 done
 printf '===DEFAULTS===\n'; ls -1 /etc/uci-defaults 2>/dev/null || true
 printf '===CRASHES===\n'; dmesg 2>/dev/null | grep -Ei 'ath10k.*(crash|panic|firmware crashed)|kernel panic|Call Trace' || true
+printf '===PROBE_DONE===\n'
 `)
 	if err != nil {
 		return nil, fmt.Errorf("SSH post-install probe failed: %w", err)
 	}
-	if res == nil || res.ExitCode != 0 {
+	if !completeProbe(res) {
 		return nil, errors.New("incomplete post-install probe")
 	}
 	sec := parseTaggedSections(res.Stdout)
@@ -807,20 +844,31 @@ printf '===CRASHES===\n'; dmesg 2>/dev/null | grep -Ei 'ath10k.*(crash|panic|fir
 	return rep, nil
 }
 
+// Verify again at the time of the requested change. A different router
+// or an earlier release may have appeared since the last UI report.
+func verifyForChanges(ctx context.Context, exec SSHExecutor, expected *SysupgradeRunResult) (*PostInstallReport, error) {
+	rep, err := VerifyPostInstall(ctx, exec, nil)
+	if err != nil {
+		return nil, err
+	}
+	rep.CheckInstallation(expected)
+	if !rep.AllHealthy {
+		return nil, fmt.Errorf("refusing to modify OpenWrt until permanent installation checks pass: %s", strings.Join(append(rep.Errors, rep.Warnings...), "; "))
+	}
+	return rep, nil
+}
+
 // InstallIRQTuning installs the verified multi-core IPQ4019 IRQ/RPS + Flow Offloading tuning
 // from guides/03-wifi-lte-and-post-install.md (only on permanent OpenWrt).
-func InstallIRQTuning(ctx context.Context, exec SSHExecutor, onLog func(string)) error {
+func InstallIRQTuning(ctx context.Context, exec SSHExecutor, expected *SysupgradeRunResult, onLog func(string)) error {
 	emit := func(msg string) {
 		if onLog != nil {
 			onLog(msg)
 		}
 	}
-	rep, err := VerifyPostInstall(ctx, exec, nil)
+	rep, err := verifyForChanges(ctx, exec, expected)
 	if err != nil {
 		return err
-	}
-	if !rep.AllHealthy {
-		return errors.New("refusing to install IRQ tuning: permanent OpenWrt checks have not passed")
 	}
 	if rep.DeviceID != device.MF289F {
 		return fmt.Errorf("IRQ tuning is currently verified only for mf289f, running device is %s", rep.DeviceID)
@@ -874,18 +922,15 @@ grep -qxF '/etc/hotplug.d/net/30-mf289f-tune-irq' /etc/sysupgrade.conf 2>/dev/nu
 
 // InstallWatchcatLTEReconnect installs templates/lte-reconnect.sh to /usr/sbin/lte-reconnect.sh
 // and registers it in /etc/sysupgrade.conf on permanent OpenWrt.
-func InstallWatchcatLTEReconnect(ctx context.Context, exec SSHExecutor, onLog func(string)) error {
+func InstallWatchcatLTEReconnect(ctx context.Context, exec SSHExecutor, expected *SysupgradeRunResult, onLog func(string)) error {
 	emit := func(msg string) {
 		if onLog != nil {
 			onLog(msg)
 		}
 	}
-	rep, err := VerifyPostInstall(ctx, exec, nil)
+	_, err := verifyForChanges(ctx, exec, expected)
 	if err != nil {
 		return err
-	}
-	if !rep.AllHealthy {
-		return errors.New("refusing to install lte-reconnect.sh: permanent OpenWrt checks have not passed")
 	}
 
 	emit("Installing /usr/sbin/lte-reconnect.sh (Watchcat QMI Dual-Stack reconnect helper)...")

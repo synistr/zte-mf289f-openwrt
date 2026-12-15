@@ -8,6 +8,7 @@ import (
 	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/json"
 	"hash/crc32"
 	"os"
 	"path/filepath"
@@ -590,6 +591,23 @@ func TestRealOpenWrt24108FixturesIfPresent(t *testing.T) {
 		}
 		if rep.OpenWrtRelease != "24.10.8" {
 			t.Fatalf("unexpected rootfs release %q", rep.OpenWrtRelease)
+		}
+		// If the original ASU request is available, check it against the real
+		// SquashFS without printing the user's personalized settings.
+		raw, err := os.ReadFile(filepath.Join(base, "asu_build_manifest.json"))
+		if err == nil {
+			var manifest struct {
+				Request struct{ Defaults string }
+			}
+			if json.Unmarshal(raw, &manifest) != nil || manifest.Request.Defaults == "" {
+				t.Fatal("missing ASU request defaults")
+			}
+			if _, err := VerifySysupgradeForBuild(sysup, device.MF289F, "24.10.8", manifest.Request.Defaults); err != nil {
+				t.Fatal(err)
+			}
+			t.Log("Original ASU defaults match the real image")
+		} else if !os.IsNotExist(err) {
+			t.Fatal(err)
 		}
 		t.Logf("Real sysupgrade PASS: kernel=%d B, root=%d B, headroom=%.2f MiB, hashes=%v",
 			rep.KernelSize, rep.RootSize, float64(rep.HeadroomBytes)/1048576.0, rep.FIT.HashAlgos)

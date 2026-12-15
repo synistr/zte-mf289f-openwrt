@@ -199,6 +199,11 @@ func BuildRootFS(profile string) []byte {
 
 // BuildRootFSWithExtraPackages adds package markers to the standard fixture.
 func BuildRootFSWithExtraPackages(profile string, extra []string) []byte {
+	return BuildASURootFS(profile, extra, "24.10.8", "")
+}
+
+// BuildASURootFS adds release-specific metadata and optional personalized defaults.
+func BuildASURootFS(profile string, extra []string, release, defaults string) []byte {
 	packages := []string{
 		"base-files", "busybox", "kernel", "libc", "logd", "netifd", "dnsmasq", "dropbear", "firewall4", "fstools", "mtd",
 		"procd", "procd-ujail", "ubus", "ubusd", "uci", "uclient-fetch", "nftables-json", "odhcp6c", "odhcpd-ipv6only",
@@ -209,12 +214,16 @@ func BuildRootFSWithExtraPackages(profile string, extra []string) []byte {
 		packages = append(packages, "ath10k-firmware-qca9984-ct")
 	}
 	packages = append(packages, extra...)
-	return BuildRootFSWithPackages(packages)
+	return buildRootFS(packages, release, defaults)
 }
 
 // BuildRootFSWithPackages returns a structurally valid fixture containing the
 // exact package metadata requested by a verifier regression test.
 func BuildRootFSWithPackages(packages []string) []byte {
+	return buildRootFS(packages, "24.10.8", "")
+}
+
+func buildRootFS(packages []string, release, defaults string) []byte {
 	tmp, err := os.CreateTemp("", "mf289f-test-rootfs-*.squashfs")
 	if err != nil {
 		panic(err)
@@ -229,7 +238,10 @@ func BuildRootFSWithPackages(packages []string) []byte {
 	}
 	defer os.RemoveAll(sqfs.Workspace())
 
-	writeTestRootFile(sqfs.Workspace(), "etc/openwrt_release", []byte("DISTRIB_RELEASE='24.10.8'\n"))
+	writeTestRootFile(sqfs.Workspace(), "etc/openwrt_release", []byte("DISTRIB_RELEASE='"+release+"'\n"))
+	if defaults != "" {
+		writeTestRootFile(sqfs.Workspace(), "etc/uci-defaults/99-asu-defaults", []byte(defaults))
+	}
 	for _, pkg := range packages {
 		writeTestRootFile(sqfs.Workspace(), filepath.Join("lib/apk/packages", pkg+".list"), []byte("fixture\n"))
 	}

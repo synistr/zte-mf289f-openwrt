@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/device"
 	"github.com/synistr/zte-mf289f-openwrt/flasher/internal/fit"
@@ -140,7 +141,7 @@ func (f *fakeRouter) Run(ctx context.Context, cmd string) (*transport.ShellResul
 	switch {
 	case strings.Contains(cmd, "===UNAME===") && strings.Contains(cmd, "===RADIOS==="):
 		out := fmt.Sprintf(
-			"===UNAME===\n%s\n===RELEASE===\n%s\n===BOARD===\n%s\n===MOUNTS===\n%s\n===TMPFREE===\n110000\n===MTD===\n%s\n===RADIOS===\nphy0\nphy1\n===MODEM===\n/dev/cdc-wdm0\n/dev/ttyUSB0\n===USBID===\n%s\n===DMESG===\nath10k_ahb ok\n",
+			"===UNAME===\n%s\n===RELEASE===\n%s\n===BOARD===\n%s\n===MOUNTS===\n%s\n===TMPFREE===\n110000\n===MTD===\n%s\n===RADIOS===\nphy0\nphy1\n===MODEM===\n/dev/cdc-wdm0\n/dev/ttyUSB0\n===USBID===\n%s\n===DMESG===\nath10k_ahb ok\n===PROBE_DONE===\n",
 			f.uname, f.release, f.boardName, f.mounts, f.procMTD, f.modemUSB,
 		)
 		return &transport.ShellResult{ExitCode: 0, Stdout: out}, nil
@@ -151,7 +152,7 @@ func (f *fakeRouter) Run(ctx context.Context, cmd string) (*transport.ShellResul
 			wifiJSON = strings.ReplaceAll(wifiJSON, `"up":true`, `"up":false,"disabled":true`)
 		}
 		out := fmt.Sprintf(
-			"===UNAME===\n%s\n===BOARD===\n%s\n===RELEASE===\n%s\n===MOUNTS===\n%s\n===MTD===\n%s\n===OVERLAY===\n/dev/ubi0_2 13.3M 0.7M 12.6M 5%% /overlay\n===WIFI===\n%s\n===MODEM===\n/dev/cdc-wdm0\n/dev/ttyUSB0\n===TUNING===\nflow=1\nirq=1\nsteering=2\nusb=2\nath0=4\nath1=8\nwwan0=d\nphy1-ap0=7\n===DEFAULTS===\n%s\n===CRASHES===\n",
+			"===UNAME===\n%s\n===BOARD===\n%s\n===RELEASE===\n%s\n===MOUNTS===\n%s\n===MTD===\n%s\n===OVERLAY===\n/dev/ubi0_2 13.3M 0.7M 12.6M 5%% /overlay\n===WIFI===\n%s\n===MODEM===\n/dev/cdc-wdm0\n/dev/ttyUSB0\n===TUNING===\nflow=1\nirq=1\nsteering=2\nusb=2\nath0=4\nath1=8\nwwan0=d\nphy1-ap0=7\n===DEFAULTS===\n%s\n===CRASHES===\n===PROBE_DONE===\n",
 			f.uname, f.boardName, f.release, f.mounts, f.procMTD, wifiJSON, f.defaultsPending,
 		)
 		return &transport.ShellResult{ExitCode: 0, Stdout: out}, nil
@@ -456,13 +457,13 @@ func TestStage2RecognizesProcdHandoff(t *testing.T) {
 		})
 	}
 
-	for _, exitCode := range []int{246, 137, 143} {
+	for _, exitCode := range []int{10, 246, 137, 143} {
 		t.Run(fmt.Sprintf("unmarked-exit-%d", exitCode), func(t *testing.T) {
 			r := newInitramfsRouter()
 			r.disconnectFlash = false
 			r.flashSyncFailRC = exitCode
 			res, err := ExecuteSysupgrade(t.Context(), r, path, nil, nil)
-			if err == nil || res.FlashInitiated || !strings.Contains(err.Error(), "aborted synchronously") {
+			if err == nil || res.FlashInitiated || !res.FlashUnconfirmed || !strings.Contains(err.Error(), "Do not unplug power") {
 				t.Fatalf("unmarked exit %d must remain a failure: result=%+v err=%v", exitCode, res, err)
 			}
 		})
@@ -680,7 +681,7 @@ func TestInstallIRQTuningReloadsPacketSteeringAndGuardsRcLocal(t *testing.T) {
 	r := newInitramfsRouter()
 	r.mounts = testdata.PermanentMounts
 	r.permanentUBI = true
-	if err := InstallIRQTuning(context.Background(), r, nil); err != nil {
+	if err := InstallIRQTuning(context.Background(), r, nil, nil); err != nil {
 		t.Fatalf("InstallIRQTuning failed: %v", err)
 	}
 	if !strings.Contains(r.irqSetupCmd, "/etc/init.d/packet_steering reload") {
@@ -811,6 +812,84 @@ func TestCheckpointFailureStopsNextCommand(t *testing.T) {
 			result, err := ExecuteWithCheckpoints(t.Context(), r, img, nil, nil, save)
 			if err == nil || !strings.Contains(err.Error(), "cannot save") || saves != tc.stopAt || strings.Join(r.steps, " ") != tc.steps || result == nil || result.FlashInitiated || result.FlashUnconfirmed || result.CleanupUnconfirmed {
 				t.Fatalf("saves=%d steps=%v result=%+v err=%v", saves, r.steps, result, err)
+			}
+		})
+	}
+}
+
+type bootProbe struct {
+	*fakeRouter
+	edit func(*transport.ShellResult)
+}
+
+func (b *bootProbe) Run(ctx context.Context, cmd string) (*transport.ShellResult, error) {
+	out, err := b.fakeRouter.Run(ctx, cmd)
+	if err == nil && strings.Contains(cmd, "===UNAME===") {
+		b.edit(out)
+	}
+	return out, err
+}
+
+func TestInterruptedProbeStopsBeforeUpload(t *testing.T) {
+	path := writeValidSysupgradeFixture(t)
+	for _, rc := range []int{0, 143} {
+		t.Run(fmt.Sprint(rc), func(t *testing.T) {
+			r := &bootProbe{newInitramfsRouter(), func(out *transport.ShellResult) {
+				if rc == 0 {
+					out.Stdout, _, _ = strings.Cut(out.Stdout, "===PROBE_DONE===")
+				}
+				out.ExitCode = rc
+			}}
+			if _, err := ExecuteSysupgrade(t.Context(), r, path, nil, nil); err == nil ||
+				!strings.Contains(err.Error(), "probe") || len(r.uploaded) != 0 || len(r.steps) != 0 {
+				t.Fatalf("interrupted check continued, steps=%v err=%v", r.steps, err)
+			}
+			r.permanentUBI = true
+			r.mounts = testdata.PermanentMounts
+			if _, err := VerifyPostInstall(t.Context(), r, nil); err == nil {
+				t.Fatal("incomplete post-install probe accepted")
+			}
+		})
+	}
+}
+
+func TestRebootWaitRequiresPermanentRoot(t *testing.T) {
+	r := newInitramfsRouter()
+	tries := 0
+	probe := &bootProbe{r, func(out *transport.ShellResult) {
+		tries++
+		switch tries {
+		case 1:
+			out.ExitCode = 143
+		case 2:
+			// A temporary system can already answer over SSH. Only the next
+			// response will include the permanent mounts.
+			r.mounts = testdata.PermanentMounts
+			r.permanentUBI = true
+		}
+	}}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if err := WaitForPermanentOpenWrt(ctx, probe, time.Millisecond); err != nil || tries != 3 {
+		t.Fatalf("probes=%d err=%v", tries, err)
+	}
+	cancel()
+	if err := WaitForPermanentOpenWrt(ctx, probe, time.Second); err == nil || tries != 3 {
+		t.Fatal("cancelled wait ran another probe")
+	}
+}
+
+func TestOptionalChangesVerifyRunningVersion(t *testing.T) {
+	for name, install := range map[string]func(context.Context, SSHExecutor, *SysupgradeRunResult, func(string)) error{
+		"irq": InstallIRQTuning, "watchcat": InstallWatchcatLTEReconnect,
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newInitramfsRouter()
+			r.permanentUBI = true
+			r.mounts = testdata.PermanentMounts
+			want := &SysupgradeRunResult{FlashUnconfirmed: true, DeviceID: "mf289f", OpenWrtRelease: "25.12.6"}
+			if err := install(t.Context(), r, want, nil); err == nil || !strings.Contains(err.Error(), "25.12.6") || len(r.uploaded) != 0 {
+				t.Fatalf("wrong release did not prevent upload, err=%v", err)
 			}
 		})
 	}

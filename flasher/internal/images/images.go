@@ -318,7 +318,7 @@ func (c *Client) DownloadOfficialSysupgradeForDeviceVersion(ctx context.Context,
 
 	dstPath := filepath.Join(destDir, filename)
 	if existingSHA, err := fileSHA256(dstPath); err == nil && strings.EqualFold(existingSHA, wantSHA) {
-		if rep, verr := fit.VerifySysupgradeForProfile(dstPath, deviceID); verr == nil {
+		if rep, verr := fit.VerifySysupgradeForBuild(dstPath, deviceID, ver, ""); verr == nil {
 			emit(fmt.Sprintf("Verified existing OpenWrt %s sysupgrade on disk.", ver))
 			return rep, nil
 		}
@@ -330,7 +330,7 @@ func (c *Client) DownloadOfficialSysupgradeForDeviceVersion(ctx context.Context,
 	if _, err := c.downloadToFile(ctx, imgURL, tmpPath, wantSHA, onProgress); err != nil {
 		return nil, err
 	}
-	rep, err := fit.VerifySysupgradeForProfile(tmpPath, deviceID)
+	rep, err := fit.VerifySysupgradeForBuild(tmpPath, deviceID, ver, "")
 	if err != nil {
 		_ = os.Remove(tmpPath)
 		return nil, fmt.Errorf("offline sysupgrade verification failed: %w", err)
@@ -671,9 +671,9 @@ func (c *Client) BuildCustomSysupgradeASUForDeviceVersion(
 	if _, err := c.downloadToFile(ctx, dlURL, tmpPath, sysImg.SHA256, onProgress); err != nil {
 		return nil, err
 	}
-	emit("SHA-256 verified against ASU manifest. Running offline FIT/SquashFS checks...")
+	emit("SHA-256 verified against ASU manifest. Checking FIT, SquashFS, release and first-boot defaults...")
 
-	rep, err := fit.VerifySysupgradeForProfile(tmpPath, deviceID)
+	rep, err := fit.VerifySysupgradeForBuild(tmpPath, deviceID, ver, defaultsScript)
 	if err != nil {
 		_ = os.Remove(tmpPath)
 		return nil, fmt.Errorf("ASU sysupgrade failed offline verification: %w", err)

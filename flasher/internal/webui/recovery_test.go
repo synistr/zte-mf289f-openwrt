@@ -21,13 +21,13 @@ import (
 type firstBootExecutor struct {
 	*fakeStage2Exec
 	missOverlay, offline bool
-	probes               int
+	probes, unavailable  int
 }
 
 func (ui *firstBootExecutor) Run(ctx context.Context, cmd string) (*transport.ShellResult, error) {
 	if strings.Contains(cmd, "===OVERLAY===") {
 		ui.probes++
-		if ui.offline {
+		if ui.offline || ui.probes <= ui.unavailable {
 			return nil, fmt.Errorf("synthetic: offline")
 		}
 	}
@@ -95,6 +95,33 @@ func TestFirstBootStatus(t *testing.T) {
 			}
 
 		})
+	}
+}
+
+func TestDirectVerificationWaitsForReboot(t *testing.T) {
+	st, err := NewAppState(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	srv, err := NewServer(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.saveStage2Checkpoint(stage2.SysupgradeRunResult{FlashUnconfirmed: true, DeviceID: "mf289f", OpenWrtRelease: "24.10.8"}); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate over two minutes of failed probes at the normal 5 s interval.
+	srv.postInstallRetryDelay = time.Millisecond
+	fake := &firstBootExecutor{fakeStage2Exec: &fakeStage2Exec{permanent: true, pendingDefaultsCalls: 2}, unavailable: 25}
+	srv.SSHFactory = func(transport.SSHConfig) stage2.SSHExecutor { return fake }
+	rec := doAuthedJSON(t, srv, "POST", "/api/postinstall/verify", map[string]any{})
+	if rec.Code != 202 {
+		t.Fatal(rec.Body.String())
+	}
+	snap := waitIdle(t, st)
+	if snap.PostInstall == nil || !snap.PostInstall.AllHealthy || fake.probes != 28 {
+		t.Fatalf("probes=%d err=%s", fake.probes, snap.LastError)
 	}
 }
 

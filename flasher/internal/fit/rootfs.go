@@ -81,7 +81,7 @@ func requiredRootFSPackages(profile device.Profile) []packageRequirement {
 	return required
 }
 
-func auditRootFS(root []byte, profile device.Profile) (*rootFSAudit, error) {
+func auditRootFS(root []byte, profile device.Profile, defaults string) (*rootFSAudit, error) {
 	tmp, err := os.CreateTemp("", "mf289f-rootfs-*.squashfs")
 	if err != nil {
 		return nil, fmt.Errorf("create temporary SquashFS: %w", err)
@@ -163,6 +163,19 @@ func auditRootFS(root []byte, profile device.Profile) (*rootFSAudit, error) {
 		return nil, fmt.Errorf("missing DISTRIB_RELEASE in %s", releaseFile)
 	}
 	verified = append(verified, releaseFile)
+	if defaults != "" {
+		// The contents include private Wi-Fi settings. Compare in memory only.
+		const name = "etc/uci-defaults/99-asu-defaults"
+		info, err := sqfs.Stat(name)
+		if err != nil || !info.Mode().IsRegular() || info.Size() != int64(len(defaults)) {
+			return nil, fmt.Errorf("missing or unexpected first-boot defaults in %s", name)
+		}
+		script, err := sqfs.ReadFile(name)
+		if err != nil || string(script) != defaults {
+			return nil, fmt.Errorf("first-boot defaults in %s differ from the requested configuration", name)
+		}
+		verified = append(verified, name)
+	}
 	return &rootFSAudit{
 		Release:        release,
 		PackageManager: manager,

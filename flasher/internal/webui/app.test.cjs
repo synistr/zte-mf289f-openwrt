@@ -177,3 +177,43 @@ test("interrupted cleanup and inactive Wi-Fi remain visible", async () => {
   assert.doesNotMatch(element("postInstallBadge").innerHTML, /all healthy/i);
   assert.match(element("postInstallReport").innerHTML, /radio0, radio1/);
 });
+
+test("replacing an image clears approval before the server replies", async () => {
+  const { element, push } = await start({
+    busy: false,
+    gates: {stage2_flash_ready: true},
+    sysupgrade: {device_id: "mf289f", sha256: "previous", fit: {}},
+    stage2_inspect: {device_id: "mf289f", ready_for_stage2: true},
+  });
+  assert.equal(element("btnS2Flash").disabled, false);
+  element("s2ConfirmChk").checked = true;
+  element("btnBuildASU").dispatchEvent(new Event("click"));
+  assert.equal(element("s2ConfirmChk").checked, false);
+  push({ gates: {}, last_error: "HTTP 403" });
+  assert.equal(element("btnS2Flash").disabled, true);
+});
+
+test("post-install writes require a matching boot after an uncertain handoff", async () => {
+  const state = {
+    gates: {},
+    stage2_result: { flash_unconfirmed: true, device_id: "mf289f", openwrt_release: "25.12.6" },
+    post_install: { all_healthy: false, device_id: "mf289f", openwrt_release: "24.10.8" },
+  };
+  const {element, push} = await start(state);
+  assert.equal(element("btnInstallIRQ").disabled, true);
+  assert.equal(element("btnInstallWatchcat").disabled, true);
+  assert.match(element("stage2FlashReport").innerHTML, /unconfirmed/i);
+  push({
+    ...state,
+    sysupgrade: { device_id: "mf289f", md5: "img", fit: {} },
+    stage2_result: { ...state.stage2_result, image_md5: "img", flash_initiated: true, flash_unconfirmed: false, message: "Flashing NAND" },
+    post_install: { ...state.post_install, is_permanent: true },
+  });
+  assert.doesNotMatch(element("stage2FlashReport").innerHTML, /Flashing NAND/i);
+  assert.match(element("stage2FlashReport").innerHTML, /review the result/i);
+  push({ ...state, post_install: { ...state.post_install, openwrt_release: "25.12.6", all_healthy: true } });
+  assert.equal(element("btnInstallIRQ").disabled, false);
+  assert.equal(element("btnInstallWatchcat").disabled, false);
+  assert.match(element("stage2FlashReport").innerHTML, /Board and version match/);
+  assert.doesNotMatch(element("stage2FlashReport").innerHTML, /unconfirmed|aborted/i);
+});

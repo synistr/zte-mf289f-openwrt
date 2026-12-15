@@ -435,7 +435,7 @@ func (f *fakeStage2Exec) Run(ctx context.Context, cmd string) (*transport.ShellR
 	}
 	switch {
 	case strings.Contains(cmd, "===RADIOS==="):
-		out := fmt.Sprintf("===UNAME===\nLinux OpenWrt 6.6.144 armv7l\n===RELEASE===\nDISTRIB_RELEASE='24.10.8'\nDISTRIB_REVISION='r29233'\n===BOARD===\nzte,mf289f\n===MOUNTS===\n%s===TMPFREE===\n100000\n===MTD===\n%s===RADIOS===\nphy0\nphy1\n===MODEM===\n/dev/cdc-wdm0\n===USBID===\n19d2:1432\n===DMESG===\n", mounts, testdata.OpenWrtMTD)
+		out := fmt.Sprintf("===UNAME===\nLinux OpenWrt 6.6.144 armv7l\n===RELEASE===\nDISTRIB_RELEASE='24.10.8'\nDISTRIB_REVISION='r29233'\n===BOARD===\nzte,mf289f\n===MOUNTS===\n%s===TMPFREE===\n100000\n===MTD===\n%s===RADIOS===\nphy0\nphy1\n===MODEM===\n/dev/cdc-wdm0\n===USBID===\n19d2:1432\n===DMESG===\n===PROBE_DONE===\n", mounts, testdata.OpenWrtMTD)
 		return &transport.ShellResult{Stdout: out}, nil
 	case strings.Contains(cmd, "===OVERLAY==="):
 		f.postCalls++
@@ -445,7 +445,7 @@ func (f *fakeStage2Exec) Run(ctx context.Context, cmd string) (*transport.ShellR
 			defaultsOut = "99-asu-defaults\n"
 			tuningOut = "flow=0\nirq=0\n"
 		}
-		out := fmt.Sprintf("===UNAME===\nLinux MF289F 6.6.144 armv7l\n===BOARD===\nzte,mf289f\n===RELEASE===\nDISTRIB_RELEASE='24.10.8'\nDISTRIB_REVISION='r29233'\n===MOUNTS===\n%s===MTD===\n%s===OVERLAY===\n/dev/ubi0_2 13.3M 0.7M 12.6M 5%% /overlay\n===WIFI===\n{\"radio0\":{\"up\":true,\"config\":{\"band\":\"2g\",\"channel\":1}},\"radio1\":{\"up\":true,\"config\":{\"band\":\"5g\",\"channel\":36}}}\n===MODEM===\n/dev/cdc-wdm0\n===TUNING===\n%s===DEFAULTS===\n%s===CRASHES===\n", mounts, testdata.OpenWrtMTD, tuningOut, defaultsOut)
+		out := fmt.Sprintf("===UNAME===\nLinux MF289F 6.6.144 armv7l\n===BOARD===\nzte,mf289f\n===RELEASE===\nDISTRIB_RELEASE='24.10.8'\nDISTRIB_REVISION='r29233'\n===MOUNTS===\n%s===MTD===\n%s===OVERLAY===\n/dev/ubi0_2 13.3M 0.7M 12.6M 5%% /overlay\n===WIFI===\n{\"radio0\":{\"up\":true,\"config\":{\"band\":\"2g\",\"channel\":1}},\"radio1\":{\"up\":true,\"config\":{\"band\":\"5g\",\"channel\":36}}}\n===MODEM===\n/dev/cdc-wdm0\n===TUNING===\n%s===DEFAULTS===\n%s===CRASHES===\n===PROBE_DONE===\n", mounts, testdata.OpenWrtMTD, tuningOut, defaultsOut)
 		return &transport.ShellResult{Stdout: out}, nil
 	case strings.Contains(cmd, "===UBINFO==="):
 		if f.permanent {
@@ -745,5 +745,75 @@ func TestRenderDefaultsPackagesMode(t *testing.T) {
 		if hasBase != tc.wantBase {
 			t.Fatalf("%s packages contains base-files = %v, want %v", tc.version, hasBase, tc.wantBase)
 		}
+	}
+}
+
+func TestFailedReplacementRevokesStage2Approval(t *testing.T) {
+	download := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+	}))
+	defer download.Close()
+	for _, source := range []string{"download-sysupgrade", "build-asu", "upload", "select-path"} {
+		t.Run(source, func(t *testing.T) {
+			dir := t.TempDir()
+			st, err := NewAppState(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			server, err := NewServer(st)
+			if err != nil {
+				t.Fatal(err)
+			}
+			server.ImagesClient.ReleaseBaseURL = download.URL
+			server.ImagesClient.ASUBaseURL = download.URL
+			server.ImagesClient.HTTPClient = download.Client()
+			router := &fakeStage2Exec{hasStockRootfs: true, uploaded: map[string][]byte{}}
+			server.SSHFactory = func(transport.SSHConfig) stage2.SSHExecutor { return router }
+			image := buildTestSysTar(buildTestFIT("ARM OpenWrt Linux-6.6.144", "sha1"))
+			const uploadURL = "/api/images/upload?kind=sysupgrade"
+			if rec := uploadMultipart(t, server, uploadURL, "previous.bin", image); rec.Code != 200 {
+				t.Fatal(rec.Body.String())
+			}
+			if rec := doAuthedJSON(t, server, "POST", "/api/stage2/inspect", map[string]any{}); rec.Code != 202 {
+				t.Fatal(rec.Body.String())
+			}
+			before := waitIdle(t, st)
+			if !before.Gates.Stage2FlashReady {
+				t.Fatal("missing initial approval")
+			}
+			switch source {
+			case "upload":
+				if rec := uploadMultipart(t, server, uploadURL, "previous.bin", []byte("incomplete")); rec.Code != 400 {
+					t.Fatal(rec.Code)
+				}
+			case "select-path":
+				if rec := doAuthedJSON(t, server, "POST", "/api/images/select-path", map[string]any{"kind": "sysupgrade", "path": before.Sysupgrade.Path + ".missing"}); rec.Code != 400 {
+					t.Fatal(rec.Code)
+				}
+			default:
+				rec := doAuthedJSON(t, server, "POST", "/api/images/"+source, map[string]any{"version": "25.12.6", "wifi": map[string]string{"wpa2_key": "Unit-Test-Only-0289"}})
+				if rec.Code != 202 || !strings.Contains(waitIdle(t, st).LastError, "403") {
+					t.Fatalf("expected download failure, HTTP %d", rec.Code)
+				}
+			}
+			if after := st.Snapshot(); after.Sysupgrade != nil || after.Stage2Inspect != nil || after.Gates.Stage2FlashReady {
+				t.Fatal("prior selection survived replacement")
+			}
+			if rec := doAuthedJSON(t, server, "POST", "/api/stage2/flash", map[string]any{"confirm": true, "image_sha256": before.Sysupgrade.SHA256}); rec.Code != 412 {
+				t.Fatalf("old approval accepted, HTTP %d", rec.Code)
+			}
+			reloaded, err := NewAppState(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reloaded.Close()
+			if reloaded.Snapshot().Sysupgrade != nil {
+				t.Fatal("reloaded stale selection")
+			}
+			if data, err := os.ReadFile(before.Sysupgrade.Path); err != nil || !bytes.Equal(data, image) {
+				t.Fatal("previous file should remain available for explicit selection")
+			}
+		})
 	}
 }

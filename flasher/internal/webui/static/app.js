@@ -75,6 +75,9 @@
       "status.afterInstall": "Nach Installation",
       "status.stage1Done": "Aufgespielt & geprüft",
       "status.stage2Started": "Installation gestartet",
+      "status.bootVerified": "Permanentes OpenWrt geprüft",
+      "rep.bootReview": "Permanentes OpenWrt antwortet. Bitte das Ergebnis in Schritt 5 prüfen.",
+      "rep.bootVerified": "Permanentes OpenWrt läuft. Modell und Version stimmen mit der Auswahl überein.",
       "status.allHealthy": "Alles gesund",
       "status.unconfirmed": "Status unbestätigt",
       "rep.cleanupUnconfirmed": "Entfernen des Stock-Volumes unbestätigt. Strom angeschlossen lassen und die UBI-Volumes erneut prüfen.",
@@ -446,6 +449,9 @@
       "status.afterInstall": "After install",
       "status.stage1Done": "Flashed & verified",
       "status.stage2Started": "Install started",
+      "status.bootVerified": "Permanent OpenWrt verified",
+      "rep.bootReview": "Permanent OpenWrt is responding. Review the result in Step 5.",
+      "rep.bootVerified": "Permanent OpenWrt is running. Board and version match the selection.",
       "status.allHealthy": "All healthy",
       "status.unconfirmed": "Status unconfirmed",
       "rep.cleanupUnconfirmed": "Stock volume removal unconfirmed. Keep power connected and inspect the UBI volumes again.",
@@ -1084,7 +1090,14 @@
     const activeDeviceID = selectedDevice();
     const st = stateForDevice(state, activeDeviceID);
     const g = st.gates;
-    const pendingInstall = st.stage2_result?.flash_unconfirmed || st.stage2_result?.cleanup_unconfirmed;
+    const run = st.stage2_result;
+    const verifiedBoot = Boolean(
+      (run?.flash_initiated || run?.flash_unconfirmed) && st.post_install?.all_healthy &&
+      run.device_id && run.device_id === st.post_install.device_id &&
+      run.openwrt_release && run.openwrt_release === st.post_install.openwrt_release
+    );
+    const pendingInstall = !verifiedBoot && (run?.flash_unconfirmed || run?.cleanup_unconfirmed);
+    const bootNeedsCheck = run?.flash_initiated && st.post_install?.is_permanent && !verifiedBoot;
     const postWarnings = st.post_install?.all_healthy && st.post_install.warnings?.length > 0;
 
     $("workspacePath").textContent = st.workspace_dir || "";
@@ -1157,17 +1170,14 @@
       ? t("status.needBackup")
       : t("status.needImages");
     markStep(3, g.stage1_complete, s3Text);
-    markStep(
-      4,
-      Boolean(st.stage2_result?.flash_initiated),
-      pendingInstall
-        ? t("status.unconfirmed")
-        : st.stage2_result?.flash_initiated
-        ? t("status.running")
-        : st.stage2_inspect?.ready_for_stage2
-        ? t("status.connected")
-        : t("status.afterReboot")
-    );
+    const installStarted = Boolean(run?.flash_initiated && !bootNeedsCheck);
+    const installStatus = verifiedBoot ? t("status.bootVerified")
+      : bootNeedsCheck ? t("status.checkNeeded")
+      : pendingInstall ? t("status.unconfirmed")
+      : installStarted ? t("status.running")
+      : st.stage2_inspect?.ready_for_stage2 ? t("status.connected")
+      : t("status.afterReboot");
+    markStep(4, verifiedBoot || installStarted, installStatus);
     markStep(
       5,
       Boolean(st.post_install?.all_healthy),
@@ -1372,8 +1382,8 @@
     $("stage1RebootCard").classList.toggle("hidden", !rebootReady);
 
     // --- Step 4: Stage 2 ---
-    if (pendingInstall) {
-      setStatus($("stage2Badge"), t("status.unconfirmed"), "text-warn");
+    if (verifiedBoot || pendingInstall || bootNeedsCheck) {
+      setStatus($("stage2Badge"), installStatus, verifiedBoot ? "text-ok" : "text-warn", verifiedBoot);
     } else if (st.stage2_result?.flash_initiated) {
       setStatus($("stage2Badge"), t("status.stage2Started"), "text-ok", true);
     } else if (st.stage2_inspect?.ready_for_stage2) {
@@ -1432,10 +1442,11 @@
     if (st.stage2_result) {
       const r = st.stage2_result;
       const box = $("stage2FlashReport");
-      const status = pendingInstall
-        ? t(r.cleanup_unconfirmed ? "rep.cleanupUnconfirmed" : "rep.unconfirmed")
+      const status = verifiedBoot ? t("rep.bootVerified")
+        : bootNeedsCheck ? t("rep.bootReview")
+        : pendingInstall ? t(r.cleanup_unconfirmed ? "rep.cleanupUnconfirmed" : "rep.unconfirmed")
         : r.message || (r.flash_initiated ? t("rep.started") : t("rep.aborted"));
-      box.className = `report-box ${r.flash_initiated ? "ok" : "danger"}`;
+      box.className = `report-box ${verifiedBoot || installStarted ? "ok" : "danger"}`;
       box.innerHTML = renderKV([
         [t("rep.status"), esc(status)],
         ...(r.openwrt_release ? [["OpenWrt", esc(r.openwrt_release)]] : []),
@@ -1510,6 +1521,10 @@
       "btnDownloadInitramfs",
       "btnDownloadSysupgrade",
       "btnBuildASU",
+      "btnUploadSysupgrade",
+      "btnPathSysupgrade",
+      "btnUploadInitramfs",
+      "btnPathInitramfs",
       "btnStockProbe",
       "btnBackupAutoStart",
       "btnBackupSSHStart",
@@ -1517,14 +1532,15 @@
       "btnS2Inspect",
       "btnS2WaitReboot",
       "btnPostVerify",
-      "btnInstallIRQ",
-      "btnInstallWatchcat",
     ];
     busyDis.forEach((id) => {
       const el = $(id);
       if (el) el.disabled = Boolean(st.busy);
     });
-    if ($("btnInstallIRQ")) $("btnInstallIRQ").disabled = Boolean(st.busy) || activeDeviceID === "mf286d";
+    const changesBlocked = Boolean(st.busy || (st.post_install && !st.post_install.all_healthy) ||
+      ((run?.flash_initiated || pendingInstall) && !st.post_install));
+    $("btnInstallIRQ").disabled = changesBlocked || activeDeviceID === "mf286d";
+    $("btnInstallWatchcat").disabled = changesBlocked;
   }
 
   function renderStage1Box(el, res, title) {
@@ -1694,6 +1710,12 @@
       selectDevice(selectedDevice());
       if (currentState) renderState(currentState);
     });
+
+    // Clear the approval even if validation fails before a new state arrives.
+    for (const id of ["btnDownloadSysupgrade", "btnUploadSysupgrade", "btnPathSysupgrade", "btnBuildASU"]) {
+      $(id).addEventListener("click", () => { $("s2ConfirmChk").checked = false; });
+    }
+    $("openwrtVersionInput").addEventListener("change", () => { $("s2ConfirmChk").checked = false; });
 
     // Step 1
     $("btnDownloadInitramfs").addEventListener("click", () =>
@@ -1888,8 +1910,7 @@
     );
     $("btnS2WaitReboot").addEventListener("click", () =>
       apiPost("/api/stage2/wait-reboot", {
-        host: $("s2Host").value.trim() || "192.168.1.1",
-        port: Number($("s2Port").value) || 22,
+        ...getS2SSH(),
         initial_delay_s: 30,
         timeout_s: 180,
       }).catch(() => {})

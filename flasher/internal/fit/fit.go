@@ -637,6 +637,10 @@ func VerifyInitramfsForProfile(path, profileID string, allowRamdisk bool) (*Init
 
 // VerifySysupgrade verifies a Stage-2 squashfs-sysupgrade.bin tar archive offline.
 func VerifySysupgrade(path string) (*SysupgradeReport, error) {
+	return verifySysupgrade(path, "")
+}
+
+func verifySysupgrade(path, defaults string) (*SysupgradeReport, error) {
 	stat, err := os.Stat(path)
 	if err != nil {
 		return nil, fmt.Errorf("stat sysupgrade: %w", err)
@@ -763,7 +767,7 @@ func VerifySysupgrade(path string) (*SysupgradeReport, error) {
 	if len(rootBytes) < 4 || string(rootBytes[:4]) != "hsqs" {
 		return nil, fmt.Errorf("root is not a valid SquashFS image (magic=%x)", rootBytes[:min(4, len(rootBytes))])
 	}
-	rootAudit, err := auditRootFS(rootBytes, profile)
+	rootAudit, err := auditRootFS(rootBytes, profile, defaults)
 	if err != nil {
 		return nil, fmt.Errorf("root filesystem audit failed: %w", err)
 	}
@@ -819,12 +823,22 @@ func readFirmwareTarPart(r io.Reader, name string) ([]byte, error) {
 
 // VerifySysupgradeForProfile also requires one caller-selected device.
 func VerifySysupgradeForProfile(path, profileID string) (*SysupgradeReport, error) {
-	rep, err := VerifySysupgrade(path)
+	return VerifySysupgradeForBuild(path, profileID, "", "")
+}
+
+// VerifySysupgradeForBuild compares the actual SquashFS with the requested
+// release and, for personalized builds, the exact submitted first-boot script.
+// Empty values mean the caller did not request that part of the build.
+func VerifySysupgradeForBuild(path, profileID, release, defaults string) (*SysupgradeReport, error) {
+	rep, err := verifySysupgrade(path, defaults)
 	if err != nil {
 		return nil, err
 	}
 	if rep.DeviceID != profileID {
 		return nil, fmt.Errorf("sysupgrade is for %s, expected %s", rep.DeviceID, profileID)
+	}
+	if release != "" && rep.OpenWrtRelease != release {
+		return nil, fmt.Errorf("sysupgrade contains OpenWrt %q, expected %q", rep.OpenWrtRelease, release)
 	}
 	return rep, nil
 }
