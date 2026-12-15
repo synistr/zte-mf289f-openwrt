@@ -39,27 +39,27 @@ Mit etwa einer Minute Aufwand kannst du helfen, weitere Modelle zu unterstützen
    ```
 
    Alternativ öffnest du die Web-UI und wählst in Schritt 2 **Support-Bericht erstellen**. Falls der Router nicht unter `192.168.0.1` erreichbar ist, hänge `--router 192.168.x.1` an.
-4. Füge das erzeugte Markdown in ein [neues Kompatibilitätsbericht-Issue](https://github.com/synistr/zte-mf289f-openwrt/issues/new?template=compatibility_report.yml) ein.
+4. Füge das erzeugte Markdown in das [Formular für den Kompatibilitätsbericht][device-report] ein.
 
 > [!IMPORTANT]
 > Der Befehl `report` arbeitet ausschließlich lesend. Er schreibt niemals in den Flash und entfernt automatisch MAC-Adressen, IMEI, Zugangsdaten und rohe WLAN-Kalibrierungsdaten. Auch ein bisher ungetesteter Router liefert nützliche Informationen über Firmware und Partitionslayout.
 
 ## Kompatibilität
 
+Den [Gerätebericht](#support-für-einen-weiteren-zte-router-ermöglichen) kannst du direkt mit der Originalfirmware erstellen. Dafür musst du nichts flashen.
+
 | Modell und Variante | Status | Was wir wissen |
 |---|---|---|
 | **MF289F Vodafone DE B08, Ver.A(T2)** | ✅ **Am Gerät getestet** | Wir haben OpenWrt 24.10.8 mit den ursprünglichen Skripten installiert. Später lief auf demselben Router auch 25.12.6. |
 | **MF286D Nordic B14** | ✅ **Von einem Nutzer bestätigt** ([#1](https://github.com/synistr/zte-mf289f-openwrt/issues/1#issuecomment-7711742005)) | Der Nutzer meldete ein separates Problem mit der Modemfirmware B14. Die offiziellen OpenWrt-Images für 24.10.8 und 25.12.6 bestanden die Offline-Prüfungen. |
-| **MF289F Vodafone IT B01 und T-Mobile PL** | 🔍 **Firmware analysiert**<br>[Installationsbericht gesucht][install-report] | Beide Firmwareversionen verwenden denselben Zugriffsweg wie Vodafone DE B08. |
-| **MF286D T-Mobile PL** | 🔍 **Firmware analysiert**<br>[Installationsbericht gesucht][install-report] | Die T-Mobile-Firmware verwendet denselben Zugriffsweg wie Nordic B14. |
-| **MF289F Ver.A(T1)** | 🟡 **[Installationsbericht gesucht][install-report]** | [T1 und T2 verwenden dasselbe OpenWrt-Image](guides/01-hardware-mtd-and-backup.md), haben aber unterschiedliche WLAN-Chips für 5 GHz. Wir haben die Installation nur auf T2 getestet. |
-| **Andere regionale MF289F- und MF286D-Versionen** | 📋 **[Gerätebericht gesucht](#support-für-einen-weiteren-zte-router-ermöglichen)** | Wir vergleichen die Partitionstabelle beim MF289F mit Vodafone DE B08 und beim MF286D mit Nordic B14. |
-| **MF289D, MF297D, MF287 Pro, MF286C, MF282+** | 📋 **[Gerätebericht gesucht](#support-für-einen-weiteren-zte-router-ermöglichen)** | Für diese Modelle gibt es noch kein Installationsprofil. Ein rein lesender Gerätebericht hilft uns, Firmware und Partitionstabelle zu prüfen. |
+| **MF289F Vodafone IT B01 und T-Mobile PL** | 🔍 **Firmware analysiert**<br>[Gerätebericht gesucht][device-report] | Beide Firmwareversionen verwenden denselben Zugriffsweg wie Vodafone DE B08. |
+| **MF286D T-Mobile PL** | 🔍 **Firmware analysiert**<br>[Gerätebericht gesucht][device-report] | Die T-Mobile-Firmware verwendet denselben Zugriffsweg wie Nordic B14. |
+| **MF289F Ver.A(T1)** | 🔍 **Von OpenWrt unterstützt**<br>[Gerätebericht gesucht][device-report] | [T1 und T2 verwenden dasselbe OpenWrt-Image](guides/01-hardware-mtd-and-backup.md), haben aber unterschiedliche WLAN-Chips für 5 GHz. Wir haben die Installation nur auf T2 getestet. |
+| **Andere regionale MF289F- und MF286D-Versionen** | 📋 **[Gerätebericht gesucht][device-report]** | Wir vergleichen die Partitionstabelle beim MF289F mit Vodafone DE B08 und beim MF286D mit Nordic B14. |
+| **MF289D, MF297D, MF287 Pro, MF286C, MF282+** | 📋 **[Gerätebericht gesucht][device-report]** | Für diese Modelle gibt es noch kein Installationsprofil. Ein rein lesender Gerätebericht hilft uns, Firmware und Partitionstabelle zu prüfen. |
 | **MF287+, MF286R, MF286A und MF286** | ⚠️ **Nicht unterstützt** | Die geprüfte Firmware unterstützt die Versionsabfrage. Ihr fehlt aber die Funktion, mit der der Flasher die Installation startet. |
 
-Falls du den Flasher schon ausprobiert hast, [berichte uns, wie es lief][install-report]. Nenne bitte Hardwareversion, Originalfirmware, Flasher-Version und OpenWrt-Version. Schreib auch dazu, ob du ein offizielles oder ein angepasstes Image verwendet hast.
-
-[install-report]: https://github.com/synistr/zte-mf289f-openwrt/issues/new
+[device-report]: https://github.com/synistr/zte-mf289f-openwrt/issues/new?template=compatibility_report.yml
 
 ## Herunterladen und starten
 

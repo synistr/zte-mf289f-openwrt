@@ -39,27 +39,27 @@ You can help add support in about one minute:
    ```
 
    You can also open the Web UI and select **Create support report** in Step 2. Add `--router 192.168.x.1` if the router is not at `192.168.0.1`.
-4. Paste the generated Markdown into a [new compatibility-report issue](https://github.com/synistr/zte-mf289f-openwrt/issues/new?template=compatibility_report.yml).
+4. Paste the generated Markdown into the [compatibility report form][device-report].
 
 > [!IMPORTANT]
 > The `report` command is strictly read-only. It never writes to flash and automatically removes MAC addresses, IMEI data, credentials, and raw Wi-Fi calibration bytes. Even a previously untested router produces useful information about its firmware and partition layout.
 
 ## Compatibility
 
+You can [generate a read-only device report](#help-add-support-for-another-zte-router) while the router is running its stock firmware. No flashing required.
+
 | Model and variant | Status | What we know |
 |---|---|---|
 | **MF289F Vodafone DE B08, Ver.A(T2)** | ✅ **Tested on hardware** | We installed OpenWrt 24.10.8 using the original scripts. The same router later ran 25.12.6. |
 | **MF286D Nordic B14** | ✅ **Confirmed by a user** ([#1](https://github.com/synistr/zte-mf289f-openwrt/issues/1#issuecomment-7711742005)) | The user reported a separate issue with the B14 modem firmware. Official OpenWrt 24.10.8 and 25.12.6 images passed offline checks. |
-| **MF289F Vodafone IT B01 and T-Mobile PL** | 🔍 **Firmware analyzed**<br>[Installation report wanted][install-report] | Both builds use the same access method as Vodafone DE B08. |
-| **MF286D T-Mobile PL** | 🔍 **Firmware analyzed**<br>[Installation report wanted][install-report] | The T-Mobile build uses the same access method as Nordic B14. |
-| **MF289F Ver.A(T1)** | 🟡 **[Installation report wanted][install-report]** | [T1 and T2 use the same OpenWrt image](guides/01-hardware-mtd-and-backup.md) but have different 5 GHz radios. We tested the installation only on T2. |
-| **Other regional MF289F and MF286D builds** | 📋 **[Device report wanted](#help-add-support-for-another-zte-router)** | We compare each device’s partition layout with Vodafone DE B08 for the MF289F or Nordic B14 for the MF286D. |
-| **MF289D, MF297D, MF287 Pro, MF286C, MF282+** | 📋 **[Device report wanted](#help-add-support-for-another-zte-router)** | These models have no installation profile yet. A read-only report helps us assess the firmware and partition layout. |
+| **MF289F Vodafone IT B01 and T-Mobile PL** | 🔍 **Firmware analyzed**<br>[Report wanted][device-report] | Both builds use the same access method as Vodafone DE B08. |
+| **MF286D T-Mobile PL** | 🔍 **Firmware analyzed**<br>[Report wanted][device-report] | The T-Mobile build uses the same access method as Nordic B14. |
+| **MF289F Ver.A(T1)** | 🔍 **Supported by OpenWrt**<br>[Report wanted][device-report] | [T1 and T2 use the same OpenWrt image](guides/01-hardware-mtd-and-backup.md) but have different 5 GHz radios. We tested the installation only on T2. |
+| **Other regional MF289F and MF286D builds** | 📋 **[Report wanted][device-report]** | We compare each device’s partition layout with Vodafone DE B08 for the MF289F or Nordic B14 for the MF286D. |
+| **MF289D, MF297D, MF287 Pro, MF286C, MF282+** | 📋 **[Report wanted][device-report]** | These models have no installation profile yet. A read-only report helps us assess the firmware and partition layout. |
 | **MF287+, MF286R, MF286A and MF286** | ⚠️ **Unsupported** | The firmware we checked supports version queries but lacks the function the flasher uses to start installation. |
 
-If you’ve already tried the flasher, [tell us how it went][install-report]. Please include your hardware revision, stock firmware, flasher version, OpenWrt version and whether you used an official or custom image.
-
-[install-report]: https://github.com/synistr/zte-mf289f-openwrt/issues/new
+[device-report]: https://github.com/synistr/zte-mf289f-openwrt/issues/new?template=compatibility_report.yml
 
 ## Download and run
 
