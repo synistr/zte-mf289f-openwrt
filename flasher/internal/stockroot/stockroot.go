@@ -37,6 +37,7 @@ const (
 	DefaultHTTPPort         = 80
 	SupportedFirmware       = "CR_VDFDEMF289FV1.0.0B08"
 	SupportedMF286DFirmware = "Nordic_MF286D_B14"
+	MF286DModemWikiURL      = "https://openwrt.org/toh/zte/mf286d#internal_modem"
 	chkRequestSize          = 2049
 	chkResponseSize         = 1025
 	chkCommandBufferLen     = 79
@@ -49,6 +50,12 @@ const (
 func IsVerifiedFirmware(firmware string) bool {
 	_, ok := device.ByStockFirmware(firmware)
 	return ok
+}
+
+// IsMF286DNordicB14 reports whether firmware matches the MF286D Nordic B14
+// stock build whose internal modem firmware has a known QMI issue under OpenWrt.
+func IsMF286DNordicB14(firmware string) bool {
+	return strings.TrimSpace(firmware) == SupportedMF286DFirmware
 }
 
 // Config selects the stock router and the PC address reachable from its LAN.

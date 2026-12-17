@@ -21,6 +21,9 @@ const (
 	// NewIssueBaseURL is the GitHub issue creation endpoint for this repository.
 	NewIssueBaseURL = "https://github.com/synistr/zte-openwrt-flasher/issues/new"
 
+	// CompatibilityIssueTemplate selects the GitHub compatibility report form.
+	CompatibilityIssueTemplate = "compatibility_report.yml"
+
 	// ReportFilename is the default filename written inside the flasher workspace.
 	ReportFilename = "device-support-report.md"
 )
@@ -441,13 +444,17 @@ func FormatMarkdown(r *Report) string {
 	return b.String()
 }
 
-// BuildIssueURL returns a GitHub New Issue URL with a prefilled concise title.
+// BuildIssueURL returns a GitHub New Issue URL using the compatibility report
+// form and a prefilled concise title.
 func BuildIssueURL(r *Report) string {
-	title := "Device support request"
-	if fw := strings.TrimSpace(r.Firmware); fw != "" {
-		title = "Device support: " + fw
+	title := "[Compatibility]: Device support request"
+	if r != nil {
+		if fw := strings.TrimSpace(r.Firmware); fw != "" {
+			title = "[Compatibility]: " + fw
+		}
 	}
 	q := url.Values{}
+	q.Set("template", CompatibilityIssueTemplate)
 	q.Set("title", title)
 	return NewIssueBaseURL + "?" + q.Encode()
 }

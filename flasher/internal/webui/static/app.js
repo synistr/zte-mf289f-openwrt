@@ -129,6 +129,8 @@
       "s1.alert.detail3":
         "Speicherreserve: das dauerhafte Image muss mindestens 10 MiB freien Platz in der 29-MiB-rootfs-Partition lassen.",
       "s1.device.label": "Router-Modell:",
+      "s1.mf286dModemNote":
+        'Hinweis zum MF286D-Modem: ZTE2WRT lässt die interne Modemfirmware unverändert. Mit Nordic B14 ist unter OpenWrt ein QMI-Problem bekannt; empfohlen wird Nordic B12. Siehe <a href="https://openwrt.org/toh/zte/mf286d#internal_modem" target="_blank" rel="noopener">OpenWrt-Wiki</a>.',
       "s1.version.label": "OpenWrt-Version:",
       "s1.version.hint": "Empfohlen ist das aktuelle Release oder 24.10.8.",
 
@@ -299,6 +301,9 @@
       "rep.firmware": "Originalfirmware",
       "rep.untestedFirmwareWarn":
         "Ungetestete Firmware. Du kannst Backup und Preflight versuchen; exakte Geräteprofil-, MTD-, UBI- und Stock-FIT-Prüfungen bleiben aktiv.",
+      "rep.modemNote": "Modem-Hinweis",
+      "rep.nordicB14Note":
+        'Nordic B14 erkannt. ZTE2WRT ändert die Modemfirmware nicht; mit B14 ist unter OpenWrt ein QMI-Problem bekannt. Siehe <a href="https://openwrt.org/toh/zte/mf286d#internal_modem" target="_blank" rel="noopener">OpenWrt-Wiki</a>.',
       "rep.rootAccess": "Root-Zugriff",
       "rep.rootConfirmed": "Bestätigt, uid 0",
       "rep.transport": "Verbindung",
@@ -503,6 +508,8 @@
       "s1.alert.detail3":
         "Flash headroom: the permanent image must leave at least 10 MiB free inside the 29 MiB rootfs partition.",
       "s1.device.label": "Router model:",
+      "s1.mf286dModemNote":
+        'MF286D modem note: ZTE2WRT leaves the internal modem firmware unchanged. Nordic B14 has a known QMI issue under OpenWrt; Nordic B12 is recommended instead. See the <a href="https://openwrt.org/toh/zte/mf286d#internal_modem" target="_blank" rel="noopener">OpenWrt Wiki</a>.',
       "s1.version.label": "OpenWrt version:",
       "s1.version.hint": "Recommended is the latest release or 24.10.8.",
 
@@ -673,6 +680,9 @@
       "rep.firmware": "Stock firmware",
       "rep.untestedFirmwareWarn":
         "Untested firmware. You can attempt backup and preflight; exact device-profile, MTD, UBI, and stock-FIT checks remain enforced.",
+      "rep.modemNote": "Modem note",
+      "rep.nordicB14Note":
+        'Nordic B14 detected. ZTE2WRT does not modify modem firmware, and B14 has a known QMI issue under OpenWrt. See the <a href="https://openwrt.org/toh/zte/mf286d#internal_modem" target="_blank" rel="noopener">OpenWrt Wiki</a>.',
       "rep.rootAccess": "Root access",
       "rep.rootConfirmed": "Confirmed, uid 0",
       "rep.transport": "Transport",
@@ -831,6 +841,8 @@
     $("wifiMultiCoreChk").checked = !mf286d;
     $("wifiMultiCoreChk").disabled = mf286d;
     $("irqTuningCard").classList.toggle("hidden", mf286d);
+    const modemNote = $("mf286dModemNote");
+    if (modemNote) modemNote.classList.toggle("hidden", !mf286d);
     renderedDefaultsData = null;
     $("renderedDefaultsBox").classList.add("hidden");
     for (const checkbox of ["s1AutoConfirmChk", "s1RelayConfirmChk", "s1SSHConfirmChk", "s2ConfirmChk"]) {
@@ -1261,6 +1273,7 @@
       const r = st.stock_root;
       const conflict = r.device_id && r.device_id !== activeDeviceID;
       const untested = r.verified_firmware === false;
+      const nordicB14 = (r.firmware || "").trim() === "Nordic_MF286D_B14";
       setStatus(
         $("stockRootBadge"),
         conflict ? t("status.modelMismatch", { model: r.device_id }) : untested ? t("status.connectedUntested") : t("status.connected"),
@@ -1274,6 +1287,7 @@
         [t("rep.rootAccess"), esc(r.root ? `${t("rep.rootConfirmed")}: ${r.identity}` : t("common.no"))],
         [t("rep.transport"), esc(`${r.transport}, ${r.router_ip}`)],
         ...(untested ? [[t("rep.warnings"), esc(t("rep.untestedFirmwareWarn"))]] : []),
+        ...(nordicB14 ? [[t("rep.modemNote"), t("rep.nordicB14Note")]] : []),
       ]);
       box.classList.remove("hidden");
     } else {

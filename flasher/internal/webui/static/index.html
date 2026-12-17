@@ -127,6 +127,9 @@
           </datalist>
           <span class="muted small" data-i18n="s1.version.hint">Empfohlen ist das aktuelle Release oder 24.10.8.</span>
         </div>
+        <div id="mf286dModemNote" class="info-note hidden" style="margin-top:10px;margin-bottom:0;" data-i18n-html="s1.mf286dModemNote">
+          Hinweis zum MF286D-Modem: ZTE2WRT lässt die interne Modemfirmware unverändert. Mit Nordic B14 ist unter OpenWrt ein QMI-Problem bekannt; empfohlen wird Nordic B12. Siehe <a href="https://openwrt.org/toh/zte/mf286d#internal_modem" target="_blank" rel="noopener">OpenWrt-Wiki</a>.
+        </div>
       </div>
 
       <div class="grid-2">
@@ -673,7 +676,7 @@
         </div>
         <div class="btn-row" style="margin:0;">
           <button class="btn btn-secondary copy-btn" data-copy-target="supportReportText" data-i18n="support.copyBtn">Für GitHub kopieren</button>
-          <a id="supportReportIssueLink" class="btn btn-primary" href="https://github.com/synistr/zte-openwrt-flasher/issues/new" target="_blank" rel="noopener" data-i18n="support.openIssue">GitHub-Issue öffnen</a>
+          <a id="supportReportIssueLink" class="btn btn-primary" href="https://github.com/synistr/zte-openwrt-flasher/issues/new?template=compatibility_report.yml" target="_blank" rel="noopener" data-i18n="support.openIssue">GitHub-Issue öffnen</a>
         </div>
       </div>
       <div id="supportReportSaved" class="muted small mono hidden" style="margin-bottom:8px;"></div>

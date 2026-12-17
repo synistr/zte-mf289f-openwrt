@@ -3,6 +3,7 @@ package support
 import (
 	"context"
 	"io"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -118,8 +119,18 @@ func TestCollectAndFormatMarkdown(t *testing.T) {
 			t.Fatalf("expected %q in markdown:\n%s", want, rep.Markdown)
 		}
 	}
-	if !strings.HasPrefix(rep.IssueURL, NewIssueBaseURL+"?title=") || !strings.Contains(rep.IssueURL, "CR_VDFITMF289F1V1.0.0B10") {
-		t.Fatalf("unexpected issue URL: %s", rep.IssueURL)
+	parsedIssueURL, err := url.Parse(rep.IssueURL)
+	if err != nil {
+		t.Fatalf("parse issue URL %q: %v", rep.IssueURL, err)
+	}
+	if !strings.HasPrefix(rep.IssueURL, NewIssueBaseURL+"?") {
+		t.Fatalf("unexpected issue URL base: %s", rep.IssueURL)
+	}
+	if got := parsedIssueURL.Query().Get("template"); got != CompatibilityIssueTemplate {
+		t.Fatalf("expected template=%q, got %q in %s", CompatibilityIssueTemplate, got, rep.IssueURL)
+	}
+	if got := parsedIssueURL.Query().Get("title"); got != "[Compatibility]: CR_VDFITMF289F1V1.0.0B10" {
+		t.Fatalf("unexpected issue title %q in %s", got, rep.IssueURL)
 	}
 
 	dir := t.TempDir()
@@ -133,5 +144,21 @@ func TestCollectAndFormatMarkdown(t *testing.T) {
 	}
 	if string(data) != rep.Markdown {
 		t.Fatalf("saved file mismatch")
+	}
+}
+
+func TestBuildIssueURLFallbackUsesCompatibilityTemplate(t *testing.T) {
+	for _, rep := range []*Report{nil, {}} {
+		raw := BuildIssueURL(rep)
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatalf("parse issue URL %q: %v", raw, err)
+		}
+		if got := u.Query().Get("template"); got != CompatibilityIssueTemplate {
+			t.Fatalf("expected template=%q, got %q", CompatibilityIssueTemplate, got)
+		}
+		if got := u.Query().Get("title"); got != "[Compatibility]: Device support request" {
+			t.Fatalf("unexpected fallback title %q", got)
+		}
 	}
 }

@@ -275,3 +275,39 @@ test("only a verified rollback advises rebooting before a retry", async () => {
   assert.doesNotMatch(result.innerHTML, /reboot cleanly/);
   assert.equal(element("criticalBanner").classList.contains("hidden"), false);
 });
+
+test("MF286D profile and Nordic B14 probe show the modem firmware note", async () => {
+  const { element, push } = await start({ gates: {} });
+  const select = element("deviceProfileSelect");
+  assert.equal(element("mf286dModemNote").classList.contains("hidden"), true);
+  select.value = "mf286d";
+  select.dispatchEvent(new Event("change"));
+  assert.equal(element("mf286dModemNote").classList.contains("hidden"), false);
+  push({
+    gates: {},
+    stock_root: {
+      device_id: "mf286d",
+      firmware: "Nordic_MF286D_B14",
+      verified_firmware: true,
+      root: true,
+      identity: "uid=0(root)",
+      transport: "chkSvr",
+      router_ip: "192.168.0.1",
+    },
+  });
+  assert.match(element("stockRootReport").innerHTML, /openwrt\.org\/toh\/zte\/mf286d#internal_modem/);
+  assert.match(element("stockRootReport").innerHTML, /Nordic B14 detected/);
+  push({
+    gates: {},
+    stock_root: {
+      device_id: "mf289f",
+      firmware: "CR_VDFDEMF289FV1.0.0B08",
+      verified_firmware: true,
+      root: true,
+      identity: "uid=0(root)",
+      transport: "chkSvr",
+      router_ip: "192.168.0.1",
+    },
+  });
+  assert.doesNotMatch(element("stockRootReport").innerHTML, /Nordic B14/);
+});

@@ -67,7 +67,37 @@ In LuCI, go to System > Backup / Flash Firmware > Generate archive and store the
 
 On stock OpenWrt defaults, LTE over 5 GHz Wi-Fi often plateaus around ~100 Mbps despite a strong 4CA signal and a 5000 Mbps USB 3 link. All high-rate IRQs, including xhci-hcd:usb1 and both ath10k_ahb radios, plus wwan0 RPS land on CPU0 while Software Flow Offloading is disabled.
 
-Three clean, upgrade-safe changes fix this without modifying the modem or patching qmi.sh:
+ZTE2WRT custom builds for the MF289F already include this tuning by default. If you installed the standard image or already run OpenWrt, you can enable it in one step with ZTE2WRT without editing files by hand:
+
+#### Option 1: Web UI
+
+1. Connect to your OpenWrt router and start ZTE2WRT.
+2. If you already set a root password in LuCI or changed the router IP from `192.168.1.1`, open Step 4 first and enter your router address and password there.
+3. Open Step 5, Finish, and click Enable 4-core fix. If the button is locked from an earlier session in the same workspace, click Verify installation first.
+
+#### Option 2: Terminal wizard
+
+On Windows in PowerShell:
+
+```powershell
+.\zte2wrt-windows-amd64.exe wizard --from postinstall
+```
+
+On Linux and macOS:
+
+```sh
+./zte2wrt-* wizard --from postinstall
+```
+
+Add `--ssh-password 'YOUR_PASSWORD'` if you already set a root password, and `--ssh-host 192.168.x.1` if the router is not at `192.168.1.1`. For releases through v1.1.2, use your downloaded `mf289f-flasher-*` filename instead. Confirm the prompt to enable 4-core IRQ/RPS speed tuning.
+
+Live test result on 4CA 70 MHz LTE at -106 dBm RSRP and +14.4 dB SINR over 5 GHz 80 MHz Wi-Fi:
+
+- Before: ~100 Mbps down, with CPU0 saturated and CPU1 to CPU3 idle at 0 IRQs.
+- After: up to 368.9 Mbps down with balanced load across all 4 cores: CPU0 at ~30%, CPU1 handling the USB 3 modem at ~56%, CPU2 at ~58%, and CPU3 handling 5 GHz Wi-Fi at ~60%.
+
+<details>
+<summary>Manual installation over SSH</summary>
 
 1. Enable Software Flow Offloading and multi-CPU packet steering:
    ```sh
@@ -89,11 +119,10 @@ Three clean, upgrade-safe changes fix this without modifying the modem or patchi
    chmod 755 /etc/hotplug.d/net/30-mf289f-tune-irq
    /usr/sbin/mf289f-tune-irq.sh
    ```
-3. Live test result on 4CA 70 MHz LTE at -106 dBm RSRP and +14.4 dB SINR over 5 GHz 80 MHz Wi-Fi:
-   - Before: ~100 Mbps down, with CPU0 saturated and CPU1 to CPU3 idle at 0 IRQs.
-   - After: up to 368.9 Mbps down with balanced load across all 4 cores: CPU0 at ~30%, CPU1 handling the USB 3 modem at ~56%, CPU2 at ~58%, and CPU3 handling 5 GHz Wi-Fi at ~60%.
+3. Keep RPS masks after network or firewall reloads:
+   OpenWrt can reset RPS masks after network and firewall changes. Run the [platform hook installer](../flasher/internal/tuning/install-packet-steering.sh) on the MF289F after installing the tuner so OpenWrt runs steering first and reapplies the tuner in mode 2 while preserving any existing custom hook. To undo the hook, remove only the copy marked `Managed by mf289f-flasher` and its entry in `/etc/sysupgrade.conf`.
 
-ZTE2WRT includes this tuning by default in custom builds for the MF289F. You can also enable it in Step 5. OpenWrt can reset the RPS masks after network and firewall changes. The flasher installs a [platform hook](../flasher/internal/tuning/install-packet-steering.sh) that runs OpenWrt steering first and reapplies the tuner in mode 2. It preserves any existing custom hook. For a manual installation, run the linked installer on the MF289F after installing the tuner. To undo the hook, remove only the copy marked `Managed by mf289f-flasher` and its entry in the sysupgrade configuration.
+</details>
 
 ### C. Automatic QMI LTE reconnect with Watchcat
 

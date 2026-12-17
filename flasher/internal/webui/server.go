@@ -684,6 +684,16 @@ func (s *Server) recordStockRoot(rep *stockroot.ProbeReport) {
 	s.State.broadcastState()
 }
 
+func (s *Server) logNordicB14Note(en bool, rep *stockroot.ProbeReport) {
+	if rep == nil || !stockroot.IsMF286DNordicB14(rep.Firmware) {
+		return
+	}
+	s.State.Log("warn", "stockroot", tr(en,
+		"Hinweis zum MF286D-Modem: ZTE2WRT lässt die Modemfirmware unverändert. Mit Nordic B14 ist unter OpenWrt ein QMI-Problem bekannt; empfohlen wird Nordic B12. Siehe "+stockroot.MF286DModemWikiURL,
+		"MF286D modem note: ZTE2WRT leaves the modem firmware unchanged. Nordic B14 has a known QMI issue under OpenWrt; Nordic B12 is recommended instead. See "+stockroot.MF286DModemWikiURL,
+	))
+}
+
 func (s *Server) handleStockProbe(w http.ResponseWriter, r *http.Request) {
 	en := reqIsEnglish(r)
 	var req stockConnReq
@@ -714,6 +724,7 @@ func (s *Server) handleStockProbe(w http.ResponseWriter, r *http.Request) {
 				"%s bestätigt, Root-Zugriff aktiv: %s",
 				"%s confirmed, root access active: %s",
 			), rep.Firmware, rep.Identity))
+			s.logNordicB14Note(en, rep)
 		} else {
 			s.State.Log("warn", "stockroot", fmt.Sprintf(tr(en,
 				"Ungetestete Firmware %q, Root-Zugriff aktiv: %s. Du kannst trotzdem fortfahren; exakte MTD-, UBI- und Stock-FIT-Prüfungen bleiben aktiv.",
@@ -848,6 +859,8 @@ func (s *Server) handleBackupAutoStart(w http.ResponseWriter, r *http.Request) {
 				"Ungetestete Firmware %q; fahre mit Backup und exakter Profilprüfung fort.",
 				"Untested firmware %q; continuing with backup and exact profile validation.",
 			), rep.Firmware))
+		} else {
+			s.logNordicB14Note(en, rep)
 		}
 		manifest, bErr := backup.RunRelayBackup(ctx, client, cfg.LocalIP, cfg.RouterIP, dir,
 			func(p backup.Progress) {

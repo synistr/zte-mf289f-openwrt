@@ -710,6 +710,13 @@ func TestWizardResumeCommands(t *testing.T) {
 				if err := tr.app.runStage1(context.Background(), &fit.InitramfsReport{DeviceID: model}, sys); err != nil {
 					t.Fatal(err)
 				}
+				if model == "mf286d" {
+					if !strings.Contains(tr.stderr.String(), stockroot.MF286DModemWikiURL) {
+						t.Fatalf("expected MF286D Nordic B14 modem note in stderr: %s", tr.stderr)
+					}
+				} else if strings.Contains(tr.stderr.String(), stockroot.MF286DModemWikiURL) {
+					t.Fatalf("unexpected MF286D modem note for MF289F: %s", tr.stderr)
+				}
 				tr.app.hooks.waitInitramfs = func(context.Context, string, int) error { return errors.New("offline") }
 				if err := tr.app.runStage2(context.Background(), sys, true); err == nil {
 					t.Fatal("expected wait failure")

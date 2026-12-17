@@ -336,6 +336,12 @@ func (w *wizardApp) probeStock(ctx context.Context) error {
 	}
 	if rep.VerifiedFirmware {
 		w.log("stockroot", fmt.Sprintf(w.tr("%s bestätigt: %s", "%s confirmed: %s"), rep.Firmware, rep.Identity))
+		if stockroot.IsMF286DNordicB14(rep.Firmware) {
+			w.log("stockroot", w.tr(
+				"Hinweis zum MF286D-Modem: ZTE2WRT lässt die Modemfirmware unverändert. Mit Nordic B14 ist unter OpenWrt ein QMI-Problem bekannt; empfohlen wird Nordic B12. Siehe "+stockroot.MF286DModemWikiURL,
+				"MF286D modem note: ZTE2WRT leaves the modem firmware unchanged. Nordic B14 has a known QMI issue under OpenWrt; Nordic B12 is recommended instead. See "+stockroot.MF286DModemWikiURL,
+			))
+		}
 		return nil
 	}
 	w.log("stockroot", fmt.Sprintf(w.tr(

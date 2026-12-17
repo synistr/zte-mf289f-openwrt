@@ -1109,3 +1109,46 @@ func TestStage1RefusesChangedPermanentImage(t *testing.T) {
 		})
 	}
 }
+
+func TestStockProbeLogsMF286DNordicB14ModemNote(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		firmware string
+		deviceID string
+		wantNote bool
+	}{
+		{"mf286d_b14", stockroot.SupportedMF286DFirmware, device.MF286D, true},
+		{"mf289f_b08", stockroot.SupportedFirmware, device.MF289F, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, err := NewAppState(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			srv, err := NewServer(st)
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv.StockFactory = func(stockroot.Config) stockroot.Executor {
+				return &fakeStockExec{firmware: tc.firmware}
+			}
+			rec := doAuthedJSON(t, srv, "POST", "/api/stock/probe", map[string]any{})
+			if rec.Code != http.StatusAccepted {
+				t.Fatalf("probe returned HTTP %d: %s", rec.Code, rec.Body.String())
+			}
+			waitIdle(t, st)
+			logs := st.RecentLogs()
+			found := false
+			for _, entry := range logs {
+				if strings.Contains(entry.Message, stockroot.MF286DModemWikiURL) {
+					found = true
+					break
+				}
+			}
+			if found != tc.wantNote {
+				t.Fatalf("Nordic B14 modem note logged = %v, want %v (logs=%+v)", found, tc.wantNote, logs)
+			}
+		})
+	}
+}
