@@ -6,6 +6,7 @@ __pycache__/
 *.tar.gz
 *.log
 mf289f-workspace/
+zte2wrt-workspace/
 flasher/mf289f-flasher
 flasher/mf289f-flasher.exe
 flasher/zte2wrt

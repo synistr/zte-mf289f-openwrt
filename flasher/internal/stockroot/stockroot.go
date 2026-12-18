@@ -676,7 +676,7 @@ func (c *Client) upload(ctx context.Context, remotePath string, register func(*t
 	}
 	defer relay.Close()
 	url := register(relay)
-	tmpPath := remotePath + ".mf289f-upload"
+	tmpPath := remotePath + ".zte2wrt-upload"
 	cmd := "curl -fsSL -o " + transport.ShellQuote(tmpPath) + " " + transport.ShellQuote(url) +
 		" && mv " + transport.ShellQuote(tmpPath) + " " + transport.ShellQuote(remotePath)
 	res, err := c.runCommand(ctx, cmd, io.Discard, true)

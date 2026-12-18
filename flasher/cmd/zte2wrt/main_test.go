@@ -127,3 +127,22 @@ func TestStage2InspectionWithOptionalImage(t *testing.T) {
 		}
 	}
 }
+
+func TestDefaultWorkDirKeepsAWorkspaceFromBeforeTheRename(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if got := defaultWorkDir(); got != "./zte2wrt-workspace" {
+		t.Fatalf("fresh: %q", got)
+	}
+	if err := os.Mkdir("mf289f-workspace", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := defaultWorkDir(); got != "./mf289f-workspace" {
+		t.Fatalf("legacy only: %q", got)
+	}
+	if err := os.Mkdir("zte2wrt-workspace", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := defaultWorkDir(); got != "./zte2wrt-workspace" {
+		t.Fatalf("both: %q", got)
+	}
+}

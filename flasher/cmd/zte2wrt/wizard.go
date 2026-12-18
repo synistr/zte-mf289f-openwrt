@@ -1164,7 +1164,7 @@ func cmdWizard(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	opts := wizardOptions{stock: addStockCLIFlags(fs)}
 	fs.StringVar(&opts.deviceID, "device", device.MF289F, "Device profile: mf289f or mf286d")
-	fs.StringVar(&opts.workDir, "workdir", "./mf289f-workspace", "Workspace for images, backups, and logs")
+	fs.StringVar(&opts.workDir, "workdir", defaultWorkDir(), "Workspace for images, backups, and logs")
 	fs.StringVar(&opts.fromStep, "from", "images", "Start or resume step: images (1), backup (2), stage1 (3), stage2 (4), postinstall (5)")
 	fs.StringVar(&opts.lang, "lang", "auto", "CLI language: auto, de, or en")
 	fs.StringVar(&opts.initramfsPath, "initramfs", "", "Use a local official or Buildroot Wi-Fi initramfs-zImage.itb")
