@@ -767,14 +767,28 @@ func (s *Server) handleStockProbe(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusConflict, err.Error())
 		return
 	}
+	// A new check replaces the result of a failed one.
+	s.State.mu.Lock()
+	s.State.routerAccess = nil
+	s.State.mu.Unlock()
 	s.State.broadcastState()
 	client := s.StockFactory(req.toConfig())
 	go func() {
 		rep, pErr := s.checkRouter(ctx, client)
 		if pErr != nil {
+			access := &RouterAccess{Failed: true, Reason: report.AccessReason(pErr)}
+			if wf, ok := client.(webFirmwareReader); ok && ctx.Err() == nil {
+				if fw, err := wf.ReadWebFirmware(ctx); err == nil {
+					access.Firmware = fw
+				}
+			}
 			s.State.mu.Lock()
 			s.State.stockRoot = nil
 			s.State.routerLayout = nil
+			s.State.routerAccess = access
+			if report.Firmware(access.Firmware)+"|"+report.VerdictNoAccess != s.State.seenFor {
+				s.State.seenReport, s.State.seenFor, s.State.seenArmed = nil, "", ""
+			}
 			s.State.mu.Unlock()
 			s.State.Log("error", "stockroot", tr(en, "Router-Prüfung fehlgeschlagen: ", "Router check failed: ")+pErr.Error())
 			s.State.finishTask(pErr)
@@ -786,6 +800,7 @@ func (s *Server) handleStockProbe(w http.ResponseWriter, r *http.Request) {
 		}
 		s.State.mu.Lock()
 		s.State.routerLayout = layout
+		s.State.routerAccess = nil
 		// A seen report belongs to one firmware and verdict; forget it for another router.
 		verdict := report.VerdictUnsupported
 		if layout.Match {
@@ -812,6 +827,19 @@ func (s *Server) handleStockProbe(w http.ResponseWriter, r *http.Request) {
 		s.State.finishTask(nil)
 	}()
 	writeJSON(w, http.StatusAccepted, map[string]any{"started": true})
+}
+
+// RouterAccess describes a failed router check: the firmware the router's
+// normal web API reports, if any, and a coarse reason.
+type RouterAccess struct {
+	Failed   bool   `json:"failed"`
+	Firmware string `json:"firmware,omitempty"`
+	Reason   string `json:"reason"`
+}
+
+// webFirmwareReader is implemented by the real stock client.
+type webFirmwareReader interface {
+	ReadWebFirmware(ctx context.Context) (string, error)
 }
 
 // RouterLayout and LayoutDiff describe the stock router's flash layout.

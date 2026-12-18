@@ -5,8 +5,9 @@
 //  - "works": a verified install. One issue per model and stock firmware,
 //    labelled "works".
 //  - "seen": a router whose firmware is untested or whose flash layout matches
-//    no profile, with its partition table. One issue per firmware, labelled
-//    "seen". Users still open their own issue to get in touch.
+//    no profile, with its partition table, or one ZTE2WRT could not get access
+//    to, with a coarse reason. One issue per firmware, labelled "seen". Users
+//    still open their own issue to get in touch.
 // No IP address or other request data is stored; the rate limiter only keeps a
 // short-lived counter.
 //
@@ -61,9 +62,17 @@ function validateWorks(body) {
   };
 }
 
+const REASONS = ["unreachable", "denied", "other"];
+
 function validateSeen(body) {
   if (!text(body.tool_version, PATTERNS.tool_version)) return { error: "invalid tool_version" };
   if (!text(body.firmware, PATTERNS.firmware)) return { error: "invalid firmware" };
+  if (body.verdict === "noaccess") {
+    if (body.firmware.length < 2) return { error: "invalid firmware" };
+    if (!REASONS.includes(body.reason)) return { error: "invalid reason" };
+    if (body.partitions !== undefined && !(Array.isArray(body.partitions) && body.partitions.length === 0)) return { error: "invalid partitions" };
+    return { report: { kind: "seen", verdict: "noaccess", tool_version: body.tool_version, firmware: body.firmware, reason: body.reason } };
+  }
   if (body.verdict === "untested") {
     if (!text(body.device_id, PATTERNS.device_id)) return { error: "invalid device_id" };
     if (!text(body.model, PATTERNS.model)) return { error: "invalid model" };
@@ -166,6 +175,19 @@ async function describe(r) {
         "|---|---|---|---|---|",
         `| ${r.openwrt_release} | ${md(r.tool_version)} | ${check} | ${r.multicore_tuning ? "on" : "off"} | ${today()} |`,
       ].join("\n"),
+    };
+  }
+  if (r.verdict === "noaccess") {
+    const why = { unreachable: "the router did not answer", denied: "the router answered but gave no root access", other: "the check failed" }[r.reason];
+    return {
+      label: "seen",
+      title: `[No access]: ${r.firmware}`,
+      body: [
+        `ZTE2WRT could not get access to a router with stock firmware \`${r.firmware}\`: ${why}.`,
+        "",
+        "Each comment below is one router that reported it anonymously. If this is your router, comment here or open an issue, so we can stay in touch.",
+      ].join("\n"),
+      comment: ["| Reason | ZTE2WRT | Date |", "|---|---|---|", `| ${r.reason} | ${md(r.tool_version)} | ${today()} |`].join("\n"),
     };
   }
   const fp = await fingerprint(r.partitions);

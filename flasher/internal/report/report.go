@@ -9,8 +9,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -50,14 +52,56 @@ type Seen struct {
 	Closest     string                `json:"closest,omitempty"`
 	Differences int                   `json:"differences,omitempty"`
 	Firmware    string                `json:"firmware"`
-	Partitions  []backup.MTDPartition `json:"partitions"`
+	Reason      string                `json:"reason,omitempty"` // no-access only
+	Partitions  []backup.MTDPartition `json:"partitions,omitempty"`
 }
 
 // Seen verdicts.
 const (
 	VerdictUntested    = "untested"
 	VerdictUnsupported = "unsupported"
+	VerdictNoAccess    = "noaccess"
 )
+
+// Reasons a router check can fail, kept coarse so a report holds no addresses.
+const (
+	ReasonUnreachable = "unreachable"
+	ReasonDenied      = "denied"
+	ReasonOther       = "other"
+)
+
+// AccessReason sorts a failed router check into a coarse category.
+func AccessReason(err error) string {
+	if err == nil {
+		return ""
+	}
+	var netErr net.Error
+	msg := strings.ToLower(err.Error())
+	switch {
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr),
+		strings.Contains(msg, "connection refused"), strings.Contains(msg, "no route to host"),
+		strings.Contains(msg, "network is unreachable"), strings.Contains(msg, "i/o timeout"):
+		return ReasonUnreachable
+	case strings.Contains(msg, "uid 0"):
+		return ReasonDenied
+	}
+	return ReasonOther
+}
+
+// NewNoAccess builds the early report for a router ZTE2WRT could not get
+// access to. It needs the firmware name; without it there is nothing to learn.
+func NewNoAccess(firmware, reason, toolVersion string) (Seen, error) {
+	fw := Firmware(firmware)
+	if len(fw) < 2 {
+		return Seen{}, fmt.Errorf("the firmware name is unknown")
+	}
+	switch reason {
+	case ReasonUnreachable, ReasonDenied, ReasonOther:
+	default:
+		reason = ReasonOther
+	}
+	return Seen{Kind: "seen", ToolVersion: toolVersion, Verdict: VerdictNoAccess, Firmware: fw, Reason: reason}, nil
+}
 
 // NewSeen builds the early report from the router check. It refuses a tested
 // firmware on a known layout (nothing new) and an unread layout.

@@ -56,7 +56,7 @@
           <p data-i18n="ui.v.unsupReport"></p>
         </div>
         <div class="notice hidden" id="unknownBox"><h2 data-i18n="ui.v.unknownTitle"></h2><p data-i18n="ui.v.unknownBody"></p></div>
-        <label class="tickrow hidden" id="seenRow"><input id="seenChk" type="checkbox" checked /><span><b data-i18n="ui.seen.label"></b><span id="seenSub"></span></span></label>
+        <label class="tickrow hidden" id="seenRow"><input id="seenChk" type="checkbox" checked /><span><b id="seenLabel"></b><span id="seenSub"></span></span></label>
         <div class="report hidden" id="supportReportCard">
           <p id="supportReportNote" data-i18n="ui.report.ready"></p>
           <div class="actions"><a class="btn" id="supportReportIssueLink" href="#" target="_blank" rel="noopener" data-i18n="ui.report.open">Open the GitHub form</a><button type="button" class="btn ghost" id="copySupport" data-i18n="ui.report.copy">Copy report</button></div>
@@ -64,13 +64,9 @@
           <pre class="code hidden" id="supportReportText"></pre>
         </div>
         <div class="actions">
-          <button type="button" class="btn ghost" id="btnStockProbe" data-i18n="ui.router.check">Check again</button>
-          <button type="button" class="btn ghost hidden" id="btnSupportReport" data-i18n="ui.report.create">Report on GitHub</button>
-          <button type="button" class="textbtn" id="btnManualModel" aria-expanded="false" data-i18n="ui.router.manual">Choose the model by hand</button>
-        </div>
-        <div class="manual hidden" id="manualModel">
-          <p class="small" data-i18n="ui.router.manualLead"></p>
-          <div class="field"><label for="deviceProfileSelect" data-i18n="ui.router.model">Model</label><select id="deviceProfileSelect"></select></div>
+          <button type="button" class="btn hidden" id="btnSupportReport" data-i18n="ui.report.create">Report on GitHub</button>
+          <a class="btn hidden" id="noAccessReportLink" href="#" target="_blank" rel="noopener" data-i18n="ui.report.create">Report on GitHub</a>
+          <button type="button" class="textbtn" id="btnStockProbe" data-i18n="ui.router.check">Check again</button>
         </div>
         <p class="supported" id="routerSupported"></p>
       </section>
@@ -207,6 +203,8 @@
         <details>
           <summary><b data-i18n="ui.d.conn"></b><span data-i18n="ui.d.connSub"></span></summary>
           <span class="seg" role="tablist"><button type="button" id="s1MethodAuto" data-i18n="ui.d.method.auto">Automatic</button><button type="button" id="s1MethodRelay" data-i18n="ui.d.method.relay">Shell command</button><button type="button" id="s1MethodSSH" data-i18n="ui.d.method.ssh">SSH</button></span>
+          <label class="tickrow"><input type="checkbox" id="manualModelChk" /><span><b data-i18n="ui.router.manual"></b><span data-i18n="ui.router.manualLead"></span></span></label>
+          <div class="field hidden" id="manualModel"><label for="deviceProfileSelect" data-i18n="ui.router.model">Model</label><select id="deviceProfileSelect"></select></div>
           <div id="s1StockFields">
             <div class="field"><label for="s1RouterIP" data-i18n="ui.d.routerIP"></label><input id="s1RouterIP" type="text" value="192.168.0.1" spellcheck="false" /></div>
             <div class="field"><label for="s1LocalIP" data-i18n="ui.d.localIP"></label><span class="input-row"><input id="s1LocalIP" type="text" spellcheck="false" /><button type="button" class="btn ghost" id="btnDetectS1IP" data-i18n="ui.d.detect">Detect</button></span></div>

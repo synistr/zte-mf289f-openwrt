@@ -337,6 +337,7 @@ func (w *wizardApp) probeStock(ctx context.Context) error {
 	}
 	rep, err := w.opts.stock.checkRouter(ctx, client)
 	if err != nil {
+		w.offerNoAccessReport(ctx, client, err)
 		return err
 	}
 	w.lastProbe = rep
@@ -402,6 +403,43 @@ func (w *wizardApp) offerSeenReport(ctx context.Context, client transport.Runner
 		"Anonymous, so support can be added. No MAC address, IMEI, serial number or password.",
 	))
 	send, err := w.confirmDefaultYes(w.tr("Firmware-Namen und Partitionstabelle senden?", "Send firmware name and partition table?"))
+	if err != nil || !send {
+		return
+	}
+	res := w.hooks.sendReport(ctx, w.opts.reportURL, payload)
+	if res.Error != "" {
+		w.log("report", w.tr("Nicht gesendet: ", "Not sent: ")+res.Error)
+		return
+	}
+	fmt.Fprintf(w.stdout, "%s %s\n", w.tr("Gesendet:", "Sent:"), res.IssueURL)
+}
+
+// offerNoAccessReport asks once per run whether to send the firmware name
+// (from the router's normal web API) and a coarse reason after a failed check.
+func (w *wizardApp) offerNoAccessReport(ctx context.Context, client stockroot.Executor, checkErr error) {
+	if w.opts.reportURL == "" || w.seenAsked || ctx.Err() != nil {
+		return
+	}
+	wf, ok := client.(interface {
+		ReadWebFirmware(context.Context) (string, error)
+	})
+	if !ok {
+		return
+	}
+	fw, err := wf.ReadWebFirmware(ctx)
+	if err != nil {
+		return
+	}
+	payload, err := report.NewNoAccess(fw, report.AccessReason(checkErr), webui.AppVersion)
+	if err != nil {
+		return
+	}
+	w.seenAsked = true
+	fmt.Fprintf(w.stdout, w.tr(
+		"\nKein Zugriff auf den Router mit Firmware %s.\nAnonym, damit die Unterstützung ergänzt werden kann. Keine MAC-Adresse, IMEI, Seriennummer oder Passwörter.\n",
+		"\nNo access to the router with firmware %s.\nAnonymous, so support can be added. No MAC address, IMEI, serial number or password.\n",
+	), payload.Firmware)
+	send, err := w.confirmDefaultYes(w.tr("Firmware-Namen und Fehler senden?", "Send firmware name and error?"))
 	if err != nil || !send {
 		return
 	}

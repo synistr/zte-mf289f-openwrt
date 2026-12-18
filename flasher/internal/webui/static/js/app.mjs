@@ -316,6 +316,22 @@ export function createApp(env) {
     issueLink("stopReportLink", `[Compatibility]: ${shortModel(selectedDevice())} ${stockFirmware() || ""} stopped at ${task?.id || "?"}`.replace(/\s+/g, " "), reportBody(`stopped at "${name}"`, extra, logTail() + device));
   }
 
+  // A router without access: only what the user can see themselves.
+  function noAccessReport() {
+    const acc = raw.router_access || {};
+    const rows = [
+      ["ZTE2WRT", st.version || "?"],
+      ["Stock firmware", acc.firmware ? `\`${acc.firmware}\`` : "unknown"],
+      ["Router check", acc.reason || "?"],
+      ["Error", raw.last_error || "no error message"],
+      ["Connection", method],
+    ];
+    const ws = st.workspace_dir || "";
+    let body = ["**Result:** no root access", "", "| Field | Value |", "|---|---|", ...rows.map(([k, val]) => `| ${cell(k)} | ${cell(val)} |`)].join("\n") + logTail();
+    if (ws) body = body.split(ws).join("<workspace>");
+    issueLink("noAccessReportLink", `[No access]: ${acc.firmware || "unknown firmware"}`, body);
+  }
+
   function worksReport() {
     const p = st.post_install || {};
     const extra = [["Final check", p.all_healthy ? (p.warnings?.length ? `healthy, ${p.warnings.length} notes` : "healthy") : "not healthy"]];
@@ -347,8 +363,11 @@ export function createApp(env) {
   // Early "seen" report for untested firmware or an unknown flash layout. While
   // the box stays ticked the server holds it ("armed"); it goes out when the
   // user leaves this step, closes the page, or quits ZTE2WRT.
-  const seenKey = () => `zte2wrt_seen:${raw?.stock_root?.firmware || ""}:${routerVerdict(raw).state}`;
-  const seenEligible = (v) => reportService && ["untested", "unsupported"].includes(v.state) && (raw.router_layout?.partitions || []).length > 0;
+  const seenFirmware = () => raw?.stock_root?.firmware || raw?.router_access?.firmware || "";
+  const seenKey = () => `zte2wrt_seen:${seenFirmware()}:${routerVerdict(raw).state}`;
+  const seenEligible = (v) => reportService && (
+    (["untested", "unsupported"].includes(v.state) && (raw.router_layout?.partitions || []).length > 0) ||
+    (v.state === "noaccess" && seenFirmware().length >= 2));
   const seenSentBefore = () => Boolean(raw?.seen_report?.issue_url) || readPref(seenKey(), ["1"], "") === "1";
 
   function postSeen(action, keepalive = false) {
@@ -376,6 +395,7 @@ export function createApp(env) {
     const show = seenEligible(v);
     hide($("seenRow"), !show);
     if (!show) return;
+    setText("seenLabel", t(v.state === "noaccess" ? "ui.seen.labelNoAccess" : "ui.seen.label"));
     const key = seenKey();
     const sr = raw.seen_report;
     const sent = seenSentBefore();
@@ -572,7 +592,7 @@ export function createApp(env) {
     hide($("routerLive"), Boolean(root));
     if (!root) {
       if (probing) liveLine("routerLive", "spin", t("ui.router.reading"), t("ui.router.readingSub"));
-      else if (probeSent && raw.last_error) liveLine("routerLive", "x", t("ui.router.failed", { ip }), t("ui.router.failedSub"), true);
+      else if ((probeSent && raw.last_error) || raw.router_access?.failed) liveLine("routerLive", "x", t("ui.router.failed", { ip }), t("ui.router.failedSub"), true);
       else liveLine("routerLive", "spin", t("ui.router.looking", { ip }), t("ui.router.lookingSub"));
     }
     hide($("routerDevice"), !root);
@@ -605,9 +625,14 @@ export function createApp(env) {
     }
     hide($("unknownBox"), v.state !== "unknown");
     renderSeen(v);
+    // One main action per state: report an unknown router, or retry a failed check.
     hide($("btnSupportReport"), !["unsupported", "unknown"].includes(v.state));
     $("btnSupportReport").disabled = Boolean(raw.busy);
+    hide($("noAccessReportLink"), v.state !== "noaccess");
+    if (v.state === "noaccess") noAccessReport();
+    hide($("btnStockProbe"), v.state === "unsupported");
     $("btnStockProbe").disabled = Boolean(raw.busy) || method === "ssh";
+    hide($("routerSupported"), v.state !== "none");
     const models = profiles.map((p) => p.model);
     const list = models.length > 1 ? `${models.slice(0, -1).join(", ")}${t("ui.and")}${models[models.length - 1]}` : models.join("");
     setHTML("routerSupported", `${esc(t("ui.supported", { list }))} <a href="${ISSUE_URL}" target="_blank" rel="noopener">${esc(t("ui.request"))}</a>`);
@@ -1074,7 +1099,7 @@ export function createApp(env) {
 
   function setManual(open) {
     hide($("manualModel"), !open);
-    $("btnManualModel").setAttribute("aria-expanded", String(open));
+    $("manualModelChk").checked = open;
     manualDevice = open;
   }
 
@@ -1113,13 +1138,14 @@ export function createApp(env) {
     win.addEventListener?.("pagehide", () => flushSeen(true));
     on("btnSupportReport2", "click", async () => { await ensureLocalIP(); fire("/api/stock/support-report", stockConn()); });
     on("copySupport", "click", () => copyText($("supportReportText").textContent));
-    for (const id of ["supportReportIssueLink", "stopReportLink", "doneGithubLink"]) {
+    on("noAccessReportLink", "click", () => flushSeen());
+    for (const id of ["supportReportIssueLink", "stopReportLink", "doneGithubLink", "noAccessReportLink"]) {
       on(id, "click", () => { if ($(id).dataset.copy === "1") copyText(issueBodies.get(id) || "", "ui.report.copied"); });
     }
     on("shareResultChk", "change", () => { setReports($("shareResultChk").checked); render(); });
     on("btnSendSuccess", "click", () => { $("btnSendSuccess").disabled = true; sendSuccess(); });
     on("ackUntested", "change", render);
-    on("btnManualModel", "click", () => { setManual($("manualModel").classList.contains("hidden")); render(); });
+    on("manualModelChk", "change", () => { setManual($("manualModelChk").checked); render(); });
     on("deviceProfileSelect", "change", () => {
       manualDevice = true;
       selectDevice($("deviceProfileSelect").value);

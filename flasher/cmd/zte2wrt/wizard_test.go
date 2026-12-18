@@ -915,3 +915,48 @@ func TestWizardOffersTheSeenReportOnceForNewFirmware(t *testing.T) {
 		t.Fatalf("sent with reports off: %+v", *sent)
 	}
 }
+
+// wizardNoAccessStock fails the root check but answers the normal web API.
+type wizardNoAccessStock struct {
+	wizardFakeStock
+	webFW string
+}
+
+func (f *wizardNoAccessStock) Probe(context.Context) (*stockroot.ProbeReport, error) {
+	return nil, errors.New("dial tcp 192.168.0.1:3535: connect: connection refused")
+}
+func (f *wizardNoAccessStock) ReadWebFirmware(context.Context) (string, error) {
+	if f.webFW == "" {
+		return "", errors.New("no answer")
+	}
+	return f.webFW, nil
+}
+
+func TestWizardOffersTheNoAccessReportOnceWhenTheCheckFails(t *testing.T) {
+	run := func(t *testing.T, webFW, input string) (*wizardTestRun, []report.Seen) {
+		tr := newWizardTestRunWithOpts(t, wizardOptions{lang: "en", reportURL: "https://relay.example/report"}, input)
+		stock := &wizardNoAccessStock{webFW: webFW}
+		tr.app.stockFactory = func(stockroot.Config) stockroot.Executor { return stock }
+		var sent []report.Seen
+		tr.app.hooks.sendReport = func(_ context.Context, _ string, p any) *report.Result {
+			sent = append(sent, p.(report.Seen))
+			return &report.Result{IssueURL: "https://github.com/x/y/issues/9#c1"}
+		}
+		for i := 0; i < 2; i++ {
+			if err := tr.app.probeStock(t.Context()); err == nil {
+				t.Fatal("probe succeeded")
+			}
+		}
+		return tr, sent
+	}
+	// Router IP, local IP, send: Enter.
+	tr, sent := run(t, "BD_MF287PROV1.0.0B04", "\n\n\n")
+	out := tr.stdout.String()
+	if len(sent) != 1 || sent[0].Verdict != report.VerdictNoAccess || sent[0].Reason != report.ReasonUnreachable || sent[0].Firmware != "BD_MF287PROV1.0.0B04" ||
+		strings.Count(out, "Send firmware name and error?") != 1 || !strings.Contains(out, "Sent: https://github.com/x/y/issues/9") {
+		t.Fatalf("sent %+v\n%s", sent, out)
+	}
+	if tr, sent = run(t, "", "\n\n"); len(sent) != 0 || strings.Contains(tr.stdout.String(), "Send firmware name") {
+		t.Fatalf("asked without a firmware name: %+v", sent)
+	}
+}

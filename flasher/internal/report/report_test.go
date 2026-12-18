@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"errors"
 	"github.com/synistr/zte-openwrt-flasher/flasher/internal/backup"
 	"github.com/synistr/zte-openwrt-flasher/flasher/internal/stage2"
 )
@@ -103,5 +104,25 @@ func TestNewSeenDescribesOnlyNewFirmwareOrLayouts(t *testing.T) {
 		if _, err = NewSeen(layout, "fw", false, "1.2.0"); err == nil {
 			t.Fatalf("report built without a layout: %+v", layout)
 		}
+	}
+}
+
+func TestNoAccessReportsNeedAFirmwareAndUseCoarseReasons(t *testing.T) {
+	for err, want := range map[error]string{
+		context.DeadlineExceeded: ReasonUnreachable,
+		errors.New("dial tcp 192.168.0.1:3535: connect: connection refused"): ReasonUnreachable,
+		errors.New("chkSvr command did not return uid 0 (exit 1): "):         ReasonDenied,
+		errors.New("unexpected chkSvr response opcode 0x00"):                 ReasonOther,
+	} {
+		if got := AccessReason(err); got != want {
+			t.Errorf("AccessReason(%v) = %q, want %q", err, got, want)
+		}
+	}
+	got, err := NewNoAccess(" BD MF287PRO ", "weird", "1.2.2")
+	if err != nil || got.Verdict != VerdictNoAccess || got.Firmware != "BD_MF287PRO" || got.Reason != ReasonOther || got.Partitions != nil {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if _, err := NewNoAccess("", ReasonDenied, "1.2.2"); err == nil {
+		t.Fatal("report built without a firmware name")
 	}
 }
