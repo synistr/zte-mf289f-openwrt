@@ -42,7 +42,9 @@ We added the MF286D profile using the partition layout [shared by an owner](http
    .\zte2wrt-windows-amd64.exe report
    ```
 
-   You can also open the Web UI and select **Create support report** in Step 2. Add `--router 192.168.x.1` if the router is not at `192.168.0.1`.
+   Add `--router 192.168.x.1` if the router is not at `192.168.0.1`.
+
+   Or start ZTE2WRT without arguments. If the router check finds an unknown flash layout or gets no root access, the router screen offers **Report on GitHub** with the form already filled in. You can also create the report under **Details › Advanced options › Support report**. Routers without root access need the Web UI, because the `report` command needs the same access as the installer.
 4. Paste the generated Markdown into the [compatibility report form][device-report].
 
 > [!IMPORTANT]

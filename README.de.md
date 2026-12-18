@@ -42,7 +42,9 @@ Die Partitionstabelle für das MF286D-Profil stammt aus dem [Bericht eines Nutze
    .\zte2wrt-windows-amd64.exe report
    ```
 
-   Alternativ öffnest du die Web-UI und wählst in Schritt 2 **Support-Bericht erstellen**. Falls der Router nicht unter `192.168.0.1` erreichbar ist, hänge `--router 192.168.x.1` an.
+   Falls der Router nicht unter `192.168.0.1` erreichbar ist, hänge `--router 192.168.x.1` an.
+
+   Oder starte ZTE2WRT ohne Argumente. Findet die Router-Prüfung eine unbekannte Flash-Aufteilung oder keinen Root-Zugriff, bietet der Router-Schritt **Auf GitHub melden** mit bereits ausgefülltem Formular an. Den Bericht kannst du auch unter **Details › Erweiterte Optionen › Support-Bericht** erstellen. Router ohne Root-Zugriff brauchen die Web-UI, weil der Befehl `report` denselben Zugriff wie die Installation benötigt.
 4. Füge das erzeugte Markdown in das [Formular für den Kompatibilitätsbericht][device-report] ein.
 
 > [!IMPORTANT]
