@@ -216,6 +216,16 @@ func (c *Client) goformGet(ctx context.Context, httpClient *http.Client, cmd str
 	return val, nil
 }
 
+// ReadWebFirmware reads the firmware version through the router's normal web
+// status API, the same unauthenticated request its own web page makes. It is
+// used to name the firmware in a report when the root check fails.
+func (c *Client) ReadWebFirmware(ctx context.Context) (string, error) {
+	httpCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	httpClient := &http.Client{Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}}
+	return c.goformGet(httpCtx, httpClient, "cr_version")
+}
+
 // EnableFactoryMode activates chkSvr (TCP 3535) via the unauthenticated stock
 // goahead CHANGE_MODE HTTP API on a router still in normal mode (fac_mode=0).
 func (c *Client) EnableFactoryMode(ctx context.Context) error {

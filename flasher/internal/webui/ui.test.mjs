@@ -467,6 +467,40 @@ test("a ticked layout report goes out when the user leaves the step or closes th
   assert.equal(f.requests.filter(([u]) => u === "/api/report/seen").length, 0);
 });
 
+test("a router without access offers one report and the firmware name and error", async () => {
+  const noAccess = { gates: {}, last_error: "Router check failed: chkSvr command did not return uid 0", router_access: { failed: true, firmware: "BD_MF287PROV1.0.0B04", reason: "denied" } };
+  const responses = { "/api/state": { device_profiles: PROFILES, partitions: PARTS, state: noAccess, report_service: true } };
+  const a = await start(noAccess, { responses });
+  await flush();
+  assert.equal(a.hidden("noAccessReportLink"), false);
+  assert.match(a.$("noAccessReportLink").href, /template=compatibility_report\.yml&title=%5BNo%20access%5D%3A%20BD_MF287PROV1\.0\.0B04&report=.*denied/);
+  assert.equal(a.hidden("btnSupportReport"), true);
+  assert.equal(a.hidden("btnStockProbe"), false, "retrying helps with a cable or Wi-Fi problem");
+  assert.equal(a.hidden("routerSupported"), true);
+  assert.equal(a.hidden("seenRow"), false);
+  assert.equal(a.$("seenLabel").textContent, "Send firmware name and error");
+  assert.equal(a.requests.filter(([u, b]) => u === "/api/report/seen" && b.action === "arm").length, 1);
+  a.click("noAccessReportLink");
+  await flush();
+  assert.equal(a.requests.filter(([u, b]) => u === "/api/report/seen" && b.action === "send").length, 1);
+
+  // Without the firmware name there is nothing to send, but the GitHub report stays.
+  const bare = { ...noAccess, router_access: { failed: true, reason: "unreachable" } };
+  const b = await start(bare, { responses: { "/api/state": { ...responses["/api/state"], state: bare } } });
+  await flush();
+  assert.equal(b.hidden("seenRow"), true);
+  assert.equal(b.hidden("noAccessReportLink"), false);
+  assert.match(b.$("noAccessReportLink").href, /unknown%20firmware/);
+
+  // An unknown layout: retrying can't change the answer.
+  const unknown = { gates: {}, stock_root: { firmware: "BD_MF287PROV1.0.0B04", root: true }, router_layout: { checked: true, match: false, closest: "mf289f", diffs: [] } };
+  const c = await start(unknown);
+  await flush();
+  assert.equal(c.hidden("btnSupportReport"), false);
+  assert.equal(c.hidden("btnStockProbe"), true);
+  assert.equal(c.hidden("routerSupported"), true);
+});
+
 test("a failed step offers a prefilled GitHub issue without paths from this PC", async () => {
   const env = await start({ gates: {}, workspace_dir: "/home/alice/zte2wrt" });
   const { $, push, hidden } = env;
@@ -558,6 +592,7 @@ test("the autopilot pauses for both writes and never returns a write action", ()
 test("router verdicts: layout decides the model, firmware decides tested", () => {
   const root = { firmware: "X", verified_firmware: false, root: true };
   assert.deepEqual(routerVerdict({}), { state: "none", deviceId: "" });
+  assert.deepEqual(routerVerdict({ router_access: { failed: true } }), { state: "noaccess", deviceId: "" });
   assert.deepEqual(routerVerdict({ stock_root: root, router_layout: { checked: true, match: true, device_id: "mf286d" } }), { state: "untested", deviceId: "mf286d" });
   assert.equal(routerVerdict({ stock_root: { ...root, verified_firmware: true, device_id: "mf289f" }, router_layout: { checked: true, match: true, device_id: "mf289f" } }).state, "tested");
   assert.equal(routerVerdict({ stock_root: { ...root, verified_firmware: true }, router_layout: { checked: true, match: false } }).state, "unsupported");

@@ -271,11 +271,12 @@ export function nextAction(st, view, ctx) {
 
 // Detected router: the flash layout decides the model; the firmware decides
 // whether it is tested. Returns { state, deviceId } with state one of
-// none, checking, tested, untested, unsupported, unknown (layout not readable).
+// none, noaccess (the check failed), tested, untested, unsupported, unknown
+// (layout not readable).
 export function routerVerdict(st) {
   const root = st.stock_root;
   const layout = st.router_layout;
-  if (!root) return { state: "none", deviceId: "" };
+  if (!root) return { state: st.router_access?.failed ? "noaccess" : "none", deviceId: "" };
   if (layout?.checked && !layout.match) return { state: "unsupported", deviceId: "" };
   const deviceId = (layout?.match && layout.device_id) || root.device_id || "";
   if (!layout?.checked && !root.verified_firmware) return { state: "unknown", deviceId };

@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	AppVersion  = "1.2.1"
+	AppVersion  = "1.2.2"
 	maxLogLines = 2000
 )
 
@@ -64,6 +64,7 @@ type StateSnapshot struct {
 	LastError       string                         `json:"last_error,omitempty"`
 	StockRoot       *stockroot.ProbeReport         `json:"stock_root,omitempty"`
 	RouterLayout    *RouterLayout                  `json:"router_layout,omitempty"`
+	RouterAccess    *RouterAccess                  `json:"router_access,omitempty"`
 	StockFirmware   string                         `json:"stock_firmware,omitempty"`
 	StockFirmwareOK bool                           `json:"stock_firmware_verified,omitempty"`
 	SuccessReport   *SuccessReport                 `json:"success_report,omitempty"`
@@ -124,6 +125,7 @@ type AppState struct {
 
 	stockRoot    *stockroot.ProbeReport
 	routerLayout *RouterLayout
+	routerAccess *RouterAccess // set when the last router check failed
 	// Last stock firmware seen by a probe; persisted for the success report.
 	stockFirmware         string
 	stockFirmwareVerified bool
@@ -367,6 +369,7 @@ func (s *AppState) snapshotLocked() StateSnapshot {
 		LastError:       s.lastError,
 		StockRoot:       s.stockRoot,
 		RouterLayout:    s.routerLayout,
+		RouterAccess:    s.routerAccess,
 		StockFirmware:   s.stockFirmware,
 		StockFirmwareOK: s.stockFirmwareVerified,
 		SuccessReport:   s.successReport,

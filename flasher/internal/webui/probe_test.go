@@ -8,8 +8,12 @@ import (
 	"strings"
 	"testing"
 
+	"context"
+	"errors"
 	"github.com/synistr/zte-openwrt-flasher/flasher/internal/device"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/report"
 	"github.com/synistr/zte-openwrt-flasher/flasher/internal/stockroot"
+	"net/http/httptest"
 )
 
 func TestNetworkProbe(t *testing.T) {
@@ -161,5 +165,75 @@ func TestStockProbeDetectsFlashLayout(t *testing.T) {
 				t.Fatalf("diff = %+v", lay.Diffs[0])
 			}
 		})
+	}
+}
+
+// noAccessStock fails the root check but answers the normal web API.
+type noAccessStock struct {
+	fakeStockExec
+	probeErr error
+	webFW    string
+}
+
+func (f *noAccessStock) Probe(context.Context) (*stockroot.ProbeReport, error) {
+	return nil, f.probeErr
+}
+func (f *noAccessStock) ReadWebFirmware(context.Context) (string, error) {
+	if f.webFW == "" {
+		return "", errors.New("no answer")
+	}
+	return f.webFW, nil
+}
+
+func TestFailedProbeKeepsTheWebFirmwareForAReport(t *testing.T) {
+	var got []report.Seen
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var p report.Seen
+		_ = json.NewDecoder(r.Body).Decode(&p)
+		got = append(got, p)
+		_ = json.NewEncoder(w).Encode(map[string]string{"issue_url": "https://github.com/x/y/issues/9#c1"})
+	}))
+	defer relay.Close()
+	st, err := NewAppState(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	srv, err := NewServer(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.ReportURL = relay.URL
+	probe := func(stock stockroot.Executor) StateSnapshot {
+		srv.StockFactory = func(stockroot.Config) stockroot.Executor { return stock }
+		if rec := doAuthedJSON(t, srv, http.MethodPost, "/api/stock/probe", map[string]any{"router_ip": "127.0.0.1", "local_ip": "127.0.0.1"}); rec.Code != http.StatusAccepted {
+			t.Fatalf("probe: %d", rec.Code)
+		}
+		return waitIdle(t, st)
+	}
+
+	snap := probe(&noAccessStock{probeErr: errors.New("chkSvr command did not return uid 0 (exit 1): "), webFW: "BD_MF287PROV1.0.0B04"})
+	if a := snap.RouterAccess; a == nil || !a.Failed || a.Firmware != "BD_MF287PROV1.0.0B04" || a.Reason != report.ReasonDenied {
+		t.Fatalf("access = %+v", snap.RouterAccess)
+	}
+	if rec := doAuthedJSON(t, srv, http.MethodPost, "/api/report/seen", map[string]any{"action": "send"}); rec.Code != http.StatusOK {
+		t.Fatalf("send: %d %s", rec.Code, rec.Body.String())
+	}
+	if len(got) != 1 || got[0].Verdict != report.VerdictNoAccess || got[0].Firmware != "BD_MF287PROV1.0.0B04" || got[0].Reason != report.ReasonDenied || len(got[0].Partitions) != 0 {
+		t.Fatalf("sent %+v", got)
+	}
+
+	// Without a firmware name there is nothing to report.
+	snap = probe(&noAccessStock{probeErr: errors.New("dial tcp 127.0.0.1:3535: connect: connection refused")})
+	if a := snap.RouterAccess; a == nil || a.Firmware != "" || a.Reason != report.ReasonUnreachable {
+		t.Fatalf("access = %+v", snap.RouterAccess)
+	}
+	if rec := doAuthedJSON(t, srv, http.MethodPost, "/api/report/seen", map[string]any{"action": "send"}); rec.Code != http.StatusConflict {
+		t.Fatalf("send without firmware: %d", rec.Code)
+	}
+
+	// A later successful check clears the failure.
+	if snap = probe(&fakeStockExec{mtdOut: ""}); snap.RouterAccess != nil {
+		t.Fatalf("access after success = %+v", snap.RouterAccess)
 	}
 }

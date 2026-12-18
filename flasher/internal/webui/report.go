@@ -102,11 +102,17 @@ func (s *Server) handleSeenReport(w http.ResponseWriter, r *http.Request) {
 func (s *Server) seenPayload() (report.Seen, string, error) {
 	s.State.mu.Lock()
 	defer s.State.mu.Unlock()
-	firmware, tested := "", false
-	if root := s.State.stockRoot; root != nil {
-		firmware, tested = root.Firmware, root.VerifiedFirmware
+	var payload report.Seen
+	var err error
+	if access := s.State.routerAccess; access != nil && access.Failed {
+		payload, err = report.NewNoAccess(access.Firmware, access.Reason, AppVersion)
+	} else {
+		firmware, tested := "", false
+		if root := s.State.stockRoot; root != nil {
+			firmware, tested = root.Firmware, root.VerifiedFirmware
+		}
+		payload, err = report.NewSeen(s.State.routerLayout, firmware, tested, AppVersion)
 	}
-	payload, err := report.NewSeen(s.State.routerLayout, firmware, tested, AppVersion)
 	return payload, payload.Firmware + "|" + payload.Verdict, err
 }
 

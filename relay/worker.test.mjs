@@ -91,3 +91,22 @@ test("malformed seen reports are rejected before GitHub", async () => {
   }
   assert.equal(calls.length, 0);
 });
+
+test("a router without access opens a no-access issue with a coarse reason only", async () => {
+  let calls = fakeGitHub();
+  const noAccess = { kind: "seen", verdict: "noaccess", tool_version: "1.2.2", firmware: "BD_MF287PROV1.0.0B04", reason: "denied" };
+  let res = await post(noAccess);
+  assert.equal(res.status, 200);
+  const created = calls.find(([m, p]) => m === "POST" && p === "/repos/o/r/issues");
+  assert.equal(created[2].title, "[No access]: BD_MF287PROV1.0.0B04");
+  assert.deepEqual(created[2].labels, ["seen"]);
+  assert.match(created[2].body, /gave no root access/);
+  const comment = calls.find(([m, p]) => m === "POST" && p.endsWith("/comments"));
+  assert.match(comment[2].body, /\| denied \| 1\.2\.2 \|/);
+
+  calls = fakeGitHub();
+  for (const bad of [{ ...noAccess, reason: "192.168.0.1 refused" }, { ...noAccess, firmware: "" }, { ...noAccess, partitions: [{ mtd: "mtd0" }] }]) {
+    assert.equal((await post(bad)).status, 400, JSON.stringify(bad));
+  }
+  assert.equal(calls.length, 0);
+});
