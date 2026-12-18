@@ -15,11 +15,14 @@ import (
 	"time"
 
 	"github.com/synistr/zte-openwrt-flasher/flasher/internal/backup"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/device"
 	"github.com/synistr/zte-openwrt-flasher/flasher/internal/fit"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/report"
 	"github.com/synistr/zte-openwrt-flasher/flasher/internal/stage1"
 	"github.com/synistr/zte-openwrt-flasher/flasher/internal/stage2"
 	"github.com/synistr/zte-openwrt-flasher/flasher/internal/stockroot"
 	"github.com/synistr/zte-openwrt-flasher/flasher/internal/transport"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/webui"
 )
 
 type wizardFakeStock struct {
@@ -828,5 +831,84 @@ func TestWizardStopsWhenPermanentImageChangesBeforeStage1(t *testing.T) {
 	err := tr.app.execute(t.Context())
 	if err == nil || !strings.Contains(err.Error(), "sysupgrade changed") || strings.Join(tr.stage1Mode, ",") != "preflight" || tr.reboots != 0 || tr.flash != 0 {
 		t.Fatalf("unexpected stage 1 actions %v, error %v", tr.stage1Mode, err)
+	}
+}
+
+func TestWizardOffersTheSuccessReportOnlyForItsOwnVerifiedInstall(t *testing.T) {
+	run := func(t *testing.T, answers string, probe *stockroot.ProbeReport, reportURL string) (*wizardTestRun, []report.Success) {
+		t.Helper()
+		tr := newWizardTestRunWithOpts(t, wizardOptions{lang: "en", reportURL: reportURL}, answers)
+		tr.app.lastProbe = probe
+		tr.app.lastInstall = &stage2.SysupgradeRunResult{DeviceID: device.MF286D, OpenWrtRelease: "25.12.6", FlashInitiated: true}
+		tr.app.hooks.verifyPost = func(context.Context, transport.Runner) (*stage2.PostInstallReport, error) {
+			return &stage2.PostInstallReport{DeviceID: device.MF286D, OpenWrtRelease: "25.12.6", AllHealthy: true, IsPermanent: true}, nil
+		}
+		var sent []report.Success
+		tr.app.hooks.sendReport = func(_ context.Context, url string, p any) *report.Result {
+			if url != reportURL {
+				t.Errorf("sent to %q", url)
+			}
+			sent = append(sent, p.(report.Success))
+			return &report.Result{IssueURL: "https://github.com/x/y/issues/9#c1"}
+		}
+		if err := tr.app.finish(t.Context(), false); err != nil {
+			t.Fatal(err)
+		}
+		return tr, sent
+	}
+	probe := &stockroot.ProbeReport{Firmware: "BD_MF286DV1.0.0B21"}
+
+	// Watchcat: no; report: default yes.
+	tr, sent := run(t, "no\n\n", probe, "https://relay.example/report")
+	want := report.Success{Kind: "works", ToolVersion: webui.AppVersion, DeviceID: device.MF286D, Model: "ZTE MF286D", Firmware: "BD_MF286DV1.0.0B21", OpenWrtRelease: "25.12.6"}
+	if len(sent) != 1 || sent[0] != want || !strings.Contains(tr.stdout.String(), "issues/9") {
+		t.Fatalf("sent %+v\n%s", sent, tr.stdout.String())
+	}
+	if _, sent = run(t, "no\nno\n", probe, "https://relay.example/report"); len(sent) != 0 {
+		t.Fatalf("sent after no: %+v", sent)
+	}
+	if _, sent = run(t, "no\n\n", nil, "https://relay.example/report"); len(sent) != 0 {
+		t.Fatalf("sent without a stock probe: %+v", sent)
+	}
+	if tr, sent = run(t, "no\n\n", probe, ""); len(sent) != 0 || strings.Contains(tr.stdout.String(), "Send success report") {
+		t.Fatalf("asked or sent with reports off: %+v", sent)
+	}
+}
+
+func TestWizardOffersTheSeenReportOnceForNewFirmware(t *testing.T) {
+	parts := []backup.MTDPartition{{MTD: "mtd0", Name: "0:SBL1", Size: 262144, EraseSize: 65536}}
+	setup := func(t *testing.T, firmware, input string) (*wizardTestRun, *[]report.Seen) {
+		tr := newWizardTestRunWithOpts(t, wizardOptions{lang: "en", reportURL: "https://relay.example/report"}, input)
+		tr.stock.firmware = firmware
+		tr.app.hooks.readLayout = func(context.Context, transport.Runner) *backup.RouterLayout {
+			return &backup.RouterLayout{Checked: true, Match: true, DeviceID: device.MF289F, Partitions: parts}
+		}
+		sent := &[]report.Seen{}
+		tr.app.hooks.sendReport = func(_ context.Context, _ string, p any) *report.Result {
+			*sent = append(*sent, p.(report.Seen))
+			return &report.Result{IssueURL: "https://github.com/x/y/issues/8#c1"}
+		}
+		return tr, sent
+	}
+
+	// Router IP, local IP, send: default yes, untested firmware: yes.
+	tr, sent := setup(t, "CR_VDFITMF289F1V1.0.0B10", "\n\n\nyes\n")
+	for i := 0; i < 2; i++ {
+		if err := tr.app.probeStock(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := tr.stdout.String()
+	if len(*sent) != 1 || (*sent)[0].Verdict != report.VerdictUntested || (*sent)[0].Firmware != "CR_VDFITMF289F1V1.0.0B10" || !strings.Contains(out, "issues/8") ||
+		strings.Count(out, "Send firmware name and partition table?") != 1 {
+		t.Fatalf("sent %+v\n%s", *sent, out)
+	}
+
+	tr, sent = setup(t, "CR_VDFDEMF289FV1.0.0B08", "\n\n")
+	if err := tr.app.probeStock(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(*sent) != 0 || strings.Contains(tr.stdout.String(), "partition table") {
+		t.Fatalf("asked about a tested router: %+v\n%s", *sent, tr.stdout.String())
 	}
 }

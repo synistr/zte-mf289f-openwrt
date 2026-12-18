@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	AppVersion  = "1.1.1"
+	AppVersion  = "1.2.0"
 	maxLogLines = 2000
 )
 
@@ -59,9 +59,15 @@ type StateSnapshot struct {
 	Busy            bool                           `json:"busy"`
 	ActiveTask      string                         `json:"active_task,omitempty"`
 	CanCancel       bool                           `json:"can_cancel"`
+	RouterTask      string                         `json:"router_task,omitempty"` // set while a task writes to or reboots the router
 	Progress        *TaskProgress                  `json:"progress,omitempty"`
 	LastError       string                         `json:"last_error,omitempty"`
 	StockRoot       *stockroot.ProbeReport         `json:"stock_root,omitempty"`
+	RouterLayout    *RouterLayout                  `json:"router_layout,omitempty"`
+	StockFirmware   string                         `json:"stock_firmware,omitempty"`
+	StockFirmwareOK bool                           `json:"stock_firmware_verified,omitempty"`
+	SuccessReport   *SuccessReport                 `json:"success_report,omitempty"`
+	SeenReport      *SuccessReport                 `json:"seen_report,omitempty"`
 	Initramfs       *fit.InitramfsReport           `json:"initramfs,omitempty"`
 	Sysupgrade      *fit.SysupgradeReport          `json:"sysupgrade,omitempty"`
 	BackupDir       string                         `json:"backup_dir,omitempty"`
@@ -92,6 +98,9 @@ type persistedState struct {
 	Stage1Preflight     *stage1.Result              `json:"stage1_preflight,omitempty"`
 	Stage1Execute       *stage1.Result              `json:"stage1_execute,omitempty"`
 	Stage2Result        *stage2.SysupgradeRunResult `json:"stage2_result,omitempty"`
+	// The stock firmware string survives the restart into OpenWrt for the success report.
+	StockFirmware         string `json:"stock_firmware,omitempty"`
+	StockFirmwareVerified bool   `json:"stock_firmware_verified,omitempty"`
 }
 
 type sseEvent struct {
@@ -111,8 +120,18 @@ type AppState struct {
 	cancelFn   context.CancelFunc
 	progress   *TaskProgress
 	lastError  string
+	routerTask string
 
-	stockRoot      *stockroot.ProbeReport
+	stockRoot    *stockroot.ProbeReport
+	routerLayout *RouterLayout
+	// Last stock firmware seen by a probe; persisted for the success report.
+	stockFirmware         string
+	stockFirmwareVerified bool
+	successReport         *SuccessReport
+	// Early report for untested firmware or an unknown layout, and the
+	// firmware and verdict it was sent for.
+	seenReport     *SuccessReport
+	seenFor        string
 	initramfs      *fit.InitramfsReport
 	sysupgrade     *fit.SysupgradeReport
 	backupDir      string
@@ -224,6 +243,7 @@ func (s *AppState) loadPersisted() {
 		s.stage1Execute = p.Stage1Execute
 		s.stage1RebootPending = p.Version == workspaceVersion && p.Stage1RebootPending && p.Stage2Result == nil && s.initramfs != nil
 	}
+	s.stockFirmware, s.stockFirmwareVerified = p.StockFirmware, p.StockFirmwareVerified
 	if p.Stage2Result != nil {
 		s.stage2Result = p.Stage2Result
 	}
@@ -247,12 +267,14 @@ func (s *AppState) saveStage2Checkpoint(pending stage2.SysupgradeRunResult) erro
 // savePersistedLocked writes non-secret workspace metadata atomically; caller must hold s.mu.
 func (s *AppState) savePersistedLocked() error {
 	p := persistedState{
-		Version:             workspaceVersion,
-		BackupDir:           s.backupDir,
-		Stage1Preflight:     s.stage1Preflight,
-		Stage1Execute:       s.stage1Execute,
-		Stage1RebootPending: s.stage1RebootPending,
-		Stage2Result:        s.stage2Result,
+		Version:               workspaceVersion,
+		BackupDir:             s.backupDir,
+		Stage1Preflight:       s.stage1Preflight,
+		Stage1Execute:         s.stage1Execute,
+		Stage1RebootPending:   s.stage1RebootPending,
+		Stage2Result:          s.stage2Result,
+		StockFirmware:         s.stockFirmware,
+		StockFirmwareVerified: s.stockFirmwareVerified,
 	}
 	if s.initramfs != nil {
 		p.InitramfsPath = s.initramfs.Path
@@ -339,8 +361,14 @@ func (s *AppState) snapshotLocked() StateSnapshot {
 		Busy:            s.busy,
 		ActiveTask:      s.activeTask,
 		CanCancel:       s.canCancel,
+		RouterTask:      s.routerTask,
 		LastError:       s.lastError,
 		StockRoot:       s.stockRoot,
+		RouterLayout:    s.routerLayout,
+		StockFirmware:   s.stockFirmware,
+		StockFirmwareOK: s.stockFirmwareVerified,
+		SuccessReport:   s.successReport,
+		SeenReport:      s.seenReport,
 		BackupDir:       s.backupDir,
 		Initramfs:       s.initramfs,
 		Sysupgrade:      s.sysupgrade,
@@ -456,7 +484,23 @@ func (s *AppState) startTaskLocked(name string, canCancel bool) (context.Context
 	s.cancelFn = cancel
 	s.progress = nil
 	s.lastError = ""
+	s.routerTask = ""
 	return ctx, nil
+}
+
+// Values for StateSnapshot.RouterTask.
+const (
+	RouterTaskStage1Flash  = "stage1_flash"
+	RouterTaskStage1Reboot = "stage1_reboot"
+	RouterTaskStage2Flash  = "stage2_flash"
+)
+
+// markRouterTaskLocked tags the running task as one that writes to or reboots
+// the router, so the UI can keep the user from interrupting it; caller must hold s.mu.
+func (s *AppState) markRouterTaskLocked(kind string) {
+	if s.busy {
+		s.routerTask = kind
+	}
 }
 
 func (s *AppState) finishTask(err error) {
@@ -469,6 +513,7 @@ func (s *AppState) finishTask(err error) {
 	s.canCancel = false
 	s.cancelFn = nil
 	s.progress = nil
+	s.routerTask = ""
 	if err != nil {
 		s.lastError = err.Error()
 	}

@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/synistr/zte-openwrt-flasher/flasher/internal/device"
 	"github.com/synistr/zte-openwrt-flasher/flasher/internal/fit"
 	"github.com/synistr/zte-openwrt-flasher/flasher/internal/images"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/report"
 	"github.com/synistr/zte-openwrt-flasher/flasher/internal/stage1"
 	"github.com/synistr/zte-openwrt-flasher/flasher/internal/stage2"
 	"github.com/synistr/zte-openwrt-flasher/flasher/internal/stockroot"
@@ -34,10 +36,13 @@ type SSHExecutorFactory func(cfg transport.SSHConfig) stage2.SSHExecutor
 
 // Server exposes the localhost-only Web UI and JSON/SSE API.
 type Server struct {
-	State                 *AppState
-	ImagesClient          *images.Client
-	SSHFactory            SSHExecutorFactory
-	StockFactory          func(cfg stockroot.Config) stockroot.Executor
+	State        *AppState
+	ImagesClient *images.Client
+	SSHFactory   SSHExecutorFactory
+	StockFactory func(cfg stockroot.Config) stockroot.Executor
+	// ReportURL receives anonymous success reports; empty disables them.
+	ReportURL             string
+	reportClient          *http.Client
 	postInstallRetryDelay time.Duration
 	probeTimeout          time.Duration
 	sessionToken          string
@@ -123,6 +128,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/state", s.handleGetState)
 	s.mux.HandleFunc("GET /api/events", s.handleSSE)
 	s.mux.HandleFunc("GET /api/network/detect-ip", s.handleDetectIP)
+	s.mux.HandleFunc("POST /api/network/probe", s.handleNetworkProbe)
 	s.mux.HandleFunc("POST /api/task/cancel", s.handleCancelTask)
 
 	// Step 1: Images & Offline Verification
@@ -162,6 +168,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/postinstall/verify", s.handlePostInstallVerify)
 	s.mux.HandleFunc("POST /api/postinstall/install-irq-tuning", s.handleInstallIRQTuning)
 	s.mux.HandleFunc("POST /api/postinstall/install-watchcat-helper", s.handleInstallWatchcatHelper)
+	s.mux.HandleFunc("POST /api/report/success", s.handleSuccessReport)
+	s.mux.HandleFunc("POST /api/report/seen", s.handleSeenReport)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -220,6 +228,7 @@ func (s *Server) handleGetState(w http.ResponseWriter, r *http.Request) {
 		"default_packages":      images.DefaultPackages(),
 		"firmware_selector_url": images.FirmwareSelectorURL,
 		"target_version":        images.TargetOpenWrtVersion,
+		"report_service":        s.ReportURL != "",
 		"device_profiles":       device.Profiles(),
 	})
 }
@@ -273,6 +282,54 @@ func (s *Server) handleDetectIP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"local_ip": ip, "target": target})
+}
+
+type networkProbeReq struct {
+	Host string `json:"host"`
+	Port int    `json:"port"`
+}
+
+// probeDialTimeout bounds one reachability check from the Web UI.
+const probeDialTimeout = 1500 * time.Millisecond
+
+// handleNetworkProbe reports whether a router on the local network accepts a TCP
+// connection (SSH by default). It sends no data and only allows private,
+// link-local, or loopback addresses, so it cannot be used to scan the internet.
+func (s *Server) handleNetworkProbe(w http.ResponseWriter, r *http.Request) {
+	var req networkProbeReq
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	en := reqIsEnglish(r)
+	ip := net.ParseIP(strings.TrimSpace(req.Host))
+	if ip == nil || !(ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast()) {
+		writeJSONError(w, http.StatusBadRequest, tr(en,
+			"Router-Adresse muss eine private IP-Adresse sein",
+			"router address must be a private IP address"))
+		return
+	}
+	port := req.Port
+	if port == 0 {
+		port = 22
+	}
+	if port < 1 || port > 65535 {
+		writeJSONError(w, http.StatusBadRequest, tr(en, "ungültiger Port", "invalid port"))
+		return
+	}
+	resp := map[string]any{"host": ip.String(), "port": port, "reachable": false}
+	if local, err := transport.LocalIPForTarget(ip.String()); err == nil {
+		resp["local_ip"] = local
+	}
+	start := time.Now()
+	dialer := net.Dialer{Timeout: probeDialTimeout}
+	conn, err := dialer.DialContext(r.Context(), "tcp", net.JoinHostPort(ip.String(), strconv.Itoa(port)))
+	if err == nil {
+		_ = conn.Close()
+		resp["reachable"] = true
+		resp["latency_ms"] = time.Since(start).Milliseconds()
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request) {
@@ -680,6 +737,10 @@ func (s *Server) checkRouter(ctx context.Context, client stockroot.Executor) (*s
 func (s *Server) recordStockRoot(rep *stockroot.ProbeReport) {
 	s.State.mu.Lock()
 	s.State.stockRoot = rep
+	if rep != nil && rep.Firmware != "" {
+		s.State.stockFirmware, s.State.stockFirmwareVerified = rep.Firmware, rep.VerifiedFirmware
+		_ = s.State.savePersistedLocked()
+	}
 	s.State.mu.Unlock()
 	s.State.broadcastState()
 }
@@ -713,12 +774,29 @@ func (s *Server) handleStockProbe(w http.ResponseWriter, r *http.Request) {
 		if pErr != nil {
 			s.State.mu.Lock()
 			s.State.stockRoot = nil
+			s.State.routerLayout = nil
 			s.State.mu.Unlock()
 			s.State.Log("error", "stockroot", tr(en, "Router-Prüfung fehlgeschlagen: ", "Router check failed: ")+pErr.Error())
 			s.State.finishTask(pErr)
 			return
 		}
+		layout := backup.ReadRouterLayout(ctx, client)
+		if layout.Match && rep.DeviceID == "" {
+			rep.DeviceID = layout.DeviceID
+		}
+		s.State.mu.Lock()
+		s.State.routerLayout = layout
+		// A seen report belongs to one firmware and verdict; forget it for another router.
+		verdict := report.VerdictUnsupported
+		if layout.Match {
+			verdict = report.VerdictUntested
+		}
+		if report.Firmware(rep.Firmware)+"|"+verdict != s.State.seenFor {
+			s.State.seenReport, s.State.seenFor = nil, ""
+		}
+		s.State.mu.Unlock()
 		s.recordStockRoot(rep)
+		s.logRouterLayout(en, layout)
 		if rep.VerifiedFirmware {
 			s.State.Log("ok", "stockroot", fmt.Sprintf(tr(en,
 				"%s bestätigt, Root-Zugriff aktiv: %s",
@@ -734,6 +812,29 @@ func (s *Server) handleStockProbe(w http.ResponseWriter, r *http.Request) {
 		s.State.finishTask(nil)
 	}()
 	writeJSON(w, http.StatusAccepted, map[string]any{"started": true})
+}
+
+// RouterLayout and LayoutDiff describe the stock router's flash layout.
+type (
+	RouterLayout = backup.RouterLayout
+	LayoutDiff   = backup.LayoutDiff
+)
+
+func (s *Server) logRouterLayout(en bool, layout *RouterLayout) {
+	switch {
+	case layout.Match:
+		s.State.Log("ok", "stockroot", fmt.Sprintf(tr(en,
+			"Flash-Aufteilung passt exakt zum Profil %s",
+			"Flash layout matches the %s profile exactly",
+		), layout.DeviceID))
+	case layout.Checked:
+		s.State.Log("warn", "stockroot", fmt.Sprintf(tr(en,
+			"Flash-Aufteilung passt zu keinem unterstützten Profil (am nächsten: %s, %d Abweichungen). Es wird nichts geschrieben; ein Support-Bericht hilft, den Router aufzunehmen.",
+			"Flash layout matches no supported profile (closest: %s, %d differences). Nothing will be written; a support report helps add this router.",
+		), layout.Closest, len(layout.Diffs)))
+	default:
+		s.State.Log("warn", "stockroot", tr(en, "Flash-Aufteilung nicht lesbar: ", "Could not read the flash layout: ")+layout.Error)
+	}
 }
 
 func (s *Server) recordSupportReport(rep *support.Report) {
@@ -1240,6 +1341,9 @@ func (s *Server) beginStage1(en bool, mode, selected, imageSHA256, sysupgradeSHA
 	}
 	// Only the automatic execution path has a separate read-only probe.
 	ctx, err := st.startTaskLocked("Stage 1 "+mode+" via "+via, mode == stage1.ModePreflight || via == "chkSvr")
+	if err == nil && mode != stage1.ModePreflight {
+		st.markRouterTaskLocked(RouterTaskStage1Flash)
+	}
 	return image, ctx, st.stage1Attempt, err
 }
 
@@ -1434,6 +1538,9 @@ func (s *Server) beginStage1Reboot(w http.ResponseWriter, en bool) *fit.Initramf
 	}
 	image := st.initramfs
 	_, err := st.startTaskLocked(tr(en, "Neustart nach Stage 1", "Reboot after Stage 1"), false)
+	if err == nil {
+		st.markRouterTaskLocked(RouterTaskStage1Reboot)
+	}
 	st.mu.Unlock()
 	if err != nil {
 		writeJSONError(w, http.StatusConflict, err.Error())
@@ -1858,6 +1965,7 @@ func (s *Server) handleStage2Flash(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, err := s.State.startTaskLocked(tr(en, "Stage 2 permanenter Flash", "Stage 2 permanent install"), false)
 	if err == nil {
+		s.State.markRouterTaskLocked(RouterTaskStage2Flash)
 		s.State.stage2Inspect = nil
 		s.State.stage2Result = nil
 		s.State.postInstall = nil

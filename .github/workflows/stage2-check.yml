@@ -30,7 +30,9 @@ jobs:
           set -euo pipefail
           go vet ./internal/fit ./internal/backup ./internal/stage2
           go test -race -count=1 ./internal/fit ./internal/backup ./internal/stage2
-          node --check internal/webui/static/app.js
+          for module in internal/webui/static/js/*.mjs; do
+            node --check "$module"
+          done
       - name: Compile OpenWrt Stage 2 packages for all six targets
         env:
           CGO_ENABLED: "0"

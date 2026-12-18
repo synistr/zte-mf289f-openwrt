@@ -58,8 +58,12 @@ jobs:
           done
           cmp scripts/router_stage1_initramfs.sh flasher/internal/stage1/router_stage1_initramfs.sh
           python3 -B -c "import ast; [ast.parse(open(p).read(), p) for p in ['scripts/verify_sysupgrade.py', 'scripts/mf289f_root.py']]"
-          node --check flasher/internal/webui/static/app.js
-          node --test flasher/internal/webui/app.test.cjs
+          for module in flasher/internal/webui/static/js/*.mjs; do
+            node --check "$module"
+          done
+          node --test flasher/internal/webui/ui.test.mjs
+          node --check relay/worker.js
+          node --test relay/worker.test.mjs
 
       - name: Cross-compile static binaries (Linux, macOS, Windows)
         working-directory: flasher

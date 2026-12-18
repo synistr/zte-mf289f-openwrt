@@ -1,0 +1,15 @@
+# Cloudflare Worker that turns anonymous ZTE2WRT success reports into GitHub
+# issue comments. Setup steps are at the top of worker.js.
+name = "zte2wrt-reports"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+workers_dev = true
+
+[vars]
+REPO = "synistr/zte-openwrt-flasher"
+
+# At most 5 reports per minute and client; counters are not stored.
+[[ratelimits]]
+name = "RATE_LIMITER"
+namespace_id = "2026"
+simple = { limit = 5, period = 60 }
