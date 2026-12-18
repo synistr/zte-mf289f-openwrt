@@ -96,7 +96,7 @@ Verwendung:
 
 Optionen (Web-UI):
   --addr string       Localhost-Adresse (Standard: %s; nur Loopback erlaubt)
-  --workdir string    Workspace-Ordner für Images, Backups & Logs (Standard: ./mf289f-workspace)
+  --workdir string    Workspace-Ordner für Images, Backups & Logs (Standard: ./zte2wrt-workspace)
   --no-browser        Browser nicht automatisch öffnen
   --report-url string Dienst für anonyme Berichte (leer schaltet sie ab, auch für wizard)
 
@@ -131,7 +131,7 @@ Usage:
 
 Web UI options:
   --addr string       Loopback bind address (default: %s; loopback only)
-  --workdir string    Workspace directory for images, backups, and logs (default: ./mf289f-workspace)
+  --workdir string    Workspace directory for images, backups, and logs (default: ./zte2wrt-workspace)
   --no-browser        Do not automatically open the browser
   --report-url string Service for anonymous reports (empty turns them off, also for wizard)
 
@@ -913,6 +913,18 @@ func validateLoopbackAddr(addr string) error {
 	return nil
 }
 
+// defaultWorkDir is ./zte2wrt-workspace. A workspace from a release before the
+// rename (./mf289f-workspace) stays in use, so its backups and progress are found.
+func defaultWorkDir() string {
+	const current, legacy = "./zte2wrt-workspace", "./mf289f-workspace"
+	if _, err := os.Stat(current); err != nil {
+		if fi, err := os.Stat(legacy); err == nil && fi.IsDir() {
+			return legacy
+		}
+	}
+	return current
+}
+
 func cmdServe(args []string, stdout, stderr io.Writer) int {
 	lang := detectSystemLang()
 	fs := flag.NewFlagSet("zte2wrt", flag.ContinueOnError)
@@ -920,7 +932,7 @@ func cmdServe(args []string, stdout, stderr io.Writer) int {
 	fs.Usage = func() { printUsage(stderr) }
 
 	addr := fs.String("addr", defaultAddr, "Localhost bind address")
-	workDir := fs.String("workdir", "./mf289f-workspace", "Workspace directory for images, backups, and logs")
+	workDir := fs.String("workdir", defaultWorkDir(), "Workspace directory for images, backups, and logs")
 	noBrowser := fs.Bool("no-browser", false, "Do not automatically open the browser")
 	reportURL := fs.String("report-url", report.DefaultURL, "Service for anonymous reports (empty turns them off)")
 
