@@ -293,6 +293,10 @@ p { max-width: 46em; }
 .advanced summary b { font-weight: 600; font-size: 13.5px; }
 .advanced summary span { color: var(--ink-2); font-size: 12.5px; }
 .advanced details[open] summary { margin-bottom: 10px; }
+.advanced details.more { border-top: 0; padding: 2px 0 8px; }
+.advanced details.more summary b { font-weight: 500; font-size: 13px; color: var(--ink-2); }
+.advanced details.more summary b::after { content: " ›"; }
+.advanced details.more[open] summary b::after { content: " ⌄"; }
 .advanced .field input { font-size: 13.5px; height: 32px; }
 .advanced .btn { height: 32px; font-size: 13px; padding: 0 12px; }
 .workspace { word-break: break-all; margin: 8px 0 0; }

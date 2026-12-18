@@ -1094,6 +1094,8 @@ export function createApp(env) {
     hide($("s1StockFields"), m === "ssh");
     hide($("s1SSHFields"), m !== "ssh");
     if (m === "ssh") setManual(true);
+    // Keep a chosen fallback visible.
+    if (m !== "auto") $("ownShell").open = true;
     render();
   }
 

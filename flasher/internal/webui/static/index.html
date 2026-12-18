@@ -202,9 +202,12 @@
         </details>
         <details>
           <summary><b data-i18n="ui.d.conn"></b><span data-i18n="ui.d.connSub"></span></summary>
-          <span class="seg" role="tablist"><button type="button" id="s1MethodAuto" data-i18n="ui.d.method.auto">Automatic</button><button type="button" id="s1MethodRelay" data-i18n="ui.d.method.relay">Shell command</button><button type="button" id="s1MethodSSH" data-i18n="ui.d.method.ssh">SSH</button></span>
           <label class="tickrow"><input type="checkbox" id="manualModelChk" /><span><b data-i18n="ui.router.manual"></b><span data-i18n="ui.router.manualLead"></span></span></label>
           <div class="field hidden" id="manualModel"><label for="deviceProfileSelect" data-i18n="ui.router.model">Model</label><select id="deviceProfileSelect"></select></div>
+          <details class="more" id="ownShell">
+            <summary><b data-i18n="ui.d.ownShell"></b><span data-i18n="ui.d.ownShellSub"></span></summary>
+            <span class="seg" role="tablist"><button type="button" id="s1MethodAuto" data-i18n="ui.d.method.auto">Automatic</button><button type="button" id="s1MethodRelay" data-i18n="ui.d.method.relay">Shell command</button><button type="button" id="s1MethodSSH" data-i18n="ui.d.method.ssh">SSH</button></span>
+          </details>
           <div id="s1StockFields">
             <div class="field"><label for="s1RouterIP" data-i18n="ui.d.routerIP"></label><input id="s1RouterIP" type="text" value="192.168.0.1" spellcheck="false" /></div>
             <div class="field"><label for="s1LocalIP" data-i18n="ui.d.localIP"></label><span class="input-row"><input id="s1LocalIP" type="text" spellcheck="false" /><button type="button" class="btn ghost" id="btnDetectS1IP" data-i18n="ui.d.detect">Detect</button></span></div>
