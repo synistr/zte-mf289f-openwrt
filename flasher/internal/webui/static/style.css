@@ -326,7 +326,7 @@ code {
 .field-group { margin: 10px 0; }
 .field-group label, .field label { font-size: 12px; color: var(--muted); font-weight: 600; }
 
-input[type="text"], input[type="password"], input[type="number"], input[type="file"] {
+input[type="text"], input[type="password"], input[type="number"], input[type="file"], select {
   width: 100%;
   background: #0d1218;
   color: var(--text);
@@ -334,11 +334,13 @@ input[type="text"], input[type="password"], input[type="number"], input[type="fi
   border-radius: 7px;
   padding: 8px 10px;
   font-size: 13px;
+  color-scheme: dark;
 }
-input:focus { outline: none; border-color: var(--primary); }
+input:focus, select:focus { outline: none; border-color: var(--primary); }
 
 .inline-form { display: flex; gap: 8px; align-items: center; }
 .inline-form input { flex: 1; }
+.inline-form select { flex: 0 0 auto; width: auto; min-width: 150px; }
 
 .file-picker {
   flex: 1;
@@ -455,6 +457,7 @@ input:focus { outline: none; border-color: var(--primary); }
 
 .version-bar { padding: 12px 18px; }
 .version-label { font-weight: 600; white-space: nowrap; }
+.version-bar select { margin-right: 10px; }
 
 .tech-details {
   margin-top: 10px;
