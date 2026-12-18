@@ -85,7 +85,7 @@ type wizardApp struct {
 	lastInstall               *stage2.SysupgradeRunResult
 	usedBuildrootWiFi         bool
 	untestedFirmwareConfirmed bool
-	seenOffered               bool
+	seenAsked                 bool
 }
 
 func parseWizardStartStep(raw string) (int, error) {
@@ -377,18 +377,18 @@ func (w *wizardApp) probeStock(ctx context.Context) error {
 	return nil
 }
 
-// offerSeenReport asks once whether to send the firmware name and partition
-// table of a router with untested firmware or an unknown flash layout. A
-// failure here never stops the run.
+// offerSeenReport asks once per run whether to send the firmware name and
+// partition table of a router with untested firmware or an unknown flash
+// layout; Enter sends it. A failure here never stops the run.
 func (w *wizardApp) offerSeenReport(ctx context.Context, client transport.Runner, rep *stockroot.ProbeReport) {
-	if w.opts.reportURL == "" || w.seenOffered || w.hooks.readLayout == nil {
+	if w.opts.reportURL == "" || w.seenAsked || w.hooks.readLayout == nil {
 		return
 	}
 	payload, err := report.NewSeen(w.hooks.readLayout(ctx, client), rep.Firmware, rep.VerifiedFirmware, webui.AppVersion)
 	if err != nil {
 		return
 	}
-	w.seenOffered = true
+	w.seenAsked = true
 	if payload.Verdict == report.VerdictUnsupported {
 		fmt.Fprintln(w.stdout, w.tr(
 			"\nDie Flash-Aufteilung dieses Routers passt zu keinem unterstützten Profil.",
@@ -398,8 +398,8 @@ func (w *wizardApp) offerSeenReport(ctx context.Context, client transport.Runner
 		fmt.Fprintf(w.stdout, w.tr("\n%s ist für den %s noch nicht getestet.\n", "\n%s hasn't been tested on the %s yet.\n"), rep.Firmware, payload.Model)
 	}
 	fmt.Fprintln(w.stdout, w.tr(
-		"Anonym, damit die Unterstützung ergänzt werden kann. MAC-Adresse, IMEI, Seriennummer und Passwörter werden nicht gesendet.",
-		"Anonymous, so support can be added. No MAC address, IMEI, serial number or password is sent.",
+		"Anonym, damit die Unterstützung ergänzt werden kann. Keine MAC-Adresse, IMEI, Seriennummer oder Passwörter.",
+		"Anonymous, so support can be added. No MAC address, IMEI, serial number or password.",
 	))
 	send, err := w.confirmDefaultYes(w.tr("Firmware-Namen und Partitionstabelle senden?", "Send firmware name and partition table?"))
 	if err != nil || !send {

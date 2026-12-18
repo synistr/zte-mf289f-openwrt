@@ -1002,7 +1002,8 @@ func cmdServe(args []string, stdout, stderr io.Writer) int {
 	}
 
 	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	// SIGHUP: the terminal window was closed.
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 
 	select {
 	case sig := <-sigCh:
@@ -1012,6 +1013,14 @@ func cmdServe(args []string, stdout, stderr io.Writer) int {
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = httpSrv.Shutdown(shutCtx)
+		// A report the user left ticked goes out now; keep this short.
+		reportCtx, cancelReport := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancelReport()
+		if url := srvHandler.SendPendingReports(reportCtx, lang == "en"); url != "" {
+			fmt.Fprintf(stdout, trLang(lang,
+				"Firmware-Name und Partitionstabelle anonym gesendet: %s\n",
+				"Firmware name and partition table sent anonymously: %s\n"), url)
+		}
 		return 0
 	case err := <-errCh:
 		if err != nil {

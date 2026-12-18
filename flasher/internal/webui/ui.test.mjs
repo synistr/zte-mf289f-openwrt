@@ -54,7 +54,7 @@ const PARTS = [
 const FIRMWARE = { mf289f: "CR_VDFDEMF289FV1.0.0B08", mf286d: "Nordic_MF286D_B14" };
 const PROFILES = ["mf289f", "mf286d"].map((id) => ({ id, model: `ZTE ${id.toUpperCase()}`, stock_firmware: FIRMWARE[id], partitions: PARTS, art_mtd: 9, rootfs_mtd: 17 }));
 
-async function start(state, { responses = {}, timers = null } = {}) {
+async function start(state, { responses = {}, timers = null, storage = null } = {}) {
   const els = new Map();
   const $ = (id) => {
     if (!els.has(id)) els.set(id, fakeElement(id));
@@ -66,19 +66,22 @@ async function start(state, { responses = {}, timers = null } = {}) {
   $("wifiWPA2Key").type = "password";
   const requests = [];
   const probes = [];
+  const listeners = {};
+  const keepalive = [];
   const events = new EventTarget();
   const app = createApp({
     document: {
       documentElement: fakeElement("html"), getElementById: $, querySelector: () => null, querySelectorAll: () => [],
       createElement: () => fakeElement(), addEventListener() {}, visibilityState: "visible",
     },
-    window: { location: { search: "?lang=en" } },
-    localStorage: null,
+    window: { location: { search: "?lang=en" }, addEventListener: (type, fn) => { listeners[type] = fn; } },
+    localStorage: storage,
     navigator: { languages: ["en"], clipboard: { writeText: async () => {} } },
     fetch: async (url, opts) => {
       if (opts?.method === "POST") {
         const body = opts.body instanceof FormData ? opts.body : JSON.parse(opts.body);
         (url === "/api/network/probe" ? probes : requests).push([url, body]);
+        if (opts.keepalive) keepalive.push(url);
       }
       const r = typeof responses[url] === "function" ? responses[url]() : responses[url];
       return { ok: true, json: async () => r ?? { device_profiles: PROFILES, partitions: PARTS, state } };
@@ -94,7 +97,7 @@ async function start(state, { responses = {}, timers = null } = {}) {
   const click = (id) => $(id).dispatchEvent(new Event("click"));
   const change = (id) => $(id).dispatchEvent(new Event("change"));
   const hidden = (id) => $(id).classList.contains("hidden");
-  return { $, app, requests, probes, push, click, change, hidden };
+  return { $, app, requests, probes, push, click, change, hidden, listeners, keepalive };
 }
 
 // ---------- helpers ----------
@@ -395,55 +398,73 @@ test("a verified install sends one success report when opted in, else offers Git
   assert.match(b.$("doneGithubLink").href, /template=compatibility_report\.yml&title=.*Works.*&report=.*it%20worked/);
 });
 
-test("an unknown router sends its layout once after a short delay, unless unticked", async () => {
+test("a ticked layout report goes out when the user leaves the step or closes the page", async () => {
   const unknown = {
     gates: {},
     stock_root: { firmware: "BD_MF287PROV1.0.0B04", root: true },
     router_layout: { checked: true, match: false, closest: "mf289f", diffs: [{ mtd: "mtd12", expected_name: "cfg-param", expected_size: 1, found_name: "cfg-param", found_size: 2 }], partitions: [{ mtd: "mtd0", name: "0:SBL1", size: 262144, erasesize: 65536 }] },
   };
-  const withService = { "/api/state": { device_profiles: PROFILES, partitions: PARTS, state: unknown, report_service: true } };
-  const seenSent = (env) => env.requests.filter(([u]) => u === "/api/report/seen").length;
-  const fire = (timers) => timers.filter((x) => x.live && x.ms === 8000).forEach((x) => { x.live = false; x.fn(); });
+  const service = (state) => ({ "/api/state": { device_profiles: PROFILES, partitions: PARTS, state, report_service: true } });
+  const seen = (env, action) => env.requests.filter(([u, b]) => u === "/api/report/seen" && b.action === action).length;
 
-  const timers = [];
-  const a = await start(unknown, { responses: withService, timers });
+  // Ticked: the server holds it, nothing is sent until the user leaves.
+  const a = await start(unknown, { responses: service(unknown) });
   await flush();
   assert.equal(a.hidden("seenRow"), false);
-  assert.equal(seenSent(a), 0, "nothing goes out before the delay");
-  fire(timers);
+  assert.equal(a.$("seenChk").checked, true);
+  assert.equal(seen(a, "arm"), 1);
+  assert.equal(seen(a, "send"), 0, "nothing sent while the user is still here");
+  a.click("btnSupportReport");
   await flush();
-  assert.equal(seenSent(a), 1);
+  assert.equal(seen(a, "send"), 1, "opening a GitHub report sends it");
   a.push({ ...unknown, seen_report: { issue_url: "https://github.com/x/y/issues/8" } });
   assert.match(a.$("seenSub").innerHTML, /Sent\..*issues\/8/);
   assert.equal(a.$("seenChk").disabled, true);
-  fire(timers);
-  a.click("btnSupportReport");
+  a.listeners.pagehide();
   await flush();
-  assert.equal(seenSent(a), 1, "sent once only");
+  assert.equal(seen(a, "send"), 1, "sent once only");
 
-  const later = [];
-  const b = await start(unknown, { responses: withService, timers: later });
+  // Closing the page sends it, with keepalive.
+  const b = await start(unknown, { responses: service(unknown) });
   await flush();
-  b.$("seenChk").checked = false;
-  b.change("seenChk");
-  fire(later);
-  b.click("btnSupportReport");
+  b.listeners.pagehide();
   await flush();
-  assert.equal(seenSent(b), 0, "unticked: never sent");
+  assert.equal(seen(b, "send"), 1);
+  assert.deepEqual(b.keepalive, ["/api/report/seen"]);
 
-  const c = await start(unknown, { responses: withService, timers: [] });
+  // Unticked: the server forgets it and nothing goes out; the setting is shared.
+  const c = await start(unknown, { responses: service(unknown) });
   await flush();
+  c.$("seenChk").checked = false;
+  c.change("seenChk");
+  await flush();
+  assert.equal(seen(c, "disarm"), 1);
+  assert.equal(c.$("shareResultChk").checked, false, "one setting for all reports");
   c.click("btnSupportReport");
+  c.listeners.pagehide();
   await flush();
-  assert.equal(seenSent(c), 1, "a GitHub report sends it at once");
+  assert.equal(seen(c, "send"), 0, "unticked: never sent");
+
+  // Untested firmware: Continue is the way out of this step.
+  const untested = { ...unknown, stock_root: { ...unknown.stock_root, firmware: "BD_MF286DV1.0.0B21" }, router_layout: { ...layoutOK("mf286d"), partitions: unknown.router_layout.partitions } };
+  const d = await start(untested, { responses: service(untested) });
+  await flush();
+  d.$("ackUntested").checked = true;
+  d.change("ackUntested");
+  d.click("btnNext");
+  await flush();
+  assert.equal(seen(d, "send"), 1);
 
   const testedState = { gates: {}, stock_root: tested, router_layout: { ...layoutOK(), partitions: unknown.router_layout.partitions } };
-  const d = await start(testedState, { responses: { "/api/state": { ...withService["/api/state"], state: testedState } }, timers: [] });
+  const e = await start(testedState, { responses: service(testedState) });
   await flush();
-  assert.equal(d.hidden("seenRow"), true, "nothing to send for a tested router");
-  const e = await start(unknown, { timers: [] });
+  assert.equal(e.hidden("seenRow"), true, "nothing to send for a tested router");
+  const f = await start(unknown);
   await flush();
-  assert.equal(e.hidden("seenRow"), true, "no service, no tick box");
+  f.listeners.pagehide();
+  await flush();
+  assert.equal(f.hidden("seenRow"), true, "no service, no tick box");
+  assert.equal(f.requests.filter(([u]) => u === "/api/report/seen").length, 0);
 });
 
 test("a failed step offers a prefilled GitHub issue without paths from this PC", async () => {
