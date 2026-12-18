@@ -792,7 +792,7 @@ func (s *Server) handleStockProbe(w http.ResponseWriter, r *http.Request) {
 			verdict = report.VerdictUntested
 		}
 		if report.Firmware(rep.Firmware)+"|"+verdict != s.State.seenFor {
-			s.State.seenReport, s.State.seenFor = nil, ""
+			s.State.seenReport, s.State.seenFor, s.State.seenArmed = nil, "", ""
 		}
 		s.State.mu.Unlock()
 		s.recordStockRoot(rep)

@@ -56,8 +56,8 @@ export function createApp(env) {
   let renderedDefaults = null;
   // Reports
   let reportService = false;
-  let seenTimer = 0;
   let seenTried = "";
+  let seenArmed = "";
   let shareTried = false;
   const issueBodies = new Map();
   // Guided run
@@ -337,26 +337,36 @@ export function createApp(env) {
     render();
   }
 
-  // Early "seen" report for untested firmware or an unknown flash layout: sent
-  // a few seconds after the result shows unless unticked, or at once when the
-  // user moves on or opens a GitHub report.
-  const SEEN_DELAY_MS = 8000;
+  // Anonymous reports share one setting: the router-screen tick and the Wi-Fi tick.
+  function setReports(on) {
+    writePref("zte2wrt_share", on ? "1" : "0");
+    $("shareResultChk").checked = on;
+    $("seenChk").checked = on;
+  }
+
+  // Early "seen" report for untested firmware or an unknown flash layout. While
+  // the box stays ticked the server holds it ("armed"); it goes out when the
+  // user leaves this step, closes the page, or quits ZTE2WRT.
   const seenKey = () => `zte2wrt_seen:${raw?.stock_root?.firmware || ""}:${routerVerdict(raw).state}`;
   const seenEligible = (v) => reportService && ["untested", "unsupported"].includes(v.state) && (raw.router_layout?.partitions || []).length > 0;
+  const seenSentBefore = () => Boolean(raw?.seen_report?.issue_url) || readPref(seenKey(), ["1"], "") === "1";
 
-  async function sendSeen() {
-    clearTimer(seenTimer);
-    seenTimer = 0;
+  function postSeen(action, keepalive = false) {
+    return fetchFn("/api/report/seen", {
+      method: "POST",
+      keepalive,
+      headers: { "Content-Type": "application/json", "X-Session-Token": token, "X-UI-Lang": lang },
+      body: JSON.stringify({ action }),
+    });
+  }
+
+  // Sends now if the box is ticked; used when the user leaves this step.
+  async function flushSeen(keepalive = false) {
     const key = seenKey();
-    if (!seenEligible(routerVerdict(raw)) || !$("seenChk").checked || seenTried === key || readPref(key, ["1"], "") === "1") return;
+    if (!raw || !seenEligible(routerVerdict(raw)) || !$("seenChk").checked || seenSentBefore() || seenTried === key) return;
     seenTried = key;
-    render();
     try {
-      const r = await fetchFn("/api/report/seen", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Session-Token": token, "X-UI-Lang": lang },
-        body: "{}",
-      });
+      const r = await postSeen("send", keepalive);
       if (r.ok) writePref(key, "1");
     } catch {}
     render();
@@ -365,14 +375,10 @@ export function createApp(env) {
   function renderSeen(v) {
     const show = seenEligible(v);
     hide($("seenRow"), !show);
-    if (!show) {
-      clearTimer(seenTimer);
-      seenTimer = 0;
-      return;
-    }
+    if (!show) return;
     const key = seenKey();
     const sr = raw.seen_report;
-    const sent = Boolean(sr?.issue_url) || readPref(key, ["1"], "") === "1";
+    const sent = seenSentBefore();
     const sending = seenTried === key && !sent && !sr?.error;
     $("seenChk").disabled = sent || sending;
     if (sent) {
@@ -380,11 +386,11 @@ export function createApp(env) {
     } else {
       setText("seenSub", sending ? t("ui.seen.sending") : sr?.error && seenTried === key ? t("ui.seen.failed") : t("ui.seen.sub"));
     }
-    const waiting = $("seenChk").checked && !sent && seenTried !== key;
-    if (waiting && !seenTimer) seenTimer = setTimer(sendSeen, SEEN_DELAY_MS);
-    if (!waiting && seenTimer) {
-      clearTimer(seenTimer);
-      seenTimer = 0;
+    // Tell the server whether to send it on exit.
+    const want = !sent && !sending && $("seenChk").checked ? key : "";
+    if (want !== seenArmed) {
+      seenArmed = want;
+      postSeen(want ? "arm" : "disarm").catch(() => {});
     }
   }
 
@@ -1095,20 +1101,22 @@ export function createApp(env) {
     on("btnNext", "click", () => {
       if ($("btnNext").disabled) return;
       if (screen === "wifi") return startRun(true);
-      if (screen === "router") sendSeen();
+      if (screen === "router") flushSeen();
       showScreen(SETUP[SETUP.indexOf(screen) + 1]);
     });
     on("btnBack", "click", () => showScreen(SETUP[Math.max(0, SETUP.indexOf(screen) - 1)]));
     on("btnNoWifi", "click", () => startRun(false));
     on("btnStockProbe", "click", runStockProbe);
-    on("btnSupportReport", "click", async () => { sendSeen(); await ensureLocalIP(); fire("/api/stock/support-report", stockConn()); });
-    on("seenChk", "change", () => { writePref("zte2wrt_share_seen", $("seenChk").checked ? "1" : "0"); render(); });
+    on("btnSupportReport", "click", async () => { flushSeen(); await ensureLocalIP(); fire("/api/stock/support-report", stockConn()); });
+    on("seenChk", "change", () => { setReports($("seenChk").checked); render(); });
+    // Closing the page counts as leaving this step.
+    win.addEventListener?.("pagehide", () => flushSeen(true));
     on("btnSupportReport2", "click", async () => { await ensureLocalIP(); fire("/api/stock/support-report", stockConn()); });
     on("copySupport", "click", () => copyText($("supportReportText").textContent));
     for (const id of ["supportReportIssueLink", "stopReportLink", "doneGithubLink"]) {
       on(id, "click", () => { if ($(id).dataset.copy === "1") copyText(issueBodies.get(id) || "", "ui.report.copied"); });
     }
-    on("shareResultChk", "change", () => writePref("zte2wrt_share", $("shareResultChk").checked ? "1" : "0"));
+    on("shareResultChk", "change", () => { setReports($("shareResultChk").checked); render(); });
     on("btnSendSuccess", "click", () => { $("btnSendSuccess").disabled = true; sendSuccess(); });
     on("ackUntested", "change", render);
     on("btnManualModel", "click", () => { setManual($("manualModel").classList.contains("hidden")); render(); });
@@ -1242,7 +1250,7 @@ export function createApp(env) {
       reportService = Boolean(data.report_service);
       hide($("shareRow"), !reportService);
       $("shareResultChk").checked = readPref("zte2wrt_share", ["0", "1"], "1") === "1";
-      $("seenChk").checked = readPref("zte2wrt_share_seen", ["0", "1"], "1") === "1";
+      $("seenChk").checked = $("shareResultChk").checked;
       $("openwrtVersionInput").value = targetVersion;
       const s = data.state || {};
       const detected = routerVerdict(s).deviceId;

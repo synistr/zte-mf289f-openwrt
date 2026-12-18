@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	AppVersion  = "1.2.0"
+	AppVersion  = "1.2.1"
 	maxLogLines = 2000
 )
 
@@ -132,6 +132,8 @@ type AppState struct {
 	// firmware and verdict it was sent for.
 	seenReport     *SuccessReport
 	seenFor        string
+	seenArmed      string // key of a report to send when the user leaves or ZTE2WRT closes
+	seenSending    bool
 	initramfs      *fit.InitramfsReport
 	sysupgrade     *fit.SysupgradeReport
 	backupDir      string
