@@ -51,7 +51,8 @@ func (s *Server) handleSuccessReport(w http.ResponseWriter, r *http.Request) {
 
 type seenReq struct {
 	// Action is "arm" (send when the user leaves or ZTE2WRT closes), "disarm"
-	// (the box was unticked) or "send" (now). Empty means "send".
+	// (the box was unticked), "send" (now) or "preview" (show the payload,
+	// send nothing). Empty means "send".
 	Action string `json:"action"`
 }
 
@@ -76,6 +77,9 @@ func (s *Server) handleSeenReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch req.Action {
+	case "preview":
+		writeJSON(w, http.StatusOK, payload)
+		return
 	case "arm", "disarm":
 		s.State.mu.Lock()
 		s.State.seenArmed = ""

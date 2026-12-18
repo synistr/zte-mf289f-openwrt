@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/synistr/zte-openwrt-flasher/flasher/internal/backup"
@@ -159,6 +160,9 @@ func TestSeenReportArmedByTheUIGoesOutOnShutdown(t *testing.T) {
 	}
 	if rec := doAuthedJSON(t, srv, http.MethodPost, "/api/report/seen", map[string]any{"action": "send"}); rec.Code != http.StatusOK || sent != 1 {
 		t.Fatalf("resent after shutdown send: %d, %d", rec.Code, sent)
+	}
+	if rec := doAuthedJSON(t, srv, http.MethodPost, "/api/report/seen", map[string]any{"action": "preview"}); rec.Code != http.StatusOK || sent != 1 || !strings.Contains(rec.Body.String(), `"partitions"`) {
+		t.Fatalf("preview: %d, sent %d, %s", rec.Code, sent, rec.Body.String())
 	}
 	if rec := doAuthedJSON(t, srv, http.MethodPost, "/api/report/seen", map[string]any{"action": "later"}); rec.Code != http.StatusBadRequest {
 		t.Fatalf("unknown action: %d", rec.Code)

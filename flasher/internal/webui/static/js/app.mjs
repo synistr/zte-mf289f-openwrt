@@ -56,6 +56,7 @@ export function createApp(env) {
   let renderedDefaults = null;
   // Reports
   let reportService = false;
+  let reportHost = "";
   let seenTried = "";
   let seenArmed = "";
   let shareTried = false;
@@ -394,7 +395,9 @@ export function createApp(env) {
   function renderSeen(v) {
     const show = seenEligible(v);
     hide($("seenRow"), !show);
+    hide($("seenPeek"), !show);
     if (!show) return;
+    setText("seenPeekBtn", t($("seenPeekText").classList.contains("hidden") ? "ui.peek.show" : "ui.peek.hide"));
     setText("seenLabel", t(v.state === "noaccess" ? "ui.seen.labelNoAccess" : "ui.seen.label"));
     const key = seenKey();
     const sr = raw.seen_report;
@@ -412,6 +415,51 @@ export function createApp(env) {
       seenArmed = want;
       postSeen(want ? "arm" : "disarm").catch(() => {});
     }
+  }
+
+  // "See what's sent": the exact router-screen report from the server, and the
+  // success report's fields with what is known before the install.
+  const peekText = (payload) => `${t("ui.peek.where", { host: reportHost || "?" })}\n\n${JSON.stringify(payload, null, 2)}`;
+
+  function togglePeek(id) {
+    const open = $(`${id}Text`).classList.contains("hidden");
+    hide($(`${id}Text`), !open);
+    $(`${id}Btn`).setAttribute("aria-expanded", String(open));
+    setText(`${id}Btn`, t(open ? "ui.peek.hide" : "ui.peek.show"));
+    return open;
+  }
+
+  async function toggleSeenPeek() {
+    if (!togglePeek("seenPeek")) return;
+    setText("seenPeekText", "…");
+    try {
+      const r = await postSeen("preview");
+      const data = await r.json();
+      setText("seenPeekText", r.ok ? peekText(data) : data.error || "");
+    } catch {}
+  }
+
+  function sharePreview() {
+    const dev = selectedDevice();
+    const multi = $("wifiMultiCoreChk");
+    return {
+      kind: "works",
+      tool_version: st?.version || "",
+      device_id: dev,
+      model: modelName(dev),
+      firmware: stockFirmware(),
+      firmware_tested: Boolean(raw?.stock_root?.verified_firmware ?? raw?.stock_firmware_verified),
+      openwrt_release: selectedVersion(),
+      warnings: t("ui.peek.later"),
+      multicore_tuning: Boolean(multi.checked && !multi.disabled),
+    };
+  }
+
+  function renderSharePeek() {
+    hide($("sharePeek"), !reportService);
+    const open = !$("sharePeekText").classList.contains("hidden");
+    setText("sharePeekBtn", t(open ? "ui.peek.hide" : "ui.peek.show"));
+    if (open) setText("sharePeekText", peekText(sharePreview()));
   }
 
   // ---------- guided run ----------
@@ -498,6 +546,7 @@ export function createApp(env) {
     setText("appVersion", st.version ? t("version.label", { v: st.version }) : "");
     renderStepper();
     renderSetup();
+    renderSharePeek();
     renderRun();
     renderSupport();
     renderCritical();
@@ -1136,6 +1185,8 @@ export function createApp(env) {
     on("btnStockProbe", "click", runStockProbe);
     on("btnSupportReport", "click", async () => { flushSeen(); await ensureLocalIP(); fire("/api/stock/support-report", stockConn()); });
     on("seenChk", "change", () => { setReports($("seenChk").checked); render(); });
+    on("seenPeekBtn", "click", toggleSeenPeek);
+    on("sharePeekBtn", "click", () => { togglePeek("sharePeek"); renderSharePeek(); });
     // Closing the page counts as leaving this step.
     win.addEventListener?.("pagehide", () => flushSeen(true));
     on("btnSupportReport2", "click", async () => { await ensureLocalIP(); fire("/api/stock/support-report", stockConn()); });
@@ -1276,6 +1327,7 @@ export function createApp(env) {
       fillProfiles();
       if (data.target_version) targetVersion = data.target_version;
       reportService = Boolean(data.report_service);
+      reportHost = data.report_host || "";
       hide($("shareRow"), !reportService);
       $("shareResultChk").checked = readPref("zte2wrt_share", ["0", "1"], "1") === "1";
       $("seenChk").checked = $("shareResultChk").checked;

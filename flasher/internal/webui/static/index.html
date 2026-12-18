@@ -57,6 +57,7 @@
         </div>
         <div class="notice hidden" id="unknownBox"><h2 data-i18n="ui.v.unknownTitle"></h2><p data-i18n="ui.v.unknownBody"></p></div>
         <label class="tickrow hidden" id="seenRow"><input id="seenChk" type="checkbox" checked /><span><b id="seenLabel"></b><span id="seenSub"></span></span></label>
+        <div class="peek hidden" id="seenPeek"><button type="button" class="alt" id="seenPeekBtn" aria-expanded="false" data-i18n="ui.peek.show">See what’s sent</button><pre class="code hidden" id="seenPeekText"></pre></div>
         <div class="report hidden" id="supportReportCard">
           <p id="supportReportNote" data-i18n="ui.report.ready"></p>
           <div class="actions"><a class="btn" id="supportReportIssueLink" href="#" target="_blank" rel="noopener" data-i18n="ui.report.open">Open the GitHub form</a><button type="button" class="btn ghost" id="copySupport" data-i18n="ui.report.copy">Copy report</button></div>
@@ -97,6 +98,7 @@
         <div class="field narrow"><label for="wifiHostname" data-i18n="ui.wifi.hostname"></label><input id="wifiHostname" type="text" value="MF289F-OpenWrt" autocomplete="off" /></div>
         <label class="tickrow"><input id="wifiMultiCoreChk" type="checkbox" checked /><span><b data-i18n="ui.wifi.cores"></b><span id="wifiCoresSub"></span></span></label>
         <label class="tickrow hidden" id="shareRow"><input id="shareResultChk" type="checkbox" checked /><span><b data-i18n="ui.share.label"></b><span data-i18n="ui.share.sub"></span></span></label>
+        <div class="peek hidden" id="sharePeek"><button type="button" class="alt" id="sharePeekBtn" aria-expanded="false" data-i18n="ui.peek.show">See what’s sent</button><pre class="code hidden" id="sharePeekText"></pre></div>
         <div class="actions"><button type="button" class="textbtn" id="btnRenderDefaults" data-i18n="ui.wifi.script">Show the first-boot script</button></div>
         <div class="hidden" id="renderedDefaultsBox"></div>
       </section>
