@@ -501,6 +501,43 @@ test("a router without access offers one report and the firmware name and error"
   assert.equal(c.hidden("routerSupported"), true);
 });
 
+test("see what's sent shows the exact report, or the known fields before an install", async () => {
+  const unknown = {
+    gates: {},
+    stock_root: { firmware: "BD_MF287PROV1.0.0B04", root: true },
+    router_layout: { checked: true, match: false, closest: "mf289f", diffs: [], partitions: [{ mtd: "mtd0", name: "0:SBL1", size: 262144, erasesize: 65536 }] },
+  };
+  const payload = { kind: "seen", verdict: "unsupported", firmware: "BD_MF287PROV1.0.0B04", partitions: [{ mtd: "mtd0", name: "0:SBL1" }] };
+  const state = { device_profiles: PROFILES, partitions: PARTS, report_service: true, report_host: "relay.example" };
+  const a = await start(unknown, { responses: { "/api/state": { ...state, state: unknown }, "/api/report/seen": payload } });
+  await flush();
+  assert.equal(a.hidden("seenPeek"), false);
+  a.click("seenPeekBtn");
+  await flush();
+  assert.equal(a.requests.filter(([u, b]) => u === "/api/report/seen" && b.action === "preview").length, 1);
+  assert.equal(a.requests.filter(([u, b]) => u === "/api/report/seen" && b.action === "send").length, 0, "a preview sends nothing");
+  assert.match(a.$("seenPeekText").textContent, /relay\.example[\s\S]*"partitions"/);
+  assert.equal(a.$("seenPeekBtn").textContent, "Hide");
+  a.click("seenPeekBtn");
+  assert.equal(a.hidden("seenPeekText"), true);
+
+  const testedState = { gates: {}, stock_root: tested, router_layout: layoutOK() };
+  const b = await start(testedState, { responses: { "/api/state": { ...state, state: testedState } } });
+  await flush();
+  assert.equal(b.hidden("sharePeek"), false);
+  b.click("sharePeekBtn");
+  const text = b.$("sharePeekText").textContent;
+  assert.match(text, /"kind": "works"/);
+  assert.match(text, /"firmware": "CR_VDFDEMF289FV1\.0\.0B08"/);
+  assert.match(text, /"openwrt_release": "25\.12\.6"/);
+  assert.match(text, /"warnings": "<number of notes from the final check>"/);
+  assert.equal(b.requests.filter(([u]) => u === "/api/report/success").length, 0);
+
+  const c = await start(testedState);
+  await flush();
+  assert.equal(c.hidden("sharePeek"), true, "no service, no preview");
+});
+
 test("a failed step offers a prefilled GitHub issue without paths from this PC", async () => {
   const env = await start({ gates: {}, workspace_dir: "/home/alice/zte2wrt" });
   const { $, push, hidden } = env;

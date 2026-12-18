@@ -229,6 +229,7 @@ func (s *Server) handleGetState(w http.ResponseWriter, r *http.Request) {
 		"firmware_selector_url": images.FirmwareSelectorURL,
 		"target_version":        images.TargetOpenWrtVersion,
 		"report_service":        s.ReportURL != "",
+		"report_host":           reportHost(s.ReportURL),
 		"device_profiles":       device.Profiles(),
 	})
 }
@@ -827,6 +828,14 @@ func (s *Server) handleStockProbe(w http.ResponseWriter, r *http.Request) {
 		s.State.finishTask(nil)
 	}()
 	writeJSON(w, http.StatusAccepted, map[string]any{"started": true})
+}
+
+// reportHost is the relay's host name, shown next to a report preview.
+func reportHost(raw string) string {
+	if u, err := url.Parse(raw); err == nil {
+		return u.Host
+	}
+	return ""
 }
 
 // RouterAccess describes a failed router check: the firmware the router's

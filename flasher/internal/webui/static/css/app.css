@@ -125,6 +125,9 @@ p { max-width: 46em; }
 .tickrow b { font-weight: 600; display: block; }
 .tickrow span span { color: var(--ink-2); font-size: 13px; }
 .tickrow:has(input:disabled) { cursor: default; color: var(--ink-3); }
+.peek { margin: -4px 0 8px 26px; }
+.peek .alt { font-size: 13px; padding: 0; }
+.peek pre { margin-top: 8px; }
 .agree { display: flex; gap: 10px; align-items: flex-start; margin-top: 4px; padding: 10px 12px; border: 1px solid var(--rule-2); border-radius: var(--r); cursor: pointer; font-size: 14px; max-width: 640px; }
 .agree input { width: 16px; height: 16px; margin: 2px 0 0; accent-color: var(--write); flex: none; }
 .agree:has(input:checked) { border-color: var(--write); }
