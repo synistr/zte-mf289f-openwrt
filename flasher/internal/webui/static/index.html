@@ -1,705 +1,248 @@
 <!doctype html>
-<html lang="de">
+<html lang="en" data-theme="auto">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light dark" />
   <meta name="session-token" content="__SESSION_TOKEN__" />
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%232563eb'/><text x='16' y='21' text-anchor='middle' font-family='sans-serif' font-size='12' font-weight='bold' fill='white'>Z2W</text></svg>" />
-  <title>ZTE2WRT – OpenWrt-Flasher für ZTE-Router</title>
-  <link rel="stylesheet" href="/static/style.css" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%2315171A'/><path d='M7 20h4v5H7zM13 14h4v11h-4zM19 9h6v16h-6z' fill='white'/></svg>" />
+  <title>ZTE2WRT</title>
+  <link rel="preload" href="/static/fonts/DMSans.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="stylesheet" href="/static/css/app.css" />
+  <script type="module" src="/static/js/main.mjs"></script>
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <div>
-        <h1 data-i18n="app.title">ZTE2WRT – OpenWrt-Flasher für ZTE-Router</h1>
-        <p class="subtitle" data-i18n="app.subtitle">Wähle das Router-Modell unabhängig vom Mobilfunkanbieter.</p>
-      </div>
-    </div>
-    <div class="topbar-meta">
-      <div class="lang-switch" role="group" aria-label="Language">
-        <button type="button" class="lang-btn active" data-lang="de">DE</button>
-        <span class="lang-sep" aria-hidden="true">/</span>
-        <button type="button" class="lang-btn" data-lang="en">EN</button>
-      </div>
-      <span id="sseStatus" class="conn-status muted" data-i18n="conn.connecting">Starte…</span>
-    </div>
-  </header>
+  <a class="skip-link" href="#main" data-i18n="a11y.skip">Skip to content</a>
+  <div id="shell">
+    <header class="top">
+      <span class="word">ZTE2WRT</span>
+      <span class="ver" id="appVersion"></span>
+      <span class="link down" id="linkTrace" aria-live="off">
+        <svg viewBox="0 0 60 16" preserveAspectRatio="none" aria-hidden="true"><line x1="0" y1="15" x2="60" y2="15" /><polyline id="linkLine" points="" /></svg>
+        <span class="addr" id="linkAddr"></span><span id="linkMs"></span>
+      </span>
+      <span class="lang" role="group" data-i18n-aria="lang.label"><button type="button" id="langDE">DE</button><button type="button" id="langEN">EN</button></span>
+      <button type="button" class="textbtn icon" id="themeBtn"></button>
+      <button type="button" class="textbtn" id="detailsBtn" aria-controls="drawer" aria-expanded="false" data-i18n="ui.details">Details</button>
+    </header>
 
-  <div id="criticalBanner" class="critical-banner hidden">
-    <div class="critical-content">
-      <h2 id="criticalTitle" data-i18n="critical.title">Wichtig: Rücksicherung fehlgeschlagen, Router jetzt nicht neu starten!</h2>
-      <p id="criticalBody" data-i18n-html="critical.body">
-        Lass den Router unbedingt <strong>eingeschaltet</strong> und trenne nicht den Strom. Das Original-Kernel-Backup liegt noch im Arbeitsspeicher unter <code>/tmp/stock_kernel_backup.bin</code> und geht bei einem Neustart verloren. Stelle es sofort über ein Terminal auf diesem PC wieder her (oder führe den inneren Befehl direkt in deiner offenen Root-Shell aus):
-      </p>
-      <pre id="criticalRestoreCommand" class="codebox hidden"></pre>
-      <p id="criticalVerifyNote" data-i18n-html="critical.verify">Die ursprüngliche LEB-Zahl, Backup-MD5, <code>upd_marker=0</code>, <code>corrupted=0</code> und der unveränderte <code>ubi_rootfs</code>-Zustand müssen bestätigt sein.</p>
-      <label class="check-row">
-        <input id="criticalResetChk" type="checkbox" />
-        <span id="criticalConfirmText" data-i18n="critical.confirm">Ich habe Kernel-LEBs, Originaldaten und den vollständigen UBI-Zustand wiederhergestellt und geprüft.</span>
-      </label>
-      <button id="criticalResetBtn" class="btn btn-danger" data-i18n="critical.btn">Sperre aufheben</button>
+    <nav class="stepper" data-i18n-aria="nav.steps">
+      <ol>
+        <li id="stp1"><span class="n" id="stp1N">1</span><span data-i18n="ui.step.1">Prepare</span><span class="note" id="stp1Note"></span></li>
+        <li id="stp2"><span class="n" id="stp2N">2</span><span data-i18n="ui.step.2">Backup</span><span class="note" id="stp2Note"></span></li>
+        <li id="stp3"><span class="n" id="stp3N">3</span><span data-i18n="ui.step.3">Temporary system</span><span class="note" id="stp3Note"></span></li>
+        <li id="stp4"><span class="n" id="stp4N">4</span><span data-i18n="ui.step.4">Install</span><span class="note" id="stp4Note"></span></li>
+        <li id="stp5"><span class="n" id="stp5N">5</span><span data-i18n="ui.step.5">Done</span><span class="note" id="stp5Note"></span></li>
+      </ol>
+    </nav>
+
+    <main id="main" tabindex="-1">
+      <!-- Setup 1: router -->
+      <section class="wrap screen" id="scrRouter" aria-labelledby="routerTitle">
+        <h1 id="routerTitle" data-i18n="ui.router.title">Your router</h1>
+        <p class="lead" data-i18n="ui.router.lead"></p>
+        <div class="live" id="routerLive"><span class="g" id="routerLiveIcon"></span><div><b id="routerLiveTitle"></b><div id="routerLiveSub"></div></div></div>
+        <dl class="device hidden" id="routerDevice"></dl>
+        <div class="notice hidden" id="untestedBox">
+          <h2 data-i18n="ui.v.untestedTitle"></h2>
+          <p id="untestedBody"></p>
+          <p data-i18n="ui.v.untestedReport"></p>
+          <label class="tickrow"><input type="checkbox" id="ackUntested" /><span data-i18n="ui.v.untestedAck"></span></label>
+        </div>
+        <div class="notice stop hidden" id="unsupportedBox">
+          <h2 data-i18n="ui.v.unsupTitle"></h2>
+          <p data-i18n="ui.v.unsupBody"></p>
+          <table class="measure"><thead><tr><th data-i18n="ui.v.colPart"></th><th id="diffExpectHead"></th><th data-i18n="ui.v.colFound"></th></tr></thead><tbody id="diffRows"></tbody></table>
+          <p data-i18n="ui.v.unsupReport"></p>
+        </div>
+        <div class="notice hidden" id="unknownBox"><h2 data-i18n="ui.v.unknownTitle"></h2><p data-i18n="ui.v.unknownBody"></p></div>
+        <label class="tickrow hidden" id="seenRow"><input id="seenChk" type="checkbox" checked /><span><b data-i18n="ui.seen.label"></b><span id="seenSub"></span></span></label>
+        <div class="report hidden" id="supportReportCard">
+          <p id="supportReportNote" data-i18n="ui.report.ready"></p>
+          <div class="actions"><a class="btn" id="supportReportIssueLink" href="#" target="_blank" rel="noopener" data-i18n="ui.report.open">Open the GitHub form</a><button type="button" class="btn ghost" id="copySupport" data-i18n="ui.report.copy">Copy report</button></div>
+          <p class="small hidden" id="supportReportSaved"></p>
+          <pre class="code hidden" id="supportReportText"></pre>
+        </div>
+        <div class="actions">
+          <button type="button" class="btn ghost" id="btnStockProbe" data-i18n="ui.router.check">Check again</button>
+          <button type="button" class="btn ghost hidden" id="btnSupportReport" data-i18n="ui.report.create">Report on GitHub</button>
+          <button type="button" class="textbtn" id="btnManualModel" aria-expanded="false" data-i18n="ui.router.manual">Choose the model by hand</button>
+        </div>
+        <div class="manual hidden" id="manualModel">
+          <p class="small" data-i18n="ui.router.manualLead"></p>
+          <div class="field"><label for="deviceProfileSelect" data-i18n="ui.router.model">Model</label><select id="deviceProfileSelect"></select></div>
+        </div>
+        <p class="supported" id="routerSupported"></p>
+      </section>
+
+      <!-- Setup 2: version -->
+      <section class="wrap screen hidden" id="scrVersion" aria-labelledby="versionTitle">
+        <h1 id="versionTitle" data-i18n="ui.version.title">OpenWrt version</h1>
+        <p class="lead" id="versionLead"></p>
+        <div class="options" role="radiogroup" aria-labelledby="versionTitle">
+          <button type="button" class="opt" role="radio" id="verRecommended"><span class="grow"><span class="t"><span id="verRecName"></span><span class="rec" data-i18n="ui.version.rec">Recommended</span></span><span class="d" data-i18n="ui.version.recSub"></span></span><svg class="tick" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5 10 17 19 7" /></svg></button>
+          <button type="button" class="opt" role="radio" id="verOther"><span class="grow"><span class="t" data-i18n="ui.version.other">Another release</span><span class="d" data-i18n="ui.version.otherSub"></span></span><svg class="tick" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5 10 17 19 7" /></svg></button>
+        </div>
+        <div class="field narrow hidden" id="versionOtherField"><label for="openwrtVersionInput" data-i18n="ui.version.other">Another release</label><input id="openwrtVersionInput" type="text" value="25.12.6" autocomplete="off" spellcheck="false" /></div>
+      </section>
+
+      <!-- Setup 3: Wi-Fi -->
+      <section class="wrap screen hidden" id="scrWifi" aria-labelledby="wifiTitle">
+        <h1 id="wifiTitle" data-i18n="ui.wifi.title">Wi-Fi</h1>
+        <p class="lead" data-i18n="ui.wifi.lead"></p>
+        <div class="grid2 even">
+          <div class="field"><label for="wifiSSID2G" data-i18n="ui.wifi.ssid2"></label><input id="wifiSSID2G" type="text" value="MF289F-OpenWrt-2G" autocomplete="off" /></div>
+          <div class="field"><label for="wifiSSID5G" data-i18n="ui.wifi.ssid5"></label><input id="wifiSSID5G" type="text" value="MF289F-OpenWrt-5G" autocomplete="off" /></div>
+        </div>
+        <div class="grid2">
+          <div class="field"><label for="wifiWPA2Key" data-i18n="ui.wifi.pass"></label><span class="input-row"><input id="wifiWPA2Key" type="password" autocomplete="new-password" /><button type="button" class="textbtn" id="wifiPassToggle"></button></span></div>
+          <div class="field"><label for="wifiCountry" data-i18n="ui.wifi.country"></label><input id="wifiCountry" type="text" value="DE" maxlength="2" autocomplete="off" /></div>
+        </div>
+        <div class="field narrow"><label for="wifiHostname" data-i18n="ui.wifi.hostname"></label><input id="wifiHostname" type="text" value="MF289F-OpenWrt" autocomplete="off" /></div>
+        <label class="tickrow"><input id="wifiMultiCoreChk" type="checkbox" checked /><span><b data-i18n="ui.wifi.cores"></b><span id="wifiCoresSub"></span></span></label>
+        <label class="tickrow hidden" id="shareRow"><input id="shareResultChk" type="checkbox" checked /><span><b data-i18n="ui.share.label"></b><span data-i18n="ui.share.sub"></span></span></label>
+        <div class="actions"><button type="button" class="textbtn" id="btnRenderDefaults" data-i18n="ui.wifi.script">Show the first-boot script</button></div>
+        <div class="hidden" id="renderedDefaultsBox"></div>
+      </section>
+
+      <!-- Guided run -->
+      <section class="run hidden" id="scrRun">
+        <div class="act">
+          <div id="panelWork" class="panel hidden">
+            <h1 id="workTitle"></h1>
+            <p class="lead" id="workLead"></p>
+            <div class="live hidden" id="workLive"><span class="g" id="workLiveIcon"></span><div><b id="workLiveTitle"></b><div id="workLiveSub"></div></div></div>
+            <svg class="cable hidden" id="cableArt" viewBox="0 0 420 120" aria-hidden="true"><rect class="o" x="8" y="22" width="118" height="74" rx="8" /><path class="o" d="M0 106h134" /><path class="w" d="M126 62c70 0 90 38 160 32" /><rect class="o" x="282" y="70" width="130" height="40" rx="8" /><rect class="p" x="296" y="84" width="16" height="11" rx="2" /><rect class="o" x="318" y="84" width="16" height="11" rx="2" /><path class="o" d="M300 70 292 26M394 70l8-44" /></svg>
+            <div class="flash hidden" id="workMap"></div>
+            <div class="bar hidden" id="workBar"><i id="workFill"></i></div>
+            <div class="pmeta hidden" id="workMeta"><span id="workLabel"></span><span id="workPct"></span></div>
+            <p class="caution hidden" id="workKeep" data-i18n="ui.a.keep"></p>
+            <div class="cmd hidden" id="relayBox"><pre class="code" id="relayCmd"></pre><div class="actions"><button type="button" class="btn ghost" id="copyRelay" data-i18n="ui.copy">Copy</button><button type="button" class="btn ghost" id="btnRelayStop" data-i18n="ui.a.relay.stop">Stop waiting</button></div></div>
+          </div>
+
+          <div id="panelConfirm1" class="panel hidden">
+            <h1 data-i18n="ui.a.write1.t"></h1>
+            <p class="lead" data-i18n="ui.a.write1.l"></p>
+            <div class="flash" id="c1Map"></div>
+            <div class="split">
+              <div class="w"><h3><i></i><span data-i18n="ui.w.written"></span></h3><ul><li id="c1Kernel"></li><li data-i18n="ui.w1.b"></li><li data-i18n="ui.w1.c"></li></ul></div>
+              <div class="k"><h3><i></i><span data-i18n="ui.w.stays"></span></h3><ul><li data-i18n="ui.w1.d"></li><li data-i18n="ui.w1.e"></li><li data-i18n="ui.w1.f"></li></ul></div>
+            </div>
+            <div class="actions ends"><button type="button" class="btn ghost" id="btnStop1" data-i18n="ui.stop">Stop here</button><span class="why" id="s1ExecuteWhy"></span><button type="button" class="btn write" id="btnS1Execute" disabled data-i18n="ui.w1.btn">Write the temporary system</button></div>
+          </div>
+
+          <div id="panelConfirm2" class="panel hidden">
+            <h1 data-i18n="ui.a.write2.t"></h1>
+            <p class="lead" data-i18n="ui.a.write2.l"></p>
+            <div class="flash" id="c2Map"></div>
+            <div class="split">
+              <div class="w"><h3><i></i><span data-i18n="ui.w.written"></span></h3><ul><li id="c2Rootfs"></li><li id="c2Version"></li><li data-i18n="ui.w2.c"></li></ul></div>
+              <div class="k"><h3><i></i><span data-i18n="ui.w.stays"></span></h3><ul><li data-i18n="ui.w1.d"></li><li data-i18n="ui.w1.f"></li></ul></div>
+            </div>
+            <div class="actions ends"><button type="button" class="btn ghost" id="btnStop2" data-i18n="ui.stop">Stop here</button><span class="why" id="s2FlashWhy"></span><button type="button" class="btn write" id="btnS2Flash" disabled data-i18n="ui.w2.btn">Install OpenWrt</button></div>
+          </div>
+
+          <div id="panelDone" class="panel hidden">
+            <h1 id="doneTitle"></h1>
+            <p class="lead" id="doneLead"></p>
+            <div class="flash" id="doneMap"></div>
+            <dl class="facts" id="doneFacts"></dl>
+            <div class="share" id="doneShare">
+              <p id="doneShareText"></p>
+              <div class="actions"><button type="button" class="btn ghost hidden" id="btnSendSuccess" data-i18n="ui.share.send">Send anonymous report</button><a class="alt" id="doneIssueLink" href="#" target="_blank" rel="noopener" data-i18n="ui.share.view">View on GitHub</a><a class="alt" id="doneGithubLink" href="#" target="_blank" rel="noopener"></a></div>
+            </div>
+            <div class="actions">
+              <a class="btn" id="openLuci" href="http://192.168.1.1" target="_blank" rel="noopener" data-i18n="ui.done.open">Open the web interface</a>
+              <button type="button" class="btn ghost" id="btnInstallIRQ" data-i18n="ui.done.cores">Use all 4 CPU cores</button>
+              <button type="button" class="btn ghost" id="btnInstallWatchcat" data-i18n="ui.done.watchcat">Reconnect LTE automatically</button>
+              <span class="why" id="extrasWhy"></span>
+            </div>
+          </div>
+
+          <div id="panelStop" class="panel hidden">
+            <h1 id="stopTitle"></h1>
+            <p class="lead" id="stopLead"></p>
+            <p class="errline hidden" id="errorText"></p>
+            <div class="actions"><button type="button" class="btn" id="btnRetry"></button><a class="btn ghost hidden" id="stopReportLink" href="#" target="_blank" rel="noopener" data-i18n="ui.report.create">Report on GitHub</a><button type="button" class="btn ghost" id="btnShowLog" data-i18n="ui.showLog">Show log</button><button type="button" class="btn ghost" id="btnToSetup" data-i18n="ui.toSetup">Back to setup</button></div>
+          </div>
+        </div>
+        <aside class="steps-aside"><h2 data-i18n="ui.allSteps">All steps</h2><ul class="tasks" id="taskList"></ul></aside>
+      </section>
+    </main>
+
+    <footer class="foot" id="setupFoot">
+      <div class="wrap">
+        <button type="button" class="back" id="btnBack" data-i18n="ui.back">Back</button>
+        <div class="right"><span class="small" id="footNote"></span><button type="button" class="alt hidden" id="btnNoWifi" data-i18n="ui.wifi.skip">Install without Wi-Fi</button><button type="button" class="btn" id="btnNext"></button></div>
+      </div>
+    </footer>
+  </div>
+
+  <aside class="drawer" id="drawer" aria-labelledby="drawerTitle">
+    <header><b id="drawerTitle"></b><button type="button" class="textbtn" id="drawerClose" data-i18n="ui.close">Close</button></header>
+    <div class="body">
+      <section><h3 data-i18n="ui.d.step">This step</h3><p id="drawerText"></p><div id="drawerReports"></div></section>
+      <section>
+        <div class="logbar"><h3 data-i18n="ui.d.log">Log</h3>
+          <span class="seg"><button type="button" id="logFilterAll" data-i18n="ui.d.logAll">All</button><button type="button" id="logFilterWarn" data-i18n="ui.d.logWarn">Warnings</button><button type="button" id="logFilterError" data-i18n="ui.d.logErr">Errors</button></span>
+          <label class="mini"><input type="checkbox" id="autoScrollChk" checked /><span data-i18n="ui.d.autoscroll">Follow</span></label>
+          <button type="button" class="textbtn" id="btnCopyLogs" data-i18n="ui.d.logCopy">Copy log</button>
+        </div>
+        <div class="log" id="logStream" role="log"></div>
+        <button type="button" class="btn ghost hidden" id="cancelTaskBtn" data-i18n="ui.d.cancel">Cancel the running task</button>
+      </section>
+      <section class="advanced">
+        <h3 data-i18n="ui.d.advanced">Advanced options</h3>
+        <details>
+          <summary><b data-i18n="ui.d.images"></b><span data-i18n="ui.d.imagesSub"></span></summary>
+          <div class="field"><label for="uploadInitramfsInput" data-i18n="ui.d.initramfs"></label><span class="input-row"><input id="uploadInitramfsInput" type="file" accept=".itb,.bin" /><button type="button" class="btn ghost" id="btnUploadInitramfs" data-i18n="ui.d.upload">Upload</button></span>
+            <span class="input-row"><input id="pathInitramfsInput" type="text" data-i18n-placeholder="ui.d.pathPh" /><button type="button" class="btn ghost" id="btnPathInitramfs" data-i18n="ui.d.usePath">Use path</button></span></div>
+          <div class="field"><label for="uploadSysupgradeInput" data-i18n="ui.d.sysupgrade"></label><span class="input-row"><input id="uploadSysupgradeInput" type="file" accept=".bin,.itb" /><button type="button" class="btn ghost" id="btnUploadSysupgrade" data-i18n="ui.d.upload">Upload</button></span>
+            <span class="input-row"><input id="pathSysupgradeInput" type="text" data-i18n-placeholder="ui.d.pathPh" /><button type="button" class="btn ghost" id="btnPathSysupgrade" data-i18n="ui.d.usePath">Use path</button></span></div>
+        </details>
+        <details>
+          <summary><b data-i18n="ui.d.backup"></b><span data-i18n="ui.d.backupSub"></span></summary>
+          <div class="field"><label for="backupDirInput" data-i18n="ui.d.folder"></label><span class="input-row"><input id="backupDirInput" type="text" spellcheck="false" /><button type="button" class="btn ghost" id="btnBackupVerifyExisting" data-i18n="ui.d.verify">Check folder</button></span></div>
+        </details>
+        <details>
+          <summary><b data-i18n="ui.d.conn"></b><span data-i18n="ui.d.connSub"></span></summary>
+          <span class="seg" role="tablist"><button type="button" id="s1MethodAuto" data-i18n="ui.d.method.auto">Automatic</button><button type="button" id="s1MethodRelay" data-i18n="ui.d.method.relay">Shell command</button><button type="button" id="s1MethodSSH" data-i18n="ui.d.method.ssh">SSH</button></span>
+          <div id="s1StockFields">
+            <div class="field"><label for="s1RouterIP" data-i18n="ui.d.routerIP"></label><input id="s1RouterIP" type="text" value="192.168.0.1" spellcheck="false" /></div>
+            <div class="field"><label for="s1LocalIP" data-i18n="ui.d.localIP"></label><span class="input-row"><input id="s1LocalIP" type="text" spellcheck="false" /><button type="button" class="btn ghost" id="btnDetectS1IP" data-i18n="ui.d.detect">Detect</button></span></div>
+          </div>
+          <div class="hidden" id="s1SSHFields">
+            <div class="grid2"><div class="field"><label for="s1SSHHost" data-i18n="ui.d.sshHost"></label><input id="s1SSHHost" type="text" value="192.168.0.1" /></div><div class="field"><label for="s1SSHPort" data-i18n="ui.d.port"></label><input id="s1SSHPort" type="number" value="22" /></div></div>
+            <div class="grid2 even"><div class="field"><label for="s1SSHUser" data-i18n="ui.d.user"></label><input id="s1SSHUser" type="text" value="root" /></div><div class="field"><label for="s1SSHPass" data-i18n="ui.d.pass"></label><input id="s1SSHPass" type="password" autocomplete="off" /></div></div>
+          </div>
+          <p class="sub" data-i18n="ui.d.owrt"></p>
+          <div class="grid2"><div class="field"><label for="s2Host" data-i18n="ui.d.sshHost"></label><input id="s2Host" type="text" value="192.168.1.1" /></div><div class="field"><label for="s2Port" data-i18n="ui.d.port"></label><input id="s2Port" type="number" value="22" /></div></div>
+          <div class="grid2 even"><div class="field"><label for="s2User" data-i18n="ui.d.user"></label><input id="s2User" type="text" value="root" /></div><div class="field"><label for="s2Pass" data-i18n="ui.d.pass"></label><input id="s2Pass" type="password" autocomplete="off" /></div></div>
+        </details>
+        <details>
+          <summary><b data-i18n="ui.d.support"></b><span data-i18n="ui.d.supportSub"></span></summary>
+          <button type="button" class="btn ghost" id="btnSupportReport2" data-i18n="ui.d.supportBtn">Create report</button>
+        </details>
+        <p class="workspace small"><span id="workspacePath"></span></p>
+      </section>
+    </div>
+  </aside>
+
+  <div class="overlay hidden" id="criticalBanner" role="alertdialog" aria-modal="true" aria-labelledby="criticalTitle">
+    <div class="overlay-card" tabindex="-1" id="criticalCard">
+      <h2 id="criticalTitle"></h2>
+      <p id="criticalBody"></p>
+      <div class="cmd" id="criticalCmdBox"><pre class="code" id="criticalRestoreCommand"></pre><div class="actions"><button type="button" class="btn ghost" id="criticalCopy" data-i18n="critical.copy">Copy command</button></div></div>
+      <p id="criticalVerifyNote"></p>
+      <label class="agree"><input id="criticalResetChk" type="checkbox" /><span id="criticalConfirmText"></span></label>
+      <div class="actions">
+        <button type="button" class="btn write" id="criticalResetBtn" data-i18n="critical.btn">Clear hold</button>
+        <button type="button" class="btn ghost" id="criticalShowLog" data-i18n="critical.showLog">Show log</button>
+      </div>
+      <div class="log hidden" id="criticalLog"></div>
     </div>
   </div>
 
-  <div id="busyBar" class="busy-bar hidden">
-    <div class="busy-info">
-      <span class="spinner"></span>
-      <span id="busyTitle" class="busy-title">Arbeite…</span>
-      <span id="busyLabel" class="muted"></span>
-    </div>
-    <div class="busy-actions">
-      <div class="progress-track"><div id="busyFill" class="progress-fill"></div></div>
-      <span id="busyPct" class="mono small"></span>
-      <button id="cancelTaskBtn" class="btn btn-sm btn-ghost" data-i18n="busy.cancel">Abbrechen</button>
-    </div>
-  </div>
-
-  <nav class="stepper" id="stepper">
-    <button class="step-btn active" data-step="1">
-      <span class="step-num">1</span>
-      <span class="step-label">
-        <strong data-i18n="step.1.title">Images</strong>
-        <small id="step1Status">Offen</small>
-      </span>
-    </button>
-    <button class="step-btn" data-step="2">
-      <span class="step-num">2</span>
-      <span class="step-label">
-        <strong data-i18n="step.2.title">Vollbackup</strong>
-        <small id="step2Status">Offen</small>
-      </span>
-    </button>
-    <button class="step-btn" data-step="3">
-      <span class="step-num">3</span>
-      <span class="step-label">
-        <strong data-i18n="step.3.title">Zwischensystem</strong>
-        <small id="step3Status">Erst Images &amp; Backup</small>
-      </span>
-    </button>
-    <button class="step-btn" data-step="4">
-      <span class="step-num">4</span>
-      <span class="step-label">
-        <strong data-i18n="step.4.title">Installation</strong>
-        <small id="step4Status">Nach Neustart</small>
-      </span>
-    </button>
-    <button class="step-btn" data-step="5">
-      <span class="step-num">5</span>
-      <span class="step-label">
-        <strong data-i18n="step.5.title">Abschluss</strong>
-        <small id="step5Status">Nach Installation</small>
-      </span>
-    </button>
-  </nav>
-
-  <main class="container">
-    <div id="toastBox" class="toast-box"></div>
-
-    <!-- ==================== STEP 1 ==================== -->
-    <section class="step-panel active" id="panel-1">
-      <div class="alert alert-info">
-        <p class="alert-text" data-i18n="s1.alert">
-          Jede Firmware-Datei wird vor dem Aufspielen automatisch auf das gewählte ZTE-Modell geprüft.
-        </p>
-        <details class="tech-details">
-          <summary><svg class="details-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg><span data-i18n="common.moreDetails">Weitere Details</span></summary>
-          <ul>
-            <li data-i18n-html="s1.alert.detail1">U-Boot 2012.07: prüft FIT-Magic <code>0xd00dfeed</code>, <code>config@ap.dk04.1-c1</code>, Load/Entry <code>0x80208000</code>, nur <code>crc32</code>, <code>sha1</code> oder <code>md5</code> ohne <code>sha256</code> und lehnt externe <code>ramdisk-1</code>-Overlays ab.</li>
-            <li data-i18n-html="s1.alert.detail2">Alle 20 statischen MTD-Einträge müssen exakt zum gewählten Modell passen.</li>
-            <li data-i18n-html="s1.alert.detail3">Das Image muss mindestens 10 MiB rootfs-Reserve lassen.</li>
-          </ul>
-        </details>
-      </div>
-
-      <div class="card version-bar">
-        <div class="inline-form">
-          <label for="deviceProfileSelect" class="version-label" data-i18n="s1.device.label">Router-Modell:</label>
-          <select id="deviceProfileSelect" disabled style="max-width:260px;">
-            <option value="mf289f">ZTE MF289F</option>
-            <option value="mf286d">ZTE MF286D</option>
-          </select>
-          <label for="openwrtVersionInput" class="version-label" data-i18n="s1.version.label">OpenWrt-Version:</label>
-          <input id="openwrtVersionInput" type="text" list="openwrtVersionList" value="25.12.6" style="max-width:170px;" />
-          <datalist id="openwrtVersionList">
-            <option value="25.12.6"></option>
-            <option value="24.10.8"></option>
-          </datalist>
-          <span class="muted small" data-i18n="s1.version.hint">Empfohlen ist das aktuelle Release oder 24.10.8.</span>
-        </div>
-        <div id="mf286dModemNote" class="info-note hidden" style="margin-top:10px;margin-bottom:0;" data-i18n-html="s1.mf286dModemNote">
-          Hinweis zum MF286D-Modem: ZTE2WRT lässt die interne Modemfirmware unverändert. Mit Nordic B14 ist unter OpenWrt ein QMI-Problem bekannt; empfohlen wird Nordic B12. Siehe <a href="https://openwrt.org/toh/zte/mf286d#internal_modem" target="_blank" rel="noopener">OpenWrt-Wiki</a>.
-        </div>
-      </div>
-
-      <div class="grid-2">
-        <div class="card">
-          <div class="card-head">
-            <div>
-              <h2 data-i18n="s1a.title">1A) Erstes Image: Zwischensystem</h2>
-              <p class="muted" data-i18n="s1a.desc">Wird zuerst kurz gestartet, damit der Router danach sauber auf das fertige OpenWrt umgestellt werden kann.</p>
-            </div>
-            <span id="initramfsBadge" class="status-text muted">Fehlt</span>
-          </div>
-
-          <div class="btn-row">
-            <button id="btnDownloadInitramfs" class="btn btn-primary" data-i18n="s1a.downloadBtn">Offizielles Zwischensystem laden</button>
-          </div>
-
-          <div class="divider"><span data-i18n="s1a.divider">oder eigene Datei verwenden</span></div>
-
-          <div class="field-group">
-            <label data-i18n="common.pickFile">Datei vom PC auswählen</label>
-            <div class="inline-form">
-              <div class="file-picker">
-                <input id="uploadInitramfsInput" class="file-input-native" type="file" accept=".itb,.bin" />
-                <label for="uploadInitramfsInput" class="file-picker-btn" data-i18n="common.browseFile">Auswählen</label>
-                <span id="uploadInitramfsName" class="file-picker-name muted">Keine Datei ausgewählt</span>
-              </div>
-              <button id="btnUploadInitramfs" class="btn btn-secondary" data-i18n="common.upload">Hochladen</button>
-            </div>
-          </div>
-
-          <div class="field-group">
-            <label data-i18n="common.enterPath">Oder Pfad direkt eingeben</label>
-            <div class="inline-form">
-              <input id="pathInitramfsInput" type="text" data-i18n-placeholder="s1a.pathPlaceholder" placeholder="/pfad/zu/openwrt-...-initramfs-zImage.itb" />
-              <button id="btnPathInitramfs" class="btn btn-secondary" data-i18n="common.verify">Prüfen</button>
-            </div>
-          </div>
-
-          <details class="tech-details">
-            <summary><svg class="details-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg><span data-i18n="common.moreDetails">Weitere Details</span></summary>
-            <p class="muted small" data-i18n-html="s1a.details">Lädt das unveränderte offizielle <code>initramfs-zImage.itb</code> von <code>downloads.openwrt.org</code>, prüft die Prüfsumme gegen <code>sha256sums</code> und verifiziert die FIT-Struktur offline.</p>
-          </details>
-
-          <div id="initramfsReport" class="report-box hidden"></div>
-        </div>
-
-        <div class="card">
-          <div class="card-head">
-            <div>
-              <h2 data-i18n="s1b.title">1B) Zweites Image: Dauerhaftes OpenWrt</h2>
-              <p class="muted" data-i18n="s1b.desc">Das fertige System für den Alltag mit Web-Oberfläche, LTE-Unterstützung, eigenem WLAN und vollem 4-Kern-Tempo.</p>
-            </div>
-            <span id="sysupgradeBadge" class="status-text muted">Fehlt</span>
-          </div>
-
-          <div class="tabs" data-tab-group="sysupgrade">
-            <button class="tab-btn active" data-tab="asu" data-i18n="s1b.tab.asu">Eigene WLAN-Daten</button>
-            <button class="tab-btn" data-tab="local" data-i18n="s1b.tab.local">Eigene Datei</button>
-            <button class="tab-btn" data-tab="stock2410" data-i18n="s1b.tab.stock">Standard-Image</button>
-          </div>
-
-          <div class="tab-pane active" data-pane="asu">
-            <div class="form-grid">
-              <div class="field">
-                <label data-i18n="s1b.hostname">Router-Name</label>
-                <input id="wifiHostname" type="text" value="MF289F-OpenWrt" />
-              </div>
-              <div class="field">
-                <label data-i18n="s1b.country">Land</label>
-                <input id="wifiCountry" type="text" value="DE" maxlength="2" />
-              </div>
-              <div class="field">
-                <label data-i18n="s1b.ssid2g">WLAN-Name 2,4 GHz</label>
-                <input id="wifiSSID2G" type="text" value="MF289F-OpenWrt-2G" />
-              </div>
-              <div class="field">
-                <label data-i18n="s1b.ssid5g">WLAN-Name 5 GHz</label>
-                <input id="wifiSSID5G" type="text" value="MF289F-OpenWrt-5G" />
-              </div>
-              <div class="field full">
-                <label data-i18n="s1b.password">WLAN-Passwort, mindestens 8 Zeichen</label>
-                <input id="wifiWPA2Key" type="password" data-i18n-placeholder="s1b.passwordPlaceholder" placeholder="Eigenes sicheres Passwort eingeben" autocomplete="new-password" />
-              </div>
-            </div>
-            <label class="check-row">
-              <input id="wifiMultiCoreChk" type="checkbox" checked />
-              <span data-i18n="s1b.multicore">Volle Geschwindigkeit auf allen 4 Kernen direkt aktivieren. Ohne diese Einstellung bremst ein einzelner Prozessorkern LTE und WLAN oft bei etwa 100 Mbit/s aus.</span>
-            </label>
-            <div class="btn-row">
-              <button id="btnBuildASU" class="btn btn-primary" data-i18n="s1b.buildBtn">Fertiges Image erstellen &amp; prüfen</button>
-              <button id="btnRenderDefaults" class="btn btn-secondary" data-i18n="s1b.renderBtn">Skript &amp; Paketliste anzeigen</button>
-            </div>
-            <div id="renderedDefaultsBox" class="report-box hidden"></div>
-          </div>
-
-          <div class="tab-pane" data-pane="local">
-            <div class="field-group">
-              <label data-i18n="common.pickFile">Datei vom PC auswählen</label>
-              <div class="inline-form">
-                <div class="file-picker">
-                  <input id="uploadSysupgradeInput" class="file-input-native" type="file" accept=".bin,.tar" />
-                  <label for="uploadSysupgradeInput" class="file-picker-btn" data-i18n="common.browseFile">Auswählen</label>
-                  <span id="uploadSysupgradeName" class="file-picker-name muted">Keine Datei ausgewählt</span>
-                </div>
-                <button id="btnUploadSysupgrade" class="btn btn-secondary" data-i18n="common.upload">Hochladen</button>
-              </div>
-            </div>
-            <div class="field-group">
-              <label data-i18n="common.enterPath">Oder Pfad direkt eingeben</label>
-              <div class="inline-form">
-                <input id="pathSysupgradeInput" type="text" data-i18n-placeholder="s1b.pathPlaceholder" placeholder="/pfad/zu/openwrt-...-squashfs-sysupgrade.bin" />
-                <button id="btnPathSysupgrade" class="btn btn-secondary" data-i18n="common.verify">Prüfen</button>
-              </div>
-            </div>
-          </div>
-
-          <div class="tab-pane" data-pane="stock2410">
-            <p class="muted small" data-i18n="s1b.stockDesc">
-              Lädt das unveränderte Standard-Image von OpenWrt. Darin fehlen zunächst LTE-Protokolle, voraktiviertes WLAN und der 4-Kern-Geschwindigkeits-Fix. Du kannst den 4-Kern-Fix später in Schritt 5 mit einem Klick nachrüsten.
-            </p>
-            <button id="btnDownloadSysupgrade" class="btn btn-secondary" data-i18n="s1b.stockBtn">Standard-Image laden</button>
-          </div>
-
-          <details class="tech-details">
-            <summary><svg class="details-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg><span data-i18n="common.moreDetails">Weitere Details</span></summary>
-            <p class="muted small" data-i18n-html="s1b.details">Fordert Zusatzpakete beim offiziellen OpenWrt-Build-Server im additiven Modus an und verlangt anschließend die vollständige Profil-Paketliste im geprüften <code>squashfs-sysupgrade.bin</code>.</p>
-          </details>
-
-          <div id="sysupgradeReport" class="report-box hidden"></div>
-        </div>
-      </div>
-
-      <div class="step-footer">
-        <span class="muted small"><span data-i18n="common.workspace">Arbeitsordner:</span> <span id="workspacePath" class="mono"></span></span>
-        <button class="btn btn-primary next-step-btn" data-goto="2">
-          <span data-i18n="nav.toStep2">Weiter zu Schritt 2</span>
-          <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
-        </button>
-      </div>
-    </section>
-
-    <!-- ==================== STEP 2 ==================== -->
-    <section class="step-panel" id="panel-2">
-      <div class="alert alert-danger">
-        <p class="alert-text" data-i18n="s2.alert">
-          Es wird sehr empfohlen, vor jeder Änderung zuerst das komplette Backup zu erstellen. Dabei werden alle 20 Speicherbereiche des Routers von mtd00 bis mtd19 mit insgesamt 130 MiB auf diesem PC gesichert. Bootloader, WLAN-Kalibrierung und Werkseinstellungen bleiben während der gesamten Installation unangetastet.
-        </p>
-      </div>
-
-      <div class="card">
-        <div class="card-head">
-          <div>
-            <h2 data-i18n="s2.title">2) Vollbackup sichern: 20 Dateien von mtd00 bis mtd19</h2>
-            <p class="muted" data-i18n="s2.desc">Jede einzelne Datei wird automatisch doppelt geprüft. Nach dem Kopieren kontrolliert das Tool Bootloader und WLAN-Kalibrierung offline.</p>
-          </div>
-          <span id="backupBadge" class="status-text muted">Offen</span>
-        </div>
-
-        <div class="field-group">
-          <label data-i18n="s2.dirLabel">Speicherordner auf diesem PC</label>
-          <input id="backupDirInput" type="text" />
-        </div>
-
-        <div class="form-grid">
-          <div class="field">
-            <label data-i18n="common.routerIP">IP-Adresse des Routers</label>
-            <input id="backupRouterIP" type="text" value="192.168.0.1" />
-          </div>
-          <div class="field">
-            <label data-i18n="common.localIP">IP-Adresse dieses PCs, leer für Automatik</label>
-            <div class="inline-form">
-              <input id="backupLocalIP" type="text" data-i18n-placeholder="common.autoDetect" placeholder="Wird automatisch erkannt" />
-              <button id="btnDetectBackupIP" class="btn btn-ghost" data-i18n="common.detect">Erkennen</button>
-            </div>
-          </div>
-        </div>
-
-        <div class="tabs" data-tab-group="backupMode">
-          <button class="tab-btn active" data-tab="b-auto" data-i18n="s2.tabAuto">Automatisch</button>
-          <button class="tab-btn" data-tab="b-existing" data-i18n="s2.tabExisting">Vorhandenes Backup prüfen</button>
-          <button class="tab-btn" data-tab="b-relay" data-i18n="common.tabShellAdvanced">Erweitert: Root-Shell</button>
-          <button class="tab-btn" data-tab="b-ssh" data-i18n="common.tabSSHAdvanced">Erweitert: SSH</button>
-        </div>
-
-        <div class="tab-pane active" data-pane="b-auto">
-          <div class="info-note" data-i18n="s2.autoNote">
-            Verbinde diesen PC mit dem WLAN oder LAN des Routers. Das Tool prüft die Originalfirmware und den Root-Zugriff und erstellt danach das komplette Backup ohne manuelle Befehle.
-          </div>
-          <div class="btn-row">
-            <button id="btnStockProbe" class="btn btn-secondary" data-i18n="s2.probeBtn">Router und Root-Zugriff prüfen</button>
-            <button id="btnBackupAutoStart" class="btn btn-primary" data-i18n="s2.autoStart">Backup automatisch erstellen</button>
-            <button id="btnSupportReport" class="btn btn-ghost" data-i18n="s2.supportBtn">Support-Bericht erstellen</button>
-            <span id="stockRootBadge" class="status-text muted" data-i18n="status.open">Offen</span>
-          </div>
-          <div id="stockRootReport" class="report-box hidden"></div>
-          <details class="tech-details">
-            <summary><svg class="details-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg><span data-i18n="common.moreDetails">Weitere Details</span></summary>
-            <p class="muted small" data-i18n-html="s2.autoDetails">Falls TCP 3535 im Normalmodus (<code>fac_mode=0</code>) noch geschlossen ist, aktiviert das Tool zuerst den Factory-Modus über die unauthentifizierte Stock-Web-API (<code>CHANGE_MODE</code>). Danach liest Opcode <code>0xe6</code> auf <code>chkSvr</code> (TCP 3535) <code>cr_version</code> und <code>0xd1</code> führt ein kurzes <code>curl|sh</code> als root aus. Ausgaben laufen über einen temporären HTTP-Rückkanal mit zufälligem Token; exakte Geräteprofil-, MTD-, UBI- und Stock-FIT-Prüfungen bleiben aktiv und es wird kein dauerhafter Dienst installiert.</p>
-          </details>
-        </div>
-
-        <div class="tab-pane" data-pane="b-relay">
-          <div class="info-note" data-i18n="s2.relayNote">
-            Nur falls du bereits eine Root-Shell auf dem Router geöffnet hast: Starte den Backup-Empfänger und führe den angezeigten Befehl dort aus. Alle 20 Dateien werden automatisch auf diesen PC übertragen und geprüft.
-          </div>
-          <div class="btn-row">
-            <button id="btnBackupRelayStart" class="btn btn-primary" data-i18n="s2.relayStart">Backup-Empfänger starten</button>
-            <button id="btnBackupRelayStop" class="btn btn-ghost hidden" data-i18n="s2.relayStop">Empfänger stoppen</button>
-          </div>
-          <div id="backupRelayBox" class="cmd-card hidden">
-            <div class="cmd-head">
-              <span class="cmd-title" data-i18n="common.runInShell">Diesen Befehl in der Root-Shell des Routers ausführen:</span>
-              <button class="btn btn-sm btn-secondary copy-btn" data-copy-target="backupRelayCmd" data-i18n="common.copy">Kopieren</button>
-            </div>
-            <pre id="backupRelayCmd" class="codebox"></pre>
-          </div>
-        </div>
-
-        <div class="tab-pane" data-pane="b-ssh">
-          <div class="info-note" data-i18n="s2.sshNote">
-            Die Original-Software hat keinen SSH-Server. Diesen Tab brauchst du nur, wenn du selbst einen SSH-Server auf dem Router gestartet hast oder bereits OpenWrt läuft.
-          </div>
-          <div class="form-grid">
-            <div class="field"><label data-i18n="common.routerHost">Router-Adresse</label><input id="backupSSHHost" type="text" value="192.168.0.1" /></div>
-            <div class="field"><label data-i18n="common.port">Port</label><input id="backupSSHPort" type="number" value="22" /></div>
-            <div class="field"><label data-i18n="common.user">Benutzer</label><input id="backupSSHUser" type="text" value="root" /></div>
-            <div class="field"><label data-i18n="common.passOptional">Passwort, falls gesetzt</label><input id="backupSSHPass" type="password" /></div>
-          </div>
-          <button id="btnBackupSSHStart" class="btn btn-primary" data-i18n="s2.sshStart">Backup per SSH starten</button>
-        </div>
-
-        <div class="tab-pane" data-pane="b-existing">
-          <p class="muted small" data-i18n="s2.existingDesc">
-            Du hast bereits alle 20 Sicherungsdateien von mtd00.bin bis mtd19.bin auf diesem PC? Gib oben den Ordner an und lass sie hier komplett prüfen.
-          </p>
-          <button id="btnBackupVerifyExisting" class="btn btn-primary" data-i18n="s2.existingBtn">Vorhandenes Backup prüfen</button>
-        </div>
-
-        <details class="tech-details">
-          <summary><svg class="details-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg><span data-i18n="common.moreDetails">Weitere Details</span></summary>
-          <p class="muted small" data-i18n-html="s2.details">SPI-NOR <code>mtd00</code> bis <code>mtd07</code> werden per <code>cat /dev/mtdblockN</code> gelesen, SPI-NAND <code>mtd08</code> bis <code>mtd19</code> per <code>nanddump -q --bb=padbad /dev/mtdN</code> und binärsicher via <code>curl -T-</code> gestreamt. Jede Datei wird gegen eine unabhängige On-Device-MD5 verifiziert, in <code>manifest.json</code> und <code>SHA256SUMS</code> protokolliert und offline auf U-Boot 2012.07, <code>0:ART</code> und UBI/FIT geprüft.</p>
-        </details>
-
-        <div id="backupAuditBox" class="report-box hidden"></div>
-
-        <h3 data-i18n="s2.gridTitle">Fortschritt der 20 Dateien: mtd00 bis mtd19</h3>
-        <div id="partitionGrid" class="partition-grid"></div>
-      </div>
-
-      <div class="step-footer">
-        <button class="btn btn-ghost next-step-btn" data-goto="1">
-          <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5 5.5 8 10 12.5"/></svg>
-          <span data-i18n="nav.back">Zurück</span>
-        </button>
-        <button class="btn btn-primary next-step-btn" data-goto="3">
-          <span data-i18n="nav.toStep3">Weiter zu Schritt 3</span>
-          <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
-        </button>
-      </div>
-    </section>
-
-    <!-- ==================== STEP 3 ==================== -->
-    <section class="step-panel" id="panel-3">
-      <div class="card">
-        <div class="card-head">
-          <div>
-            <h2 data-i18n="s3.title">3) Zwischensystem auf den Router laden</h2>
-            <p class="muted" data-i18n="s3.desc">
-              Hier wird nur der Start-Bereich des Routers gegen das OpenWrt-Zwischensystem getauscht. Vorher prüft das Tool alles im Nur-Lesen-Modus und sichert den Original-Startbereich im Arbeitsspeicher. Der Router startet nicht von selbst neu.
-            </p>
-          </div>
-          <span id="stage1Badge" class="status-text muted">Offen</span>
-        </div>
-
-        <div id="stage1Prereqs" class="prereq-bar"></div>
-
-        <div class="form-grid">
-          <div class="field"><label data-i18n="common.routerIP">IP-Adresse des Routers</label><input id="s1RouterIP" type="text" value="192.168.0.1" /></div>
-          <div class="field">
-            <label data-i18n="common.localIP">IP-Adresse dieses PCs, leer für Automatik</label>
-            <div class="inline-form">
-              <input id="s1LocalIP" type="text" data-i18n-placeholder="common.autoDetect" placeholder="Wird automatisch erkannt" />
-              <button id="btnDetectS1IP" class="btn btn-ghost" data-i18n="common.detect">Erkennen</button>
-            </div>
-          </div>
-        </div>
-
-        <div class="tabs" data-tab-group="stage1Mode">
-          <button class="tab-btn active" data-tab="s1-auto" data-i18n="s3.tabAuto">Automatisch</button>
-          <button class="tab-btn" data-tab="s1-relay" data-i18n="common.tabShellAdvanced">Erweitert: Root-Shell</button>
-          <button class="tab-btn" data-tab="s1-ssh" data-i18n="common.tabSSHAdvanced">Erweitert: SSH</button>
-        </div>
-
-        <div class="tab-pane active" data-pane="s1-auto">
-          <div class="info-note" data-i18n="s3.autoNote">
-            Das Tool verbindet sich selbst mit der Originalfirmware. Zuerst läuft die Sicherheitsprüfung ohne Änderungen. Erst wenn sie bestanden ist, kannst du das Zwischensystem aufspielen.
-          </div>
-          <div class="stage-box">
-            <h3 data-i18n="s3.stepA.title">Schritt A: Sicherheitsprüfung ohne Änderungen</h3>
-            <p class="muted small" data-i18n="s3.stepA.desc">Kontrolliert nur lesend, ob Modell, Speicheraufteilung, freier Platz und Original-System passen. Hier wird noch nichts geschrieben.</p>
-            <button id="btnS1AutoPreflight" class="btn btn-secondary" data-i18n="s3.autoPreflightBtn">Sicherheitsprüfung starten</button>
-          </div>
-
-          <div class="stage-box stage-box-warn">
-            <h3 data-i18n="s3.stepB.title">Schritt B: Zwischensystem aufspielen</h3>
-            <p class="muted small" data-i18n="s3.stepB.desc">Sichert den Originalkernel im RAM. Der Flasher hat bis zu drei Schreibversuche und prüft das Ergebnis durch Zurücklesen. Scheitert die Größenänderung oder bleibt die Prüfung erfolglos, versucht er einen Rollback und meldet das Ergebnis.</p>
-            <label class="check-row">
-              <input id="s1AutoConfirmChk" type="checkbox" />
-              <span data-i18n="s3.stepB.confirm">Backup und Sicherheitsprüfung passen, ich möchte jetzt weitermachen.</span>
-            </label>
-            <button id="btnS1AutoExecute" class="btn btn-danger" data-i18n="s3.stepB.btn">OK, Zwischensystem aufspielen</button>
-          </div>
-        </div>
-
-        <div class="tab-pane" data-pane="s1-relay">
-          <div class="info-note" data-i18n="s3.relayNote">
-            Nur falls du bereits eine Root-Shell geöffnet hast: Starte Schritt A und führe den angezeigten Befehl dort aus. Das Ergebnis erscheint automatisch hier. Erst danach folgt Schritt B.
-          </div>
-          <div class="stage-box">
-            <h3 data-i18n="s3.stepA.title">Schritt A: Sicherheitsprüfung ohne Änderungen</h3>
-            <p class="muted small" data-i18n="s3.stepA.desc">Kontrolliert nur lesend, ob Modell, Speicheraufteilung, freier Platz und Original-System passen. Hier wird noch nichts geschrieben.</p>
-            <button id="btnS1RelayPreflight" class="btn btn-secondary" data-i18n="s3.stepA.btn">Sicherheitsprüfung vorbereiten</button>
-          </div>
-
-          <div class="stage-box stage-box-warn">
-            <h3 data-i18n="s3.stepB.title">Schritt B: Zwischensystem aufspielen</h3>
-            <p class="muted small" data-i18n="s3.stepB.desc">Sichert den Originalkernel im RAM. Der Flasher hat bis zu drei Schreibversuche und prüft das Ergebnis durch Zurücklesen. Scheitert die Größenänderung oder bleibt die Prüfung erfolglos, versucht er einen Rollback und meldet das Ergebnis.</p>
-            <label class="check-row">
-              <input id="s1RelayConfirmChk" type="checkbox" />
-              <span data-i18n="s3.stepB.confirm">Backup und Sicherheitsprüfung passen, ich möchte jetzt weitermachen.</span>
-            </label>
-            <button id="btnS1RelayExecute" class="btn btn-danger" data-i18n="s3.stepB.btn">OK, Zwischensystem aufspielen</button>
-          </div>
-
-          <div id="stage1RelayBox" class="cmd-card hidden">
-            <div class="cmd-head">
-              <span id="stage1RelayTitle" class="cmd-title" data-i18n="common.runInShell">Diesen Befehl in der Root-Shell des Routers ausführen:</span>
-              <div>
-                <button class="btn btn-sm btn-secondary copy-btn" data-copy-target="stage1RelayCmd" data-i18n="common.copy">Kopieren</button>
-                <button id="btnS1RelayStop" class="btn btn-sm btn-ghost" data-i18n="common.stop">Stoppen</button>
-              </div>
-            </div>
-            <pre id="stage1RelayCmd" class="codebox"></pre>
-          </div>
-        </div>
-
-        <div class="tab-pane" data-pane="s1-ssh">
-          <div class="info-note" data-i18n="s3.sshNote">
-            Die Original-Software hat keinen SSH-Server. Diesen Tab brauchst du nur, wenn du selbst einen SSH-Server auf dem Router gestartet hast.
-          </div>
-          <div class="form-grid">
-            <div class="field"><label data-i18n="common.routerHost">Router-Adresse</label><input id="s1SSHHost" type="text" value="192.168.0.1" /></div>
-            <div class="field"><label data-i18n="common.port">Port</label><input id="s1SSHPort" type="number" value="22" /></div>
-            <div class="field"><label data-i18n="common.user">Benutzer</label><input id="s1SSHUser" type="text" value="root" /></div>
-            <div class="field"><label data-i18n="common.pass">Passwort</label><input id="s1SSHPass" type="password" /></div>
-          </div>
-          <div class="btn-row">
-            <button id="btnS1SSHPreflight" class="btn btn-secondary" data-i18n="s3.sshPreflightBtn">Schritt A: Sicherheitsprüfung per SSH</button>
-          </div>
-          <div class="stage-box stage-box-warn">
-            <label class="check-row">
-              <input id="s1SSHConfirmChk" type="checkbox" />
-              <span data-i18n="s3.stepB.confirm">Backup und Sicherheitsprüfung passen, ich möchte jetzt weitermachen.</span>
-            </label>
-            <button id="btnS1SSHExecute" class="btn btn-danger" data-i18n="s3.sshExecuteBtn">OK, Zwischensystem per SSH aufspielen</button>
-          </div>
-        </div>
-
-        <details class="tech-details">
-          <summary><svg class="details-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg><span data-i18n="common.moreDetails">Weitere Details</span></summary>
-          <p class="muted small" data-i18n-html="s3.details">Führt das eingebettete <code>router_stage1_initramfs.sh</code> aus. Es prüft das vollständige MTD-Profil, die rootfs-Zuordnung von <code>ubi0</code>, freie LEBs, <code>bad_peb_count</code> und rohes Stock-FIT-Magic <code>0xd00dfeed</code>. Beschrieben wird nur <code>ubi0_0</code> nach RAM-Backup in <code>/tmp/stock_kernel_backup.bin</code> mit 3× MD5-Read-Back und 3× verifiziertem Auto-Rollback. Das Stock-Rootfs <code>ubi0_1</code> bleibt unberührt.</p>
-        </details>
-
-        <div id="stage1PreflightReport" class="report-box hidden"></div>
-        <div id="stage1ExecuteReport" class="report-box hidden"></div>
-
-        <div id="stage1RebootCard" class="alert alert-ok hidden">
-          <p class="alert-lead" data-i18n="s3.reboot.title">Das Zwischensystem ist erfolgreich geprüft. Starte den Router jetzt neu:</p>
-          <div class="btn-row">
-            <button id="btnS1AutoReboot" class="btn btn-primary" data-i18n="s3.reboot.autoBtn">Router jetzt neu starten</button>
-            <button id="btnS1SSHReboot" class="btn btn-secondary" data-i18n="s3.reboot.sshBtn">Erweitert: Neustart über SSH</button>
-          </div>
-          <p class="small" data-i18n="s3.reboot.manual">Alternativ kannst du in einer bereits geöffneten Root-Shell selbst neu starten:</p>
-          <pre class="codebox">sync &amp;&amp; reboot</pre>
-          <p class="small" data-i18n="s3.reboot.desc">
-            Warte 60 bis 90 Sekunden. Danach leuchten Power und Network dauerhaft, während die WLAN-Lampe aus bleibt. Das ist normal. Verbinde deinen PC jetzt per LAN-Kabel mit dem Router und geh weiter zu Schritt 4.
-          </p>
-        </div>
-      </div>
-
-      <div class="step-footer">
-        <button class="btn btn-ghost next-step-btn" data-goto="2">
-          <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5 5.5 8 10 12.5"/></svg>
-          <span data-i18n="nav.back">Zurück</span>
-        </button>
-        <button class="btn btn-primary next-step-btn" data-goto="4">
-          <span data-i18n="nav.toStep4">Weiter zu Schritt 4</span>
-          <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
-        </button>
-      </div>
-    </section>
-
-    <!-- ==================== STEP 4 ==================== -->
-    <section class="step-panel" id="panel-4">
-      <div class="alert alert-info">
-        <p class="alert-text" data-i18n-html="s4.alert">
-          Verbinde deinen PC jetzt per Ethernet-Kabel am LAN-Anschluss. Im Zwischensystem ist der Router nur über den LAN-Anschluss unter <code>192.168.1.1</code> erreichbar. Falls keine Verbindung zustande kommt, stecke das Kabel hinten am Router einfach in die andere Netzwerkbuchse.
-        </p>
-      </div>
-
-      <div class="card">
-        <div class="card-head">
-          <div>
-            <h2 data-i18n="s4.title">4) OpenWrt dauerhaft installieren</h2>
-            <p class="muted" data-i18n="s4.desc">Zuerst prüft das Tool kurz, ob der Router sauber im Zwischensystem läuft und WLAN sowie LTE-Modem erkannt werden. Danach wird dein fertiges OpenWrt fest installiert.</p>
-          </div>
-          <span id="stage2Badge" class="status-text muted">Offen</span>
-        </div>
-
-        <div class="form-grid">
-          <div class="field"><label data-i18n="common.routerHost">Router-Adresse</label><input id="s2Host" type="text" value="192.168.1.1" /></div>
-          <div class="field"><label data-i18n="common.sshPort">SSH-Port</label><input id="s2Port" type="number" value="22" /></div>
-          <div class="field"><label data-i18n="common.user">Benutzer</label><input id="s2User" type="text" value="root" /></div>
-          <div class="field"><label data-i18n="s4.passLabel">Passwort, anfangs leer lassen</label><input id="s2Pass" type="password" data-i18n-placeholder="s4.passPlaceholder" placeholder="Leer lassen" /></div>
-        </div>
-
-        <div class="stage-box">
-          <h3 data-i18n="s4.stepA.title">Schritt A: Router im Zwischensystem prüfen</h3>
-          <p class="muted small" data-i18n="s4.stepA.desc">Prüft Verbindung, Hardware, WLAN-Chips und Mobilfunk-Modem, ohne etwas zu verändern.</p>
-          <div class="btn-row">
-            <button id="btnS2Inspect" class="btn btn-primary" data-i18n="s4.stepA.btn">Verbinden &amp; prüfen</button>
-          </div>
-          <div id="stage2InspectReport" class="report-box hidden"></div>
-        </div>
-
-        <div class="stage-box stage-box-danger">
-          <h3 data-i18n="s4.stepB.title">Schritt B: OpenWrt dauerhaft installieren</h3>
-          <p class="small" data-i18n-html="s4.stepB.desc">
-            Den Router während der Installation 60 bis 90 Sekunden lang <strong>nicht vom Strom trennen</strong>. Er startet danach automatisch ins fertige OpenWrt neu.
-          </p>
-          <label class="check-row">
-            <input id="s2ConfirmChk" type="checkbox" />
-            <span data-i18n="s4.stepB.confirm">Der Router bleibt am Strom, ich möchte OpenWrt jetzt dauerhaft installieren.</span>
-          </label>
-          <div class="btn-row">
-            <button id="btnS2Flash" class="btn btn-danger" data-i18n="s4.stepB.flashBtn">OK, jetzt installieren</button>
-            <button id="btnS2WaitReboot" class="btn btn-secondary" data-i18n="s4.stepB.waitBtn">Auf Neustart warten</button>
-          </div>
-          <div id="stage2FlashReport" class="report-box hidden"></div>
-        </div>
-
-        <details class="tech-details">
-          <summary><svg class="details-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg><span data-i18n="common.moreDetails">Weitere Details</span></summary>
-          <p class="muted small" data-i18n-html="s4.details">Der Flasher prüft per SSH das Gerät, die MD5-Prüfsumme der Übertragung, die Image-Metadaten, die OpenWrt-Signaturvorgaben und den UBI-Speicherplatz. Dann entfernt er das Stock-Volume <code>ubi_rootfs</code>, falls vorhanden, und prüft den Platz erneut. Erst wenn <code>sysupgrade -T -n</code> erfolgreich ist, startet die Installation mit <code>sysupgrade -n</code>.</p>
-        </details>
-      </div>
-
-      <div class="step-footer">
-        <button class="btn btn-ghost next-step-btn" data-goto="3">
-          <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5 5.5 8 10 12.5"/></svg>
-          <span data-i18n="nav.back">Zurück</span>
-        </button>
-        <button class="btn btn-primary next-step-btn" data-goto="5">
-          <span data-i18n="nav.toStep5">Weiter zu Schritt 5</span>
-          <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
-        </button>
-      </div>
-    </section>
-
-    <!-- ==================== STEP 5 ==================== -->
-    <section class="step-panel" id="panel-5">
-      <div class="card">
-        <div class="card-head">
-          <div>
-            <h2 data-i18n="s5.title">5) Abschluss &amp; volle Geschwindigkeit</h2>
-            <p class="muted" data-i18n="s5.desc">Prüft nach dem Neustart, ob OpenWrt dauerhaft läuft, ob WLAN und LTE-Modem bereit sind und ob alle 4 Prozessorkerne genutzt werden.</p>
-          </div>
-          <span id="postInstallBadge" class="status-text muted">Offen</span>
-        </div>
-
-        <div class="btn-row">
-          <button id="btnPostVerify" class="btn btn-primary" data-i18n="s5.verifyBtn">Installation prüfen</button>
-        </div>
-
-        <div id="postInstallReport" class="report-box hidden"></div>
-
-        <h3 style="margin-top:18px;" data-i18n="s5.improvements">Wichtige Verbesserungen</h3>
-        <div class="fix-grid">
-          <div id="irqTuningCard" class="fix-card fix-card-primary">
-            <div>
-              <h4 data-i18n="s5.irq.title">Volle Geschwindigkeit auf allen 4 Kernen</h4>
-              <p class="muted small" data-i18n="s5.irq.desc">
-                Ohne diese Einstellung bremst ein einzelner Prozessorkern LTE und WLAN oft bei etwa 100 Mbit/s aus. Mit einem Klick verteilt der Router die Last dauerhaft auf alle 4 Kerne.
-              </p>
-              <details class="tech-details">
-                <summary><svg class="details-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg><span data-i18n="common.moreDetails">Weitere Details</span></summary>
-                <p class="muted small" data-i18n-html="s5.irq.details">Aktiviert Software Flow Offloading, setzt <code>packet_steering=2</code> und installiert <code>/usr/sbin/mf289f-tune-irq.sh</code> samt Net-Hotplug upgrade-sicher in <code>/etc/sysupgrade.conf</code>.</p>
-              </details>
-            </div>
-            <button id="btnInstallIRQ" class="btn btn-primary" data-i18n="s5.irq.btn">4-Kern-Fix aktivieren</button>
-          </div>
-
-          <div class="fix-card">
-            <div>
-              <h4 data-i18n="s5.watchcat.title">Automatische LTE-Wiederverbindung</h4>
-              <p class="muted small" data-i18n="s5.watchcat.desc">
-                Falls die Mobilfunkverbindung einmal abreißt, baut dieses Skript nur die LTE-Verbindung sauber neu auf, ohne dein WLAN oder lokale Geräte zu unterbrechen.
-              </p>
-              <details class="tech-details">
-                <summary><svg class="details-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg><span data-i18n="common.moreDetails">Weitere Details</span></summary>
-                <p class="muted small" data-i18n-html="s5.watchcat.details">Installiert <code>/usr/sbin/lte-reconnect.sh</code> für Watchcat im Modus <code>run_script</code>, damit <code>ifdown lte</code> und <code>ifup lte</code> statt bloßem Link-Neustart laufen, persistent in <code>/etc/sysupgrade.conf</code>.</p>
-              </details>
-            </div>
-            <button id="btnInstallWatchcat" class="btn btn-secondary" data-i18n="s5.watchcat.btn">LTE-Reconnect installieren</button>
-          </div>
-        </div>
-
-        <div class="stage-box">
-          <h3 data-i18n="s5.checklist.title">Die wichtigsten letzten Schritte</h3>
-          <ol class="checklist">
-            <li data-i18n-html="s5.checklist.1">Öffne <a href="https://192.168.1.1" target="_blank" rel="noopener">https://192.168.1.1</a>, melde dich beim ersten Mal ohne Passwort an und vergib unter <em>System <svg class="crumb-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg> Administration</em> ein starkes Passwort.</li>
-            <li data-i18n-html="s5.checklist.2">Lege unter <em>Network <svg class="crumb-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg> Interfaces <svg class="crumb-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg> Add new interface</em> eine neue Verbindung namens <code>lte</code> an, mit Protokoll <em>QMI Cellular</em>, Gerät <code>/dev/cdc-wdm0</code>, deinem Anbieter-APN wie <code>web.vodafone.de</code>, PDP <em>IPv4/IPv6</em> und der Firewall-Zone <code>wan</code>.</li>
-            <li data-i18n="s5.checklist.3">Prüfe oben, ob der 4-Kern-Geschwindigkeits-Fix durch dein eigenes Image bereits aktiv ist, oder aktiviere ihn mit einem Klick.</li>
-            <li data-i18n-html="s5.checklist.4">Speichere unter <em>System <svg class="crumb-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg> Backup / Flash Firmware <svg class="crumb-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg> Generate archive</em> eine Sicherung und bewahre sie zusammen mit dem Vollbackup sicher auf.</li>
-          </ol>
-        </div>
-      </div>
-
-      <div class="step-footer">
-        <button class="btn btn-ghost next-step-btn" data-goto="4">
-          <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5 5.5 8 10 12.5"/></svg>
-          <span data-i18n="nav.back">Zurück</span>
-        </button>
-        <span class="muted small" data-i18n="s5.ledNote">Power und Network leuchten dauerhaft, die WLAN-Lampe blinkt erst bei Datenverkehr.</span>
-      </div>
-    </section>
-
-    <!-- ==================== DEVICE SUPPORT REPORT ==================== -->
-    <section id="supportReportCard" class="card support-card hidden">
-      <div class="card-head">
-        <div>
-          <h3 data-i18n="support.title">Gerätebericht für GitHub-Issue</h3>
-          <p class="muted small" data-i18n="support.desc">Nur lesend gesammelt. Es wurde nichts auf den Flash geschrieben, und MAC-Adressen, IMEI, Passwörter sowie ART-Kalibrierungsdaten sind ausgeschlossen.</p>
-        </div>
-        <div class="btn-row" style="margin:0;">
-          <button class="btn btn-secondary copy-btn" data-copy-target="supportReportText" data-i18n="support.copyBtn">Für GitHub kopieren</button>
-          <a id="supportReportIssueLink" class="btn btn-primary" href="https://github.com/synistr/zte-openwrt-flasher/issues/new?template=compatibility_report.yml" target="_blank" rel="noopener" data-i18n="support.openIssue">GitHub-Issue öffnen</a>
-        </div>
-      </div>
-      <div id="supportReportSaved" class="muted small mono hidden" style="margin-bottom:8px;"></div>
-      <pre id="supportReportText" class="codebox support-codebox"></pre>
-    </section>
-
-    <!-- ==================== LIVE LOG CONSOLE ==================== -->
-    <section class="log-panel">
-      <div class="log-head">
-        <div class="log-title">
-          <span class="log-heading" data-i18n="log.title">Live-Protokoll</span>
-          <span id="logCount" class="muted small mono">0</span>
-        </div>
-        <div class="log-controls">
-          <label class="small muted"><input id="autoScrollChk" type="checkbox" checked /> <span data-i18n="log.autoScroll">Auto-Scroll</span></label>
-          <button id="btnCopyLogs" class="btn btn-sm btn-ghost" data-i18n="common.copy">Kopieren</button>
-          <button id="btnToggleLogs" class="btn btn-sm btn-ghost">Einklappen</button>
-        </div>
-      </div>
-      <div id="logStream" class="log-stream"></div>
-    </section>
-  </main>
-
-  <script src="/static/app.js"></script>
+  <div class="toasts" id="toastBox" aria-live="polite"></div>
 </body>
 </html>

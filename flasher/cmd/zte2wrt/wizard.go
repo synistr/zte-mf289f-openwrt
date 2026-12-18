@@ -20,6 +20,7 @@ import (
 	"github.com/synistr/zte-openwrt-flasher/flasher/internal/device"
 	"github.com/synistr/zte-openwrt-flasher/flasher/internal/fit"
 	"github.com/synistr/zte-openwrt-flasher/flasher/internal/images"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/report"
 	"github.com/synistr/zte-openwrt-flasher/flasher/internal/stage1"
 	"github.com/synistr/zte-openwrt-flasher/flasher/internal/stage2"
 	"github.com/synistr/zte-openwrt-flasher/flasher/internal/stockroot"
@@ -42,6 +43,7 @@ type wizardOptions struct {
 	sshPort        int
 	sshUser        string
 	sshPassword    string
+	reportURL      string // success-report relay; empty turns reports off
 }
 
 type wizardHooks struct {
@@ -61,6 +63,8 @@ type wizardHooks struct {
 	installIRQ              func(context.Context, stage2.SSHExecutor) error
 	installWatchcat         func(context.Context, stage2.SSHExecutor) error
 	collectSupport          func(context.Context, transport.Runner, support.CollectOptions) (*support.Report, error)
+	sendReport              func(context.Context, string, any) *report.Result
+	readLayout              func(context.Context, transport.Runner) *backup.RouterLayout
 	sleep                   func(context.Context, time.Duration) error
 }
 
@@ -81,6 +85,7 @@ type wizardApp struct {
 	lastInstall               *stage2.SysupgradeRunResult
 	usedBuildrootWiFi         bool
 	untestedFirmwareConfirmed bool
+	seenOffered               bool
 }
 
 func parseWizardStartStep(raw string) (int, error) {
@@ -183,6 +188,10 @@ func newWizardApp(opts wizardOptions, stdin io.Reader, stdout, stderr io.Writer)
 			return stage2.InstallWatchcatLTEReconnect(ctx, exec, w.lastInstall, func(msg string) { w.log("postinstall", msg) })
 		},
 		collectSupport: support.Collect,
+		sendReport: func(ctx context.Context, url string, p any) *report.Result {
+			return report.Send(ctx, nil, url, p)
+		},
+		readLayout: backup.ReadRouterLayout,
 		sleep: func(ctx context.Context, d time.Duration) error {
 			select {
 			case <-ctx.Done():
@@ -331,6 +340,7 @@ func (w *wizardApp) probeStock(ctx context.Context) error {
 		return err
 	}
 	w.lastProbe = rep
+	w.offerSeenReport(ctx, client, rep)
 	if err := device.CheckStockModel(w.opts.deviceID, rep.DeviceID, rep.Firmware); err != nil {
 		return fmt.Errorf("%s: %w", w.tr("Falsches Geräteprofil", "Device profile mismatch"), err)
 	}
@@ -365,6 +375,42 @@ func (w *wizardApp) probeStock(ctx context.Context) error {
 		w.untestedFirmwareConfirmed = true
 	}
 	return nil
+}
+
+// offerSeenReport asks once whether to send the firmware name and partition
+// table of a router with untested firmware or an unknown flash layout. A
+// failure here never stops the run.
+func (w *wizardApp) offerSeenReport(ctx context.Context, client transport.Runner, rep *stockroot.ProbeReport) {
+	if w.opts.reportURL == "" || w.seenOffered || w.hooks.readLayout == nil {
+		return
+	}
+	payload, err := report.NewSeen(w.hooks.readLayout(ctx, client), rep.Firmware, rep.VerifiedFirmware, webui.AppVersion)
+	if err != nil {
+		return
+	}
+	w.seenOffered = true
+	if payload.Verdict == report.VerdictUnsupported {
+		fmt.Fprintln(w.stdout, w.tr(
+			"\nDie Flash-Aufteilung dieses Routers passt zu keinem unterstützten Profil.",
+			"\nThis router's flash layout matches no supported profile.",
+		))
+	} else {
+		fmt.Fprintf(w.stdout, w.tr("\n%s ist für den %s noch nicht getestet.\n", "\n%s hasn't been tested on the %s yet.\n"), rep.Firmware, payload.Model)
+	}
+	fmt.Fprintln(w.stdout, w.tr(
+		"Anonym, damit die Unterstützung ergänzt werden kann. MAC-Adresse, IMEI, Seriennummer und Passwörter werden nicht gesendet.",
+		"Anonymous, so support can be added. No MAC address, IMEI, serial number or password is sent.",
+	))
+	send, err := w.confirmDefaultYes(w.tr("Firmware-Namen und Partitionstabelle senden?", "Send firmware name and partition table?"))
+	if err != nil || !send {
+		return
+	}
+	res := w.hooks.sendReport(ctx, w.opts.reportURL, payload)
+	if res.Error != "" {
+		w.log("report", w.tr("Nicht gesendet: ", "Not sent: ")+res.Error)
+		return
+	}
+	fmt.Fprintf(w.stdout, "%s %s\n", w.tr("Gesendet:", "Sent:"), res.IssueURL)
 }
 
 func (w *wizardApp) emitSupportReport(ctx context.Context, runner transport.Runner, trigger, failureReason string) {
@@ -925,18 +971,18 @@ func (w *wizardApp) runStage2(ctx context.Context, sysRep *fit.SysupgradeReport,
 func (w *wizardApp) finish(ctx context.Context, justRebooted bool) error {
 	w.heading(w.tr("5) Abschluss und volle Geschwindigkeit", "5) Post-install verification and speed tuning"))
 
-	var report *stage2.PostInstallReport
+	var post *stage2.PostInstallReport
 	autoRetries := 0
 	if justRebooted {
 		autoRetries = 6
 	}
 	for {
 		var err error
-		report, err = w.hooks.verifyPost(ctx, w.ssh())
+		post, err = w.hooks.verifyPost(ctx, w.ssh())
 		if err == nil {
-			report.CheckInstallation(w.lastInstall)
+			post.CheckInstallation(w.lastInstall)
 		}
-		if err == nil && report.AllHealthy && !report.FirstBootPending {
+		if err == nil && post.AllHealthy && !post.FirstBootPending {
 			break
 		}
 		if ctx.Err() != nil {
@@ -946,10 +992,10 @@ func (w *wizardApp) finish(ctx context.Context, justRebooted bool) error {
 			autoRetries--
 			if err != nil {
 				w.log("postinstall", fmt.Sprintf(w.tr("Erster Start läuft noch (%v), warte 5 Sekunden ...", "First boot still settling (%v), waiting 5 seconds ..."), err))
-			} else if report.FirstBootPending {
+			} else if post.FirstBootPending {
 				w.log("postinstall", w.tr("Erster Start schließt Erstkonfiguration (/etc/uci-defaults) noch ab, warte 5 Sekunden ...", "First boot is still finishing initial setup (/etc/uci-defaults), waiting 5 seconds ..."))
 			} else {
-				w.log("postinstall", fmt.Sprintf(w.tr("Erster Start läuft noch (%s), warte 5 Sekunden ...", "First boot still settling (%s), waiting 5 seconds ..."), strings.Join(append(report.Errors, report.Warnings...), "; ")))
+				w.log("postinstall", fmt.Sprintf(w.tr("Erster Start läuft noch (%s), warte 5 Sekunden ...", "First boot still settling (%s), waiting 5 seconds ..."), strings.Join(append(post.Errors, post.Warnings...), "; ")))
 			}
 			if serr := w.hooks.sleep(ctx, 5*time.Second); serr != nil {
 				return serr
@@ -959,7 +1005,7 @@ func (w *wizardApp) finish(ctx context.Context, justRebooted bool) error {
 		if err != nil {
 			w.log("postinstall", fmt.Sprintf(w.tr("Post-Install-Prüfung fehlgeschlagen: %v", "Post-install verification failed: %v"), err))
 		} else {
-			w.log("postinstall", w.tr("OpenWrt ist noch nicht gesund: ", "OpenWrt is not healthy yet: ")+strings.Join(append(report.Errors, report.Warnings...), "; "))
+			w.log("postinstall", w.tr("OpenWrt ist noch nicht gesund: ", "OpenWrt is not healthy yet: ")+strings.Join(append(post.Errors, post.Warnings...), "; "))
 		}
 		fmt.Fprintln(w.stdout, w.tr(
 			"Zum späteren Prüfen: zte2wrt wizard --from postinstall",
@@ -975,17 +1021,17 @@ func (w *wizardApp) finish(ctx context.Context, justRebooted bool) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", w.tr("Post-Install-Prüfung", "post-install verification"), err)
 		}
-		return fmt.Errorf("%s: %s", w.tr("OpenWrt ist noch nicht gesund", "OpenWrt is not healthy yet"), strings.Join(append(report.Errors, report.Warnings...), "; "))
+		return fmt.Errorf("%s: %s", w.tr("OpenWrt ist noch nicht gesund", "OpenWrt is not healthy yet"), strings.Join(append(post.Errors, post.Warnings...), "; "))
 	}
 
-	for _, warn := range report.Warnings {
+	for _, warn := range post.Warnings {
 		w.log("postinstall", w.tr("WARNUNG: ", "WARNING: ")+warn)
 	}
 	w.log("postinstall", fmt.Sprintf(w.tr(
 		"OpenWrt %s läuft dauerhaft und UBI ist gesund",
 		"OpenWrt %s is running permanently and UBI is healthy",
-	), report.OpenWrtRelease))
-	if (report.DeviceID == "" || report.DeviceID == device.MF289F) && !report.MultiCoreTuningActive {
+	), post.OpenWrtRelease))
+	if (post.DeviceID == "" || post.DeviceID == device.MF289F) && !post.MultiCoreTuningActive {
 		install, err := w.confirm(w.tr(
 			"4-Kern-Geschwindigkeits-Fix jetzt aktivieren?",
 			"Enable 4-core IRQ/RPS speed tuning now?",
@@ -997,6 +1043,7 @@ func (w *wizardApp) finish(ctx context.Context, justRebooted bool) error {
 			if err := w.hooks.installIRQ(ctx, w.ssh()); err != nil {
 				return fmt.Errorf("%s: %w", w.tr("4-Kern-Fix", "4-core tuning"), err)
 			}
+			post.MultiCoreTuningActive = true
 		}
 	}
 	watchcat, err := w.confirm(w.tr(
@@ -1010,6 +1057,9 @@ func (w *wizardApp) finish(ctx context.Context, justRebooted bool) error {
 		if err := w.hooks.installWatchcat(ctx, w.ssh()); err != nil {
 			return fmt.Errorf("%s: %w", w.tr("LTE-Reconnect", "LTE reconnect"), err)
 		}
+	}
+	if err := w.offerSuccessReport(ctx, post); err != nil {
+		return err
 	}
 	fmt.Fprintf(w.stdout, w.tr(
 		"\nFertig. Öffne https://%s und vergib zuerst ein Root-Passwort.\n",
@@ -1081,6 +1131,34 @@ func (w *wizardApp) execute(ctx context.Context) error {
 	}
 }
 
+// offerSuccessReport asks once whether to send the anonymous success report
+// for the install this run made. Resumed runs without the stock probe skip it,
+// because the stock firmware is unknown there.
+func (w *wizardApp) offerSuccessReport(ctx context.Context, post *stage2.PostInstallReport) error {
+	if w.opts.reportURL == "" || w.lastProbe == nil {
+		return nil
+	}
+	payload, err := report.NewSuccess(post, w.lastInstall, w.lastProbe.Firmware, w.lastProbe.VerifiedFirmware, webui.AppVersion)
+	if err != nil {
+		return nil
+	}
+	fmt.Fprintln(w.stdout, w.tr(
+		"\nAnonym, nur mit Modell, Firmware und OpenWrt-Version, damit andere sehen, dass diese Firmware funktioniert. MAC-Adresse, IMEI, Seriennummer und Passwörter werden nicht gesendet.",
+		"\nAnonymous, with only the model, firmware and OpenWrt version, so others can see this firmware works. No MAC address, IMEI, serial number or password is sent.",
+	))
+	send, err := w.confirmDefaultYes(w.tr("Erfolgsbericht senden?", "Send success report?"))
+	if err != nil || !send {
+		return err
+	}
+	res := w.hooks.sendReport(ctx, w.opts.reportURL, payload)
+	if res.Error != "" {
+		w.log("report", w.tr("Erfolgsbericht nicht gesendet: ", "Success report not sent: ")+res.Error)
+		return nil
+	}
+	fmt.Fprintf(w.stdout, "%s %s\n", w.tr("Erfolgsbericht gesendet:", "Success report sent:"), res.IssueURL)
+	return nil
+}
+
 func cmdWizard(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("wizard", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -1096,6 +1174,7 @@ func cmdWizard(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.IntVar(&opts.sshPort, "ssh-port", 22, "OpenWrt SSH port")
 	fs.StringVar(&opts.sshUser, "ssh-user", "root", "OpenWrt SSH user")
 	fs.StringVar(&opts.sshPassword, "ssh-password", "", "OpenWrt SSH password, normally empty on first boot")
+	fs.StringVar(&opts.reportURL, "report-url", report.DefaultURL, "Service for anonymous reports (empty turns them off)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}

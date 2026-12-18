@@ -12,3 +12,4 @@ flasher/zte2wrt
 flasher/zte2wrt.exe
 flasher/dist/
 dist/
+.wrangler/
