@@ -973,6 +973,7 @@ func cmdServe(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	srvHandler.ReportURL = strings.TrimSpace(*reportURL)
+	srvHandler.ResumePendingReports(lang == "en")
 
 	ln, err := net.Listen("tcp", *addr)
 	if err != nil && *addr == defaultAddr {
@@ -1030,8 +1031,8 @@ func cmdServe(args []string, stdout, stderr io.Writer) int {
 		defer cancelReport()
 		if url := srvHandler.SendPendingReports(reportCtx, lang == "en"); url != "" {
 			fmt.Fprintf(stdout, trLang(lang,
-				"Firmware-Name und Partitionstabelle anonym gesendet: %s\n",
-				"Firmware name and partition table sent anonymously: %s\n"), url)
+				"Anonymer Bericht gesendet: %s\n",
+				"Anonymous report sent: %s\n"), url)
 		}
 		return 0
 	case err := <-errCh:

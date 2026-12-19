@@ -62,7 +62,7 @@ function validateWorks(body) {
   };
 }
 
-const REASONS = ["unreachable", "denied", "other"];
+const REASONS = ["unreachable", "factory-mode", "no-chksvr", "no-callback", "denied", "other"];
 
 function validateSeen(body) {
   if (!text(body.tool_version, PATTERNS.tool_version)) return { error: "invalid tool_version" };
@@ -178,7 +178,14 @@ async function describe(r) {
     };
   }
   if (r.verdict === "noaccess") {
-    const why = { unreachable: "the router did not answer", denied: "the router answered but gave no root access", other: "the check failed" }[r.reason];
+    const why = {
+      unreachable: "the router did not answer",
+      "factory-mode": "factory mode could not be enabled through the web API",
+      "no-chksvr": "factory mode enabled, but chkSvr did not start",
+      "no-callback": "chkSvr answered, but the root command never called back",
+      denied: "the router answered but gave no root access",
+      other: "the check failed",
+    }[r.reason];
     return {
       label: "seen",
       title: `[No access]: ${r.firmware}`,

@@ -396,6 +396,21 @@ test("a verified install sends one success report when opted in, else offers Git
   assert.match(b.$("doneShareText").textContent, /BD_MF286DV1\.0\.0B21 isn’t on the tested list/);
   assert.equal(b.hidden("btnSendSuccess"), true);
   assert.match(b.$("doneGithubLink").href, /template=compatibility_report\.yml&title=.*Works.*&report=.*it%20worked/);
+
+  // Offline failure queues the report and retries when the browser comes back online.
+  const c = await start(done, { responses: { ...withService, "/api/report/success": { error: "offline", retryable: true } } });
+  await flush();
+  c.push({ ...done, success_pending: true, success_report: { error: "offline", retryable: true } });
+  assert.match(c.$("doneShareText").textContent, /No internet yet/);
+  assert.equal(c.hidden("btnSendSuccess"), false);
+  const beforeOnline = c.requests.filter(([u]) => u === "/api/report/success").length;
+  c.listeners.online();
+  await flush();
+  assert.equal(c.requests.filter(([u]) => u === "/api/report/success").length, beforeOnline + 1, "online event retries queued report");
+  c.$("shareResultChk").checked = false;
+  c.change("shareResultChk");
+  await flush();
+  assert.equal(c.requests.filter(([u, body]) => u === "/api/report/success" && body?.action === "disarm").length, 1, "unticking disarms queued report");
 });
 
 test("a ticked layout report goes out when the user leaves the step or closes the page", async () => {

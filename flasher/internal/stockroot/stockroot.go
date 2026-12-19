@@ -44,6 +44,17 @@ const (
 	resultTailSize          = 128
 )
 
+var (
+	// Sentinel errors classifying where a stock root probe failed.
+	ErrFactoryMode  = errors.New("factory mode could not be enabled")
+	ErrChkSvrClosed = errors.New("chkSvr did not start")
+	ErrNoCallback   = errors.New("router did not call back")
+	ErrAccessDenied = errors.New("root access denied")
+
+	errWebAPI       = errors.New("stock web API")
+	factoryModeWait = 6 * time.Second
+)
+
 // IsVerifiedFirmware reports whether a stock cr_version has an exact supported
 // installation profile. Other builds are not blocked here; callers warn and let
 // the user choose to continue while MTD/UBI/FIT guards still apply.
@@ -127,7 +138,7 @@ func (c *Client) Probe(ctx context.Context) (*ProbeReport, error) {
 	}
 	identity := strings.TrimSpace(res.Stdout)
 	if res.ExitCode != 0 || !strings.Contains(identity, "uid=0(") {
-		return nil, fmt.Errorf("chkSvr command did not return uid 0 (exit %d): %s", res.ExitCode, identity)
+		return nil, fmt.Errorf("%w: chkSvr command did not return uid 0 (exit %d): %s", ErrAccessDenied, res.ExitCode, identity)
 	}
 	profile, profileOK := device.ByStockFirmware(firmware)
 	report := &ProbeReport{
@@ -203,15 +214,15 @@ func (c *Client) goformGet(ctx context.Context, httpClient *http.Client, cmd str
 		return "", err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("HTTP %d reading %s", resp.StatusCode, cmd)
+		return "", fmt.Errorf("%w: HTTP %d reading %s", errWebAPI, resp.StatusCode, cmd)
 	}
 	var payload map[string]string
 	if err := json.Unmarshal(body, &payload); err != nil {
-		return "", fmt.Errorf("decode %s JSON response: %w", cmd, err)
+		return "", fmt.Errorf("%w: decode %s JSON response: %v", errWebAPI, cmd, err)
 	}
 	val := strings.TrimSpace(payload[cmd])
 	if val == "" {
-		return "", fmt.Errorf("missing %s in stock web API response", cmd)
+		return "", fmt.Errorf("%w: missing %s in stock web API response", errWebAPI, cmd)
 	}
 	return val, nil
 }
@@ -242,17 +253,23 @@ func (c *Client) EnableFactoryMode(ctx context.Context) error {
 		},
 	}
 
+	wrapGet := func(step string, err error) error {
+		if errors.Is(err, errWebAPI) {
+			return fmt.Errorf("%w: %s: %v", ErrFactoryMode, step, err)
+		}
+		return fmt.Errorf("%s: %w", step, err)
+	}
 	waInner, err := c.goformGet(httpCtx, httpClient, "wa_inner_version")
 	if err != nil {
-		return fmt.Errorf("read wa_inner_version: %w", err)
+		return wrapGet("read wa_inner_version", err)
 	}
 	crVersion, err := c.goformGet(httpCtx, httpClient, "cr_version")
 	if err != nil {
-		return fmt.Errorf("read cr_version: %w", err)
+		return wrapGet("read cr_version", err)
 	}
 	rd, err := c.goformGet(httpCtx, httpClient, "RD")
 	if err != nil {
-		return fmt.Errorf("read RD token: %w", err)
+		return wrapGet("read RD token", err)
 	}
 
 	ad := md5Hex(md5Hex(waInner+crVersion) + rd)
@@ -275,14 +292,14 @@ func (c *Client) EnableFactoryMode(ctx context.Context) error {
 		return fmt.Errorf("read CHANGE_MODE response: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("CHANGE_MODE returned HTTP %d", resp.StatusCode)
+		return fmt.Errorf("%w: CHANGE_MODE returned HTTP %d", ErrFactoryMode, resp.StatusCode)
 	}
 	var res map[string]string
 	if err := json.Unmarshal(body, &res); err != nil {
-		return fmt.Errorf("decode CHANGE_MODE response: %w", err)
+		return fmt.Errorf("%w: decode CHANGE_MODE response: %v", ErrFactoryMode, err)
 	}
 	if res["result"] != "success" {
-		return fmt.Errorf("CHANGE_MODE returned result %q", res["result"])
+		return fmt.Errorf("%w: CHANGE_MODE returned result %q", ErrFactoryMode, res["result"])
 	}
 	return nil
 }
@@ -299,16 +316,22 @@ func (c *Client) dialChkSvr(ctx context.Context) (net.Conn, error) {
 	}
 	enableErr := c.EnableFactoryMode(ctx)
 	if enableErr != nil {
+		if errors.Is(enableErr, ErrFactoryMode) {
+			return nil, fmt.Errorf("%w (chkSvr %s: %v)", enableErr, addr, err)
+		}
 		return nil, fmt.Errorf("connect chkSvr %s: %w (auto-enable factory mode failed: %v)", addr, err, enableErr)
 	}
-	waitDeadline := time.Now().Add(6 * time.Second)
+	waitDeadline := time.Now().Add(factoryModeWait)
 	for {
 		conn, lastErr := d.DialContext(ctx, "tcp4", addr)
 		if lastErr == nil {
 			return conn, nil
 		}
-		if ctx.Err() != nil || time.Now().After(waitDeadline) {
-			return nil, fmt.Errorf("factory mode enabled, but chkSvr %s did not start in time: %w", addr, lastErr)
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("factory mode enabled, waiting for chkSvr %s: %w", addr, ctx.Err())
+		}
+		if time.Now().After(waitDeadline) {
+			return nil, fmt.Errorf("%w on %s after enabling factory mode: %v", ErrChkSvrClosed, addr, lastErr)
 		}
 		select {
 		case <-ctx.Done():
@@ -616,14 +639,17 @@ func (c *Client) runCommand(ctx context.Context, command string, dst io.Writer, 
 		return nil, err
 	}
 	if resp[0] != 0xd1 {
-		return nil, fmt.Errorf("unexpected chkSvr response opcode 0x%02x", resp[0])
+		return nil, fmt.Errorf("%w: unexpected chkSvr response opcode 0x%02x", ErrAccessDenied, resp[0])
 	}
 	if resp[1] != 0 {
-		return nil, fmt.Errorf("chkSvr command transport failed with status 0x%02x", resp[1])
+		return nil, fmt.Errorf("%w: chkSvr command transport failed with status 0x%02x", ErrAccessDenied, resp[1])
 	}
 
 	select {
 	case <-ctx.Done():
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, fmt.Errorf("%w (blocked by firewall or patched 0xd1): %w", ErrNoCallback, ctx.Err())
+		}
 		return nil, ctx.Err()
 	case result := <-callback.resultCh:
 		if result.err != nil {

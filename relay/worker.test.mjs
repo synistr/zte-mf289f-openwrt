@@ -93,18 +93,29 @@ test("malformed seen reports are rejected before GitHub", async () => {
 });
 
 test("a router without access opens a no-access issue with a coarse reason only", async () => {
-  let calls = fakeGitHub();
-  const noAccess = { kind: "seen", verdict: "noaccess", tool_version: "1.2.2", firmware: "BD_MF287PROV1.0.0B04", reason: "denied" };
-  let res = await post(noAccess);
-  assert.equal(res.status, 200);
-  const created = calls.find(([m, p]) => m === "POST" && p === "/repos/o/r/issues");
-  assert.equal(created[2].title, "[No access]: BD_MF287PROV1.0.0B04");
-  assert.deepEqual(created[2].labels, ["seen"]);
-  assert.match(created[2].body, /gave no root access/);
-  const comment = calls.find(([m, p]) => m === "POST" && p.endsWith("/comments"));
-  assert.match(comment[2].body, /\| denied \| 1\.2\.2 \|/);
+  const cases = [
+    ["denied", /gave no root access/],
+    ["factory-mode", /factory mode could not be enabled/],
+    ["no-chksvr", /chkSvr did not start/],
+    ["no-callback", /never called back/],
+    ["unreachable", /did not answer/],
+    ["other", /check failed/],
+  ];
+  for (const [reason, wantBody] of cases) {
+    const calls = fakeGitHub();
+    const noAccess = { kind: "seen", verdict: "noaccess", tool_version: "1.2.4", firmware: "CR_VDFDEMF289FV1.0.0B11", reason };
+    const res = await post(noAccess);
+    assert.equal(res.status, 200, reason);
+    const created = calls.find(([m, p]) => m === "POST" && p === "/repos/o/r/issues");
+    assert.equal(created[2].title, "[No access]: CR_VDFDEMF289FV1.0.0B11");
+    assert.deepEqual(created[2].labels, ["seen"]);
+    assert.match(created[2].body, wantBody);
+    const comment = calls.find(([m, p]) => m === "POST" && p.endsWith("/comments"));
+    assert.match(comment[2].body, new RegExp(`\\| ${reason} \\| 1\\.2\\.4 \\|`));
+  }
 
-  calls = fakeGitHub();
+  const calls = fakeGitHub();
+  const noAccess = { kind: "seen", verdict: "noaccess", tool_version: "1.2.2", firmware: "BD_MF287PROV1.0.0B04", reason: "denied" };
   for (const bad of [{ ...noAccess, reason: "192.168.0.1 refused" }, { ...noAccess, firmware: "" }, { ...noAccess, partitions: [{ mtd: "mtd0" }] }]) {
     assert.equal((await post(bad)).status, 400, JSON.stringify(bad));
   }

@@ -12,6 +12,7 @@ import (
 	"github.com/synistr/zte-openwrt-flasher/flasher/internal/backup"
 	"github.com/synistr/zte-openwrt-flasher/flasher/internal/device"
 	"github.com/synistr/zte-openwrt-flasher/flasher/internal/fit"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/report"
 	"github.com/synistr/zte-openwrt-flasher/flasher/internal/stage1"
 	"github.com/synistr/zte-openwrt-flasher/flasher/internal/stage2"
 	"github.com/synistr/zte-openwrt-flasher/flasher/internal/stockroot"
@@ -68,6 +69,7 @@ type StateSnapshot struct {
 	StockFirmware   string                         `json:"stock_firmware,omitempty"`
 	StockFirmwareOK bool                           `json:"stock_firmware_verified,omitempty"`
 	SuccessReport   *SuccessReport                 `json:"success_report,omitempty"`
+	SuccessPending  bool                           `json:"success_pending,omitempty"`
 	SeenReport      *SuccessReport                 `json:"seen_report,omitempty"`
 	Initramfs       *fit.InitramfsReport           `json:"initramfs,omitempty"`
 	Sysupgrade      *fit.SysupgradeReport          `json:"sysupgrade,omitempty"`
@@ -100,8 +102,11 @@ type persistedState struct {
 	Stage1Execute       *stage1.Result              `json:"stage1_execute,omitempty"`
 	Stage2Result        *stage2.SysupgradeRunResult `json:"stage2_result,omitempty"`
 	// The stock firmware string survives the restart into OpenWrt for the success report.
-	StockFirmware         string `json:"stock_firmware,omitempty"`
-	StockFirmwareVerified bool   `json:"stock_firmware_verified,omitempty"`
+	StockFirmware         string            `json:"stock_firmware,omitempty"`
+	StockFirmwareVerified bool              `json:"stock_firmware_verified,omitempty"`
+	SeenSent              map[string]string `json:"seen_sent,omitempty"`
+	SuccessSent           map[string]string `json:"success_sent,omitempty"`
+	PendingSuccess        *report.Success   `json:"pending_success,omitempty"`
 }
 
 type sseEvent struct {
@@ -130,12 +135,21 @@ type AppState struct {
 	stockFirmware         string
 	stockFirmwareVerified bool
 	successReport         *SuccessReport
+	successSent           map[string]string
+	pendingSuccess        *report.Success
+	successSending        bool
+	successRetrying       bool
+	successDisarmed       uint64
+	retryStopCh           chan struct{}
 	// Early report for untested firmware or an unknown layout, and the
 	// firmware and verdict it was sent for.
 	seenReport     *SuccessReport
 	seenFor        string
 	seenArmed      string // key of a report to send when the user leaves or ZTE2WRT closes
 	seenSending    bool
+	seenSent       map[string]string
+	done           chan struct{}
+	closeOnce      sync.Once
 	initramfs      *fit.InitramfsReport
 	sysupgrade     *fit.SysupgradeReport
 	backupDir      string
@@ -181,6 +195,9 @@ func NewAppState(workspaceDir string) (*AppState, error) {
 		workspaceDir: absDir,
 		logFile:      logF,
 		backupDir:    defaultBackupDir,
+		seenSent:     make(map[string]string),
+		successSent:  make(map[string]string),
+		done:         make(chan struct{}),
 		subs:         make(map[chan sseEvent]struct{}),
 	}
 	s.loadPersisted()
@@ -190,9 +207,15 @@ func NewAppState(workspaceDir string) (*AppState, error) {
 
 // Close shuts down active relays and closes flasher.log cleanly.
 func (s *AppState) Close() {
+	s.closeOnce.Do(func() { close(s.done) })
 	s.mu.Lock()
 	if s.cancelFn != nil {
 		s.cancelFn()
+	}
+	if s.retryStopCh != nil {
+		close(s.retryStopCh)
+		s.retryStopCh = nil
+		s.successRetrying = false
 	}
 	br := s.backupRelay
 	s.backupRelay = nil
@@ -248,10 +271,47 @@ func (s *AppState) loadPersisted() {
 		s.stage1RebootPending = p.Version == workspaceVersion && p.Stage1RebootPending && p.Stage2Result == nil && s.initramfs != nil
 	}
 	s.stockFirmware, s.stockFirmwareVerified = p.StockFirmware, p.StockFirmwareVerified
+	for k, v := range p.SeenSent {
+		if k != "" && v != "" {
+			s.seenSent[k] = v
+		}
+	}
+	for k, v := range p.SuccessSent {
+		if k != "" && v != "" {
+			s.successSent[k] = v
+		}
+	}
+	if p.PendingSuccess != nil {
+		cp := *p.PendingSuccess
+		if s.successSent[successKey(cp)] == "" {
+			s.pendingSuccess = &cp
+		}
+	}
 	if p.Stage2Result != nil {
 		s.stage2Result = p.Stage2Result
 	}
 	// A previous health check is not evidence that the router is still ready.
+}
+
+func cloneStringMap(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func (s *AppState) syncSeenStateLocked(key string) {
+	if url := s.seenSent[key]; url != "" {
+		s.seenFor, s.seenReport, s.seenArmed = key, &SuccessReport{IssueURL: url}, ""
+		return
+	}
+	if key != s.seenFor {
+		s.seenReport, s.seenFor, s.seenArmed = nil, "", ""
+	}
 }
 
 // saveStage2Checkpoint takes a value, so the active run cannot mutate an
@@ -279,6 +339,12 @@ func (s *AppState) savePersistedLocked() error {
 		Stage2Result:          s.stage2Result,
 		StockFirmware:         s.stockFirmware,
 		StockFirmwareVerified: s.stockFirmwareVerified,
+		SeenSent:              cloneStringMap(s.seenSent),
+		SuccessSent:           cloneStringMap(s.successSent),
+	}
+	if s.pendingSuccess != nil {
+		cp := *s.pendingSuccess
+		p.PendingSuccess = &cp
 	}
 	if s.initramfs != nil {
 		p.InitramfsPath = s.initramfs.Path
@@ -373,6 +439,7 @@ func (s *AppState) snapshotLocked() StateSnapshot {
 		StockFirmware:   s.stockFirmware,
 		StockFirmwareOK: s.stockFirmwareVerified,
 		SuccessReport:   s.successReport,
+		SuccessPending:  s.pendingSuccess != nil,
 		SeenReport:      s.seenReport,
 		BackupDir:       s.backupDir,
 		Initramfs:       s.initramfs,

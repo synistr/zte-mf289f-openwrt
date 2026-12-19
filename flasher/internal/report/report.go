@@ -20,6 +20,7 @@ import (
 	"github.com/synistr/zte-openwrt-flasher/flasher/internal/backup"
 	"github.com/synistr/zte-openwrt-flasher/flasher/internal/device"
 	"github.com/synistr/zte-openwrt-flasher/flasher/internal/stage2"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/stockroot"
 )
 
 // DefaultURL is the relay that files success reports. The flasher's
@@ -66,6 +67,9 @@ const (
 // Reasons a router check can fail, kept coarse so a report holds no addresses.
 const (
 	ReasonUnreachable = "unreachable"
+	ReasonFactoryMode = "factory-mode"
+	ReasonNoChkSvr    = "no-chksvr"
+	ReasonNoCallback  = "no-callback"
 	ReasonDenied      = "denied"
 	ReasonOther       = "other"
 )
@@ -75,15 +79,25 @@ func AccessReason(err error) string {
 	if err == nil {
 		return ""
 	}
+	switch {
+	case errors.Is(err, stockroot.ErrFactoryMode):
+		return ReasonFactoryMode
+	case errors.Is(err, stockroot.ErrChkSvrClosed):
+		return ReasonNoChkSvr
+	case errors.Is(err, stockroot.ErrNoCallback):
+		return ReasonNoCallback
+	case errors.Is(err, stockroot.ErrAccessDenied):
+		return ReasonDenied
+	}
 	var netErr net.Error
 	msg := strings.ToLower(err.Error())
 	switch {
+	case strings.Contains(msg, "uid 0"):
+		return ReasonDenied
 	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr),
 		strings.Contains(msg, "connection refused"), strings.Contains(msg, "no route to host"),
 		strings.Contains(msg, "network is unreachable"), strings.Contains(msg, "i/o timeout"):
 		return ReasonUnreachable
-	case strings.Contains(msg, "uid 0"):
-		return ReasonDenied
 	}
 	return ReasonOther
 }
@@ -96,7 +110,7 @@ func NewNoAccess(firmware, reason, toolVersion string) (Seen, error) {
 		return Seen{}, fmt.Errorf("the firmware name is unknown")
 	}
 	switch reason {
-	case ReasonUnreachable, ReasonDenied, ReasonOther:
+	case ReasonUnreachable, ReasonFactoryMode, ReasonNoChkSvr, ReasonNoCallback, ReasonDenied, ReasonOther:
 	default:
 		reason = ReasonOther
 	}
@@ -152,9 +166,10 @@ func partitionName(name string) string {
 
 // Result is the outcome of sending a report.
 type Result struct {
-	SentAt   string `json:"sent_at,omitempty"`
-	IssueURL string `json:"issue_url,omitempty"`
-	Error    string `json:"error,omitempty"`
+	SentAt    string `json:"sent_at,omitempty"`
+	IssueURL  string `json:"issue_url,omitempty"`
+	Error     string `json:"error,omitempty"`
+	Retryable bool   `json:"retryable,omitempty"`
 }
 
 // NewSuccess builds a report for a verified permanent install: the final check
@@ -213,7 +228,7 @@ func Send(ctx context.Context, client *http.Client, url string, payload any) *Re
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return &Result{Error: err.Error()}
+		return &Result{Error: err.Error(), Retryable: !errors.Is(ctx.Err(), context.Canceled)}
 	}
 	defer resp.Body.Close()
 	var out struct {
@@ -226,7 +241,8 @@ func Send(ctx context.Context, client *http.Client, url string, payload any) *Re
 		if msg == "" {
 			msg = fmt.Sprintf("report service answered HTTP %d", resp.StatusCode)
 		}
-		return &Result{Error: msg}
+		retryable := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
+		return &Result{Error: msg, Retryable: retryable}
 	}
 	return &Result{SentAt: time.Now().UTC().Format(time.RFC3339), IssueURL: out.IssueURL}
 }

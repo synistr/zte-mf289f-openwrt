@@ -232,6 +232,15 @@ func TestFailedProbeKeepsTheWebFirmwareForAReport(t *testing.T) {
 		t.Fatalf("send without firmware: %d", rec.Code)
 	}
 
+	// A probe timeout inside 0xd1 callback keeps the specific no-callback reason.
+	snap = probe(&noAccessStock{
+		probeErr: fmt.Errorf("run root identity check: %w: %w", stockroot.ErrNoCallback, context.DeadlineExceeded),
+		webFW:    "CR_VDFDEMF289FV1.0.0B11",
+	})
+	if a := snap.RouterAccess; a == nil || a.Firmware != "CR_VDFDEMF289FV1.0.0B11" || a.Reason != report.ReasonNoCallback {
+		t.Fatalf("callback timeout access = %+v", snap.RouterAccess)
+	}
+
 	// A later successful check clears the failure.
 	if snap = probe(&fakeStockExec{mtdOut: ""}); snap.RouterAccess != nil {
 		t.Fatalf("access after success = %+v", snap.RouterAccess)

@@ -43,6 +43,7 @@ type Server struct {
 	// ReportURL receives anonymous success reports; empty disables them.
 	ReportURL             string
 	reportClient          *http.Client
+	successRetryDelays    []time.Duration
 	postInstallRetryDelay time.Duration
 	probeTimeout          time.Duration
 	sessionToken          string
@@ -730,6 +731,9 @@ func (s *Server) checkRouter(ctx context.Context, client stockroot.Executor) (*s
 	defer cancel()
 	rep, err := client.Probe(checkCtx)
 	if checkCtx.Err() != nil {
+		if err != nil && errors.Is(err, checkCtx.Err()) {
+			return nil, err
+		}
 		return nil, checkCtx.Err()
 	}
 	return rep, err
@@ -787,9 +791,7 @@ func (s *Server) handleStockProbe(w http.ResponseWriter, r *http.Request) {
 			s.State.stockRoot = nil
 			s.State.routerLayout = nil
 			s.State.routerAccess = access
-			if report.Firmware(access.Firmware)+"|"+report.VerdictNoAccess != s.State.seenFor {
-				s.State.seenReport, s.State.seenFor, s.State.seenArmed = nil, "", ""
-			}
+			s.State.syncSeenStateLocked(report.Firmware(access.Firmware) + "|" + report.VerdictNoAccess)
 			s.State.mu.Unlock()
 			s.State.Log("error", "stockroot", tr(en, "Router-Prüfung fehlgeschlagen: ", "Router check failed: ")+pErr.Error())
 			s.State.finishTask(pErr)
@@ -807,9 +809,7 @@ func (s *Server) handleStockProbe(w http.ResponseWriter, r *http.Request) {
 		if layout.Match {
 			verdict = report.VerdictUntested
 		}
-		if report.Firmware(rep.Firmware)+"|"+verdict != s.State.seenFor {
-			s.State.seenReport, s.State.seenFor, s.State.seenArmed = nil, "", ""
-		}
+		s.State.syncSeenStateLocked(report.Firmware(rep.Firmware) + "|" + verdict)
 		s.State.mu.Unlock()
 		s.recordStockRoot(rep)
 		s.logRouterLayout(en, layout)
@@ -2187,6 +2187,11 @@ func (s *Server) handlePostInstallVerify(w http.ResponseWriter, r *http.Request)
 		}
 		if rep.IsPermanent {
 			s.State.stage2Inspect = nil
+		}
+		if payload, pErr := report.NewSuccess(rep, s.State.stage2Result, s.State.stockFirmware, s.State.stockFirmwareVerified, AppVersion); pErr == nil {
+			if url := s.State.successSent[successKey(payload)]; url != "" {
+				s.State.successReport = &SuccessReport{IssueURL: url}
+			}
 		}
 		s.State.mu.Unlock()
 		if rep.AllHealthy {

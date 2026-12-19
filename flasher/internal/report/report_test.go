@@ -9,8 +9,10 @@ import (
 	"testing"
 
 	"errors"
+	"fmt"
 	"github.com/synistr/zte-openwrt-flasher/flasher/internal/backup"
 	"github.com/synistr/zte-openwrt-flasher/flasher/internal/stage2"
+	"github.com/synistr/zte-openwrt-flasher/flasher/internal/stockroot"
 )
 
 func verified() (*stage2.PostInstallReport, *stage2.SysupgradeRunResult) {
@@ -78,8 +80,19 @@ func TestSendReportsTheIssueOrTheRelayError(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid firmware"})
 	}))
 	defer bad.Close()
-	if res := Send(context.Background(), nil, bad.URL, p); res.Error != "invalid firmware" || res.IssueURL != "" {
+	if res := Send(context.Background(), nil, bad.URL, p); res.Error != "invalid firmware" || res.IssueURL != "" || res.Retryable {
 		t.Fatalf("result %+v", res)
+	}
+	unavailable := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer unavailable.Close()
+	if res := Send(context.Background(), nil, unavailable.URL, p); res.Error == "" || !res.Retryable {
+		t.Fatalf("502 should be retryable: %+v", res)
+	}
+	unavailable.Close()
+	if res := Send(context.Background(), nil, unavailable.URL, p); res.Error == "" || !res.Retryable {
+		t.Fatalf("network failure should be retryable: %+v", res)
 	}
 }
 
@@ -109,13 +122,23 @@ func TestNewSeenDescribesOnlyNewFirmwareOrLayouts(t *testing.T) {
 
 func TestNoAccessReportsNeedAFirmwareAndUseCoarseReasons(t *testing.T) {
 	for err, want := range map[error]string{
-		context.DeadlineExceeded: ReasonUnreachable,
-		errors.New("dial tcp 192.168.0.1:3535: connect: connection refused"): ReasonUnreachable,
-		errors.New("chkSvr command did not return uid 0 (exit 1): "):         ReasonDenied,
-		errors.New("unexpected chkSvr response opcode 0x00"):                 ReasonOther,
+		context.DeadlineExceeded:                                                          ReasonUnreachable,
+		errors.New("dial tcp 192.168.0.1:3535: connect: connection refused"):              ReasonUnreachable,
+		fmt.Errorf("%w: CHANGE_MODE returned result \"failure\"", stockroot.ErrFactoryMode): ReasonFactoryMode,
+		fmt.Errorf("%w on 192.168.0.1:3535", stockroot.ErrChkSvrClosed):                   ReasonNoChkSvr,
+		fmt.Errorf("%w: %w", stockroot.ErrNoCallback, context.DeadlineExceeded):           ReasonNoCallback,
+		fmt.Errorf("%w: status 0x01", stockroot.ErrAccessDenied):                          ReasonDenied,
+		errors.New("chkSvr command did not return uid 0 (exit 1): "):                      ReasonDenied,
+		errors.New("unexpected chkSvr response opcode 0x00"):                              ReasonOther,
 	} {
 		if got := AccessReason(err); got != want {
 			t.Errorf("AccessReason(%v) = %q, want %q", err, got, want)
+		}
+	}
+	for _, reason := range []string{ReasonUnreachable, ReasonFactoryMode, ReasonNoChkSvr, ReasonNoCallback, ReasonDenied, ReasonOther} {
+		got, err := NewNoAccess("CR_VDFDEMF289FV1.0.0B11", reason, "1.2.4")
+		if err != nil || got.Reason != reason {
+			t.Fatalf("reason %q -> %+v %v", reason, got, err)
 		}
 	}
 	got, err := NewNoAccess(" BD MF287PRO ", "weird", "1.2.2")

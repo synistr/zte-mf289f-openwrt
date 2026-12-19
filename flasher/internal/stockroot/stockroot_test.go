@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -532,4 +533,155 @@ func TestAutoEnableAllowsOtherFirmwareViaHTTPAPI(t *testing.T) {
 	if !rep.Root || rep.Firmware != crVer || rep.VerifiedFirmware {
 		t.Fatalf("unexpected probe report: %+v", rep)
 	}
+}
+
+func TestProbeClassifiesFactoryModeChkSvrAndCallbackFailures(t *testing.T) {
+	waInner := "BD_VDFDEMF289FV1.0.0B11"
+	crVer := "CR_VDFDEMF289FV1.0.0B11"
+	rd := "abcdef0123456789"
+
+	t.Run("factory mode rejected", func(t *testing.T) {
+		chkPort := reserveFreePort(t)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet {
+				switch r.URL.Query().Get("cmd") {
+				case "wa_inner_version":
+					_ = json.NewEncoder(w).Encode(map[string]string{"wa_inner_version": waInner})
+				case "cr_version":
+					_ = json.NewEncoder(w).Encode(map[string]string{"cr_version": crVer})
+				case "RD":
+					_ = json.NewEncoder(w).Encode(map[string]string{"RD": rd})
+				}
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"result": "failure"})
+		}))
+		defer srv.Close()
+
+		c := NewClient(Config{RouterIP: "127.0.0.1", LocalIP: "127.0.0.1", ChkSvrPort: chkPort, HTTPPort: srv.Listener.Addr().(*net.TCPAddr).Port})
+		_, err := c.Probe(context.Background())
+		if !errors.Is(err, ErrFactoryMode) {
+			t.Fatalf("got %v, want ErrFactoryMode", err)
+		}
+		var netErr net.Error
+		if errors.As(err, &netErr) {
+			t.Fatalf("factory mode error should not wrap net.Error: %v", err)
+		}
+	})
+
+	t.Run("chkSvr does not open after factory mode", func(t *testing.T) {
+		prev := factoryModeWait
+		factoryModeWait = 60 * time.Millisecond
+		defer func() { factoryModeWait = prev }()
+
+		chkPort := reserveFreePort(t)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet {
+				switch r.URL.Query().Get("cmd") {
+				case "wa_inner_version":
+					_ = json.NewEncoder(w).Encode(map[string]string{"wa_inner_version": waInner})
+				case "cr_version":
+					_ = json.NewEncoder(w).Encode(map[string]string{"cr_version": crVer})
+				case "RD":
+					_ = json.NewEncoder(w).Encode(map[string]string{"RD": rd})
+				}
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"result": "success"})
+		}))
+		defer srv.Close()
+
+		c := NewClient(Config{RouterIP: "127.0.0.1", LocalIP: "127.0.0.1", ChkSvrPort: chkPort, HTTPPort: srv.Listener.Addr().(*net.TCPAddr).Port})
+		_, err := c.Probe(context.Background())
+		if !errors.Is(err, ErrChkSvrClosed) {
+			t.Fatalf("got %v, want ErrChkSvrClosed", err)
+		}
+	})
+
+	t.Run("no callback before timeout", func(t *testing.T) {
+		ln, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		go func() {
+			for {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				go func(c net.Conn) {
+					defer c.Close()
+					frame := make([]byte, chkRequestSize)
+					if _, err := io.ReadFull(c, frame); err != nil {
+						return
+					}
+					resp := make([]byte, chkResponseSize)
+					resp[0] = frame[0]
+					if frame[0] == 0xe6 {
+						copy(resp[0x01:0x81], frame[1:])
+						copy(resp[0x81:0x101], crVer)
+					}
+					// For 0xd1, return status 0 without invoking the callback.
+					_, _ = c.Write(resp)
+				}(conn)
+			}
+		}()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+		defer cancel()
+		c := NewClient(Config{RouterIP: "127.0.0.1", LocalIP: "127.0.0.1", ChkSvrPort: ln.Addr().(*net.TCPAddr).Port})
+		_, err = c.Probe(ctx)
+		if !errors.Is(err, ErrNoCallback) || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("got %v, want ErrNoCallback + DeadlineExceeded", err)
+		}
+	})
+
+	t.Run("0xd1 rejected", func(t *testing.T) {
+		ln, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		go func() {
+			for {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				go func(c net.Conn) {
+					defer c.Close()
+					frame := make([]byte, chkRequestSize)
+					if _, err := io.ReadFull(c, frame); err != nil {
+						return
+					}
+					resp := make([]byte, chkResponseSize)
+					resp[0] = frame[0]
+					if frame[0] == 0xe6 {
+						copy(resp[0x01:0x81], frame[1:])
+						copy(resp[0x81:0x101], crVer)
+					} else if frame[0] == 0xd1 {
+						resp[1] = 1
+					}
+					_, _ = c.Write(resp)
+				}(conn)
+			}
+		}()
+
+		c := NewClient(Config{RouterIP: "127.0.0.1", LocalIP: "127.0.0.1", ChkSvrPort: ln.Addr().(*net.TCPAddr).Port})
+		_, err = c.Probe(context.Background())
+		if !errors.Is(err, ErrAccessDenied) {
+			t.Fatalf("got %v, want ErrAccessDenied", err)
+		}
+	})
+
+	t.Run("router completely unreachable stays network error", func(t *testing.T) {
+		chkPort := reserveFreePort(t)
+		httpPort := reserveFreePort(t)
+		c := NewClient(Config{RouterIP: "127.0.0.1", LocalIP: "127.0.0.1", ChkSvrPort: chkPort, HTTPPort: httpPort})
+		_, err := c.Probe(context.Background())
+		if err == nil || errors.Is(err, ErrFactoryMode) || errors.Is(err, ErrChkSvrClosed) || errors.Is(err, ErrNoCallback) || errors.Is(err, ErrAccessDenied) {
+			t.Fatalf("unexpected sentinel for unreachable router: %v", err)
+		}
+	})
 }

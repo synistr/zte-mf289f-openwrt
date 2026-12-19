@@ -60,6 +60,7 @@ export function createApp(env) {
   let seenTried = "";
   let seenArmed = "";
   let shareTried = false;
+  let shareSending = false;
   const issueBodies = new Map();
   // Guided run
   let armed = false;
@@ -342,15 +343,18 @@ export function createApp(env) {
   const reportedKey = () => `zte2wrt_reported:${selectedDevice()}:${stockFirmware()}:${st.post_install?.openwrt_release || ""}`;
 
   async function sendSuccess() {
+    if (shareSending) return;
     shareTried = true;
+    shareSending = true;
     try {
       const r = await fetchFn("/api/report/success", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Session-Token": token, "X-UI-Lang": lang },
         body: "{}",
       });
-      if (r.ok) writePref(reportedKey(), "1");
+      if (r.ok && r.status !== 202) writePref(reportedKey(), "1");
     } catch {}
+    shareSending = false;
     render();
   }
 
@@ -359,6 +363,13 @@ export function createApp(env) {
     writePref("zte2wrt_share", on ? "1" : "0");
     $("shareResultChk").checked = on;
     $("seenChk").checked = on;
+    if (!on && reportService && raw?.success_pending) {
+      fetchFn("/api/report/success", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Session-Token": token, "X-UI-Lang": lang },
+        body: JSON.stringify({ action: "disarm" }),
+      }).catch(() => {});
+    }
   }
 
   // Early "seen" report for untested firmware or an unknown flash layout. While
@@ -876,14 +887,16 @@ export function createApp(env) {
   function renderShare() {
     const sr = st.success_report;
     const sent = Boolean(sr?.issue_url) || readPref(reportedKey(), ["1"], "") === "1";
+    const pending = Boolean(st.success_pending) && !sent;
     const opted = reportService && $("shareResultChk").checked;
     if (opted && !sent && !shareTried && !st.busy) sendSuccess();
-    const sending = opted && !sent && !sr?.error && shareTried;
+    const sending = shareSending || (opted && !sent && !pending && !sr?.error && shareTried);
     const fw = stockFirmware();
     const untested = fw && !(raw.stock_root?.verified_firmware ?? raw.stock_firmware_verified);
     let text = untested ? t("ui.share.askUntested", { fw, model: modelName(selectedDevice()) }) : t("ui.share.ask");
     if (sent) text = t("ui.share.sent");
     else if (sending) text = t("ui.share.sending");
+    else if (pending) text = t("ui.share.waiting");
     else if (sr?.error) text = `${t("ui.share.failed")} ${untested ? t("ui.share.askUntested", { fw, model: modelName(selectedDevice()) }) : ""}`.trim();
     setText("doneShareText", text);
     hide($("btnSendSuccess"), !reportService || sent || sending);
@@ -1189,6 +1202,12 @@ export function createApp(env) {
     on("sharePeekBtn", "click", () => { togglePeek("sharePeek"); renderSharePeek(); });
     // Closing the page counts as leaving this step.
     win.addEventListener?.("pagehide", () => flushSeen(true));
+    win.addEventListener?.("online", () => {
+      if (reportService && $("shareResultChk").checked && raw?.success_pending && !shareSending) {
+        sendSuccess();
+        render();
+      }
+    });
     on("btnSupportReport2", "click", async () => { await ensureLocalIP(); fire("/api/stock/support-report", stockConn()); });
     on("copySupport", "click", () => copyText($("supportReportText").textContent));
     on("noAccessReportLink", "click", () => flushSeen());
@@ -1196,7 +1215,7 @@ export function createApp(env) {
       on(id, "click", () => { if ($(id).dataset.copy === "1") copyText(issueBodies.get(id) || "", "ui.report.copied"); });
     }
     on("shareResultChk", "change", () => { setReports($("shareResultChk").checked); render(); });
-    on("btnSendSuccess", "click", () => { $("btnSendSuccess").disabled = true; sendSuccess(); });
+    on("btnSendSuccess", "click", () => { $("btnSendSuccess").disabled = true; sendSuccess(); render(); });
     on("ackUntested", "change", render);
     on("manualModelChk", "change", () => { setManual($("manualModelChk").checked); render(); });
     on("deviceProfileSelect", "change", () => {
