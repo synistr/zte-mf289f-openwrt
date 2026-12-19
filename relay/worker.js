@@ -3,7 +3,8 @@
 // The flasher posts small anonymous JSON reports. This Worker checks them
 // strictly and adds each one as a comment to a GitHub issue:
 //  - "works": a verified install. One issue per model and stock firmware,
-//    labelled "works".
+//    labelled "works" and closed as completed when it is opened, as there is
+//    nothing to do. Later reports still go into it.
 //  - "seen": a router whose firmware is untested or whose flash layout matches
 //    no profile, with its partition table, or one ZTE2WRT could not get access
 //    to, with a coarse reason. One issue per firmware, labelled "seen". Users
@@ -169,7 +170,10 @@ async function describe(r) {
         r.firmware_tested
           ? "This firmware is already on the tested list."
           : "This firmware is not on the tested list yet. Each comment below is one verified install reported by ZTE2WRT.",
+        "",
+        "This issue is closed because there is nothing to do. New reports are still added below.",
       ].join("\n"),
+      close: true,
       comment: [
         "| OpenWrt | ZTE2WRT | Final check | 4-core tuning | Date |",
         "|---|---|---|---|---|",
@@ -228,15 +232,17 @@ async function describe(r) {
   };
 }
 
-// Finds the issue with this title and label, or opens it.
+// Finds the issue with this title and label, or opens it. Returns the issue and
+// whether it was opened now.
 async function issueFor(env, token, d) {
   for (let page = 1; page <= 10; page++) {
     const list = await gh(`/repos/${env.REPO}/issues?labels=${d.label}&state=all&per_page=100&page=${page}`, token);
     const hit = list.find((i) => i.title === d.title);
-    if (hit) return hit;
+    if (hit) return [hit, false];
     if (list.length < 100) break;
   }
-  return gh(`/repos/${env.REPO}/issues`, token, { method: "POST", body: JSON.stringify({ title: d.title, labels: [d.label], body: d.body }) });
+  const issue = await gh(`/repos/${env.REPO}/issues`, token, { method: "POST", body: JSON.stringify({ title: d.title, labels: [d.label], body: d.body }) });
+  return [issue, true];
 }
 
 export default {
@@ -258,10 +264,17 @@ export default {
     try {
       const token = await githubToken(env);
       const d = await describe(report);
-      const issue = await issueFor(env, token, d);
+      const [issue, opened] = await issueFor(env, token, d);
       const comment = await gh(`/repos/${env.REPO}/issues/${issue.number}/comments`, token, {
         method: "POST", body: JSON.stringify({ body: d.comment }),
       });
+      // Only a new issue is closed, so one reopened by hand stays open. The
+      // report is already saved, so a failure here doesn't fail it.
+      if (d.close && opened) {
+        await gh(`/repos/${env.REPO}/issues/${issue.number}`, token, {
+          method: "PATCH", body: JSON.stringify({ state: "closed", state_reason: "completed" }),
+        }).catch((err) => console.error(`closing issue ${issue.number}: ${err.message}`));
+      }
       return json({ issue_url: comment.html_url || issue.html_url });
     } catch (err) {
       return json({ error: String(err.message || err) }, 502);

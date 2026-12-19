@@ -7,7 +7,7 @@ const good = { kind: "works", device_id: "mf286d", model: "ZTE MF286D", firmware
 const env = { REPO: "o/r", GITHUB_TOKEN: "t" };
 const post = (body) => worker.fetch(new Request("https://relay.test/report", { method: "POST", body: JSON.stringify(body) }), env);
 
-function fakeGitHub(existing = []) {
+function fakeGitHub(existing = [], { closeFails = false } = {}) {
   const calls = [];
   globalThis.fetch = async (url, init = {}) => {
     calls.push([init.method || "GET", url.replace("https://api.github.com", ""), init.body ? JSON.parse(init.body) : null]);
@@ -16,6 +16,7 @@ function fakeGitHub(existing = []) {
     if (path.startsWith("/repos/o/r/issues?")) return ok(existing);
     if (path === "/repos/o/r/issues") return ok({ number: 9, html_url: "https://github.com/o/r/issues/9" });
     if (path.endsWith("/comments")) return ok({ html_url: `https://github.com${path.replace("/repos", "")}#c1` });
+    if (init.method === "PATCH" && /^\/repos\/o\/r\/issues\/\d+$/.test(path)) return closeFails ? new Response("{}", { status: 403 }) : ok({});
     return new Response("{}", { status: 404 });
   };
   return calls;
@@ -29,6 +30,11 @@ test("the first report opens an issue, later ones only comment", async () => {
   const created = calls.find(([m, p]) => m === "POST" && p === "/repos/o/r/issues");
   assert.equal(created[2].title, "[Works]: ZTE MF286D, BD_MF286DV1.0.0B21");
   assert.deepEqual(created[2].labels, ["works"]);
+  // A new works issue is closed as completed, after the comment.
+  const close = calls.findIndex(([m]) => m === "PATCH");
+  assert.equal(calls[close][1], "/repos/o/r/issues/9");
+  assert.deepEqual(calls[close][2], { state: "closed", state_reason: "completed" });
+  assert.ok(close > calls.findIndex(([m, p]) => m === "POST" && p.endsWith("/comments")));
 
   calls = fakeGitHub([{ number: 3, title: "[Works]: ZTE MF286D, BD_MF286DV1.0.0B21", html_url: "x" }]);
   res = await post(good);
@@ -36,6 +42,16 @@ test("the first report opens an issue, later ones only comment", async () => {
   assert.equal(calls.filter(([m, p]) => m === "POST" && p === "/repos/o/r/issues").length, 0);
   const comment = calls.find(([m, p]) => m === "POST" && p === "/repos/o/r/issues/3/comments");
   assert.match(comment[2].body, /\| 25\.12\.6 \| 1\.1\.1 \| healthy \| off \|/);
+  // An existing issue keeps its state, even if it was reopened by hand.
+  assert.equal(calls.filter(([m]) => m === "PATCH").length, 0);
+});
+
+test("a works report is kept when closing its new issue fails", async () => {
+  const calls = fakeGitHub([], { closeFails: true });
+  const res = await post(good);
+  assert.equal(res.status, 200);
+  assert.ok((await res.json()).issue_url);
+  assert.equal(calls.filter(([m]) => m === "PATCH").length, 1);
 });
 
 test("anything but a well-formed success report is rejected before GitHub", async () => {
@@ -62,6 +78,7 @@ test("an unknown router opens one seen issue with its partition table", async ()
   assert.deepEqual(created[2].labels, ["seen"]);
   assert.match(created[2].body, /closest: mf289f, 3 differences/);
   assert.match(created[2].body, /\| mtd12 \| cfg-param \| 2 MiB \| 128 KiB \|/);
+  assert.equal(calls.filter(([m]) => m === "PATCH").length, 0, "seen issues stay open");
 
   calls = fakeGitHub([{ number: 5, title: "[New router]: BD_MF287PROV1.0.0B04", html_url: "x" }]);
   res = await post(seen);
@@ -112,6 +129,7 @@ test("a router without access opens a no-access issue with a coarse reason only"
     assert.match(created[2].body, wantBody);
     const comment = calls.find(([m, p]) => m === "POST" && p.endsWith("/comments"));
     assert.match(comment[2].body, new RegExp(`\\| ${reason} \\| 1\\.2\\.4 \\|`));
+    assert.equal(calls.filter(([m]) => m === "PATCH").length, 0, "no-access issues stay open");
   }
 
   const calls = fakeGitHub();
